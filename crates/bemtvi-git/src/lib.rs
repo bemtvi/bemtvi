@@ -101,12 +101,16 @@ fn egit(context: &str, e: impl std::fmt::Display) -> GitError {
 /// so does this, in memory and only when nothing is configured.
 fn open(path: &str) -> Result<gix::Repository, GitError> {
     let p = Path::new(path);
+    // A bare relative name (`file.txt`) has the empty path as its parent: that is the
+    // current directory, not "no parent".
     let from = if p.is_dir() {
         p
     } else {
-        p.parent()
-            .filter(|par| !par.as_os_str().is_empty())
-            .unwrap_or(p)
+        match p.parent() {
+            Some(par) if par.as_os_str().is_empty() => Path::new("."),
+            Some(par) => par,
+            None => p,
+        }
     };
     let mut repo = gix::discover(from)
         .map_err(|e| err("ENOREPO", format!("not a git repository ({path}): {e}")))?;

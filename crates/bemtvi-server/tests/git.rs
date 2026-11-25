@@ -2154,3 +2154,34 @@ async fn merge_base_ignores_commits_that_landed_on_the_base_after_the_fork() {
         "err:ENOENT"
     );
 }
+
+/// A bare relative file name (`file.txt`, what a buffer opened as `bemtvi file.txt` is
+/// named) resolves against the editor's working directory. Its parent is the empty
+/// path, which repository discovery used to drop and then try to discover from the
+/// file itself, rejecting `ENOREPO`.
+#[tokio::test]
+async fn a_bare_relative_file_name_resolves_against_the_cwd() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_relative_name");
+    std::fs::write(repo.join("file.txt"), "a\nB\nc\n").unwrap();
+    bemtvi_test_harness::command(&rpc, &format!("cd {}", repo.display())).await;
+    let rel = Path::new("file.txt");
+    assert_eq!(diff_summary(&rpc, rel, rel, "{}").await, "0/1/0 2,1,2,1");
+    exec_lua(
+        &rpc,
+        r#"_G.__show = nil
+           btv.git.show("file.txt", "HEAD"):next(
+             function(b) _G.__show = b end,
+             function(e) _G.__show = "err:" .. tostring(e.code) end)"#,
+    )
+    .await;
+    settle(&rpc, &["_G.__show"]).await;
+    assert_eq!(
+        exec_lua(&rpc, "return _G.__show").await.as_str(),
+        Some("a\nb\nc\n")
+    );
+}

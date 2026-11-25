@@ -444,17 +444,20 @@ end
 -- A workspace override of the wrong type (a session that defined the option otherwise,
 -- a hand-edited shada) is dropped and said so, rather than handed to the plugin as a
 -- value it never accepts: cleared in the core's overlay and out of the mirror.
+-- The warning goes out on the next loop turn: this runs inside the server's mirror push,
+-- where a `btv.notify` a user replaced must not run (one that raised there aborted the
+-- push and left the override in the mirror).
 local function plugin_opt_drop_override(name, opt, v)
-  btv.notify(
-    "btv.option: dropped the workspace override of "
-      .. name
-      .. " ("
-      .. plugin_opt_type_error(name, opt, v)
-      .. ")",
-    btv.log.levels.WARN
-  )
+  local msg = "btv.option: dropped the workspace override of "
+    .. name
+    .. " ("
+    .. plugin_opt_type_error(name, opt, v)
+    .. ")"
   btv._set_workspace_option(name, nil)
   btv._wso_mirror[name] = nil
+  btv.on_next_tick(function()
+    btv.notify(msg, btv.log.levels.WARN)
+  end)
 end
 
 -- The effective value: the workspace override, else the global value, else the default.
@@ -482,6 +485,11 @@ local function plugin_opt_touch(name)
   opt.pending = true
   btv.on_next_tick(function()
     opt.pending = false
+    -- The `on_change` can be gone by now: the `btv.test` baseline undefines a test's
+    -- option, or puts back a definition without one.
+    if not opt.on_change then
+      return
+    end
     local now = plugin_opt_effective(name, opt)
     if now == opt.notified then
       return
@@ -496,6 +504,8 @@ local function plugin_opt_touch(name)
     end
   end)
 end
+-- For the `btv.test` baseline restore, which puts a definition back directly.
+btv._plugin_opt_touch = plugin_opt_touch
 
 local function plugin_opt_get(name)
   return plugin_opt_effective(name, btv._plugin_opts[name])
@@ -660,12 +670,17 @@ function btv.option.define(name, spec)
   -- plugin reads that itself). A redefine keeps it while an `on_change` was listening, so
   -- a write still waiting for its check is not swallowed; without one listening it was
   -- never kept up, so it starts from the value in effect before the redefine.
-  if not redefined or not opt.on_change then
+  -- (A first define takes it after `default` is set: before, the value in effect is
+  -- nil, and the first write of the default would read as a change.)
+  if redefined and not opt.on_change then
     opt.notified = plugin_opt_effective(name, opt)
   end
   opt.default = spec.default
   opt.desc = spec.desc
   opt.on_change = spec.on_change
+  if not redefined then
+    opt.notified = plugin_opt_effective(name, opt)
+  end
   btv._plugin_opts[name] = opt
   -- A new `default` can move the effective value; the check calls `on_change` only if
   -- it did (or a pending write did).
@@ -1571,7 +1586,25 @@ function btv._bo_global_set(opt, value)
   return true
 end
 
+-- A dotted name on `btv.bo` / `btv.wo` is a plugin option, which has one global value
+-- and no buffer or window one; storing it in the per-buffer catch-all would be read by
+-- nothing. (No vim option is dotted, so the catch-all's leniency never needed it.)
+local function plugin_opt_no_local(opt, where)
+  if is_plugin_opt_name(opt) then
+    error(
+      where
+        .. ": '"
+        .. opt
+        .. "' is a plugin option, which has no "
+        .. (where == "btv.bo" and "buffer" or "window")
+        .. " value (use btv.o)",
+      3
+    )
+  end
+end
+
 local function bo_get(bufnr, opt)
+  plugin_opt_no_local(opt, "btv.bo")
   local canon = BUF_OPT_CANON[opt]
   if canon then
     local mirror = btv._bo_mirror[bufnr]
@@ -1619,6 +1652,7 @@ local function bo_get(bufnr, opt)
   return nil
 end
 local function bo_set(bufnr, opt, value)
+  plugin_opt_no_local(opt, "btv.bo")
   local canon = BUF_OPT_CANON[opt]
   if canon then
     -- Queue the change for the core and update the mirror so a read-after-write
@@ -1799,6 +1833,7 @@ function btv._wo_global_set(opt, value)
 end
 
 local function wo_get(win, opt)
+  plugin_opt_no_local(opt, "btv.wo")
   local canon = WIN_OPT_CANON[opt]
   if canon then
     local w = (btv._wins or {})[win]
@@ -1814,6 +1849,7 @@ local function wo_get(win, opt)
   return nil
 end
 local function wo_set(win, opt, value)
+  plugin_opt_no_local(opt, "btv.wo")
   local canon = WIN_OPT_CANON[opt]
   if canon then
     -- Queue the change for the core and update the mirror so a read-after-write

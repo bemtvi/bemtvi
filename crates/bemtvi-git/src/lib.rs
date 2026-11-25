@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use bemtvi_lua::{GitError, GitHunk, GitJob, GitStatusEntry, GitValue};
 
@@ -51,7 +52,15 @@ pub fn run_git_job(job: &GitJob) -> Result<GitValue, GitError> {
             untracked_all,
             rev,
             merge_base,
-        } => status(path, *ignored, *untracked_all, rev.as_deref(), *merge_base),
+            mtime,
+        } => status(
+            path,
+            *ignored,
+            *untracked_all,
+            rev.as_deref(),
+            *merge_base,
+            *mtime,
+        ),
         GitJob::Clone {
             url,
             dir,
@@ -543,10 +552,17 @@ fn convert_to_git<'a>(
     let (mut pipeline, mut stack) = gix::filter::Pipeline::new(repo, attrs.detach())
         .map_err(|e| egit("filter pipeline", e))?
         .into_parts();
+    // `git diff` downgrades `core.safecrlf=true` to a warning (diff.c): a diff never
+    // fails because the conversion would not round-trip, it just compares.
+    pipeline.options_mut().crlf_roundtrip_check =
+        gix::filter::plumbing::pipeline::CrlfRoundTripCheck::Skip;
+    // The drivers that would run on the to-git side: one with only a `smudge` never
+    // does, so skipping it skips nothing.
     let configured: Vec<BString> = pipeline
         .options_mut()
         .drivers
         .iter()
+        .filter(|d| d.clean.is_some() || d.process.is_some())
         .map(|d| d.name.clone())
         .collect();
     if skip_drivers {
@@ -595,13 +611,17 @@ fn convert_to_git<'a>(
     // user once per message (`btv.git` does) says it once, not for every file.
     let notice = filter.and_then(|name| {
         let name = name.to_str_lossy().into_owned();
-        if untrusted_filter_drivers(repo).contains(&name) {
+        // A driver a trusted config defines (the user's own, as `git lfs install`
+        // writes) runs on disk even when an untrusted repository names it too.
+        if configured.iter().any(|c| c.as_bstr() == name.as_str()) {
+            skip_drivers.then(|| {
+                format!(
+                    "git: the filter driver {name} is not run on unsaved text, so the files \
+                     it filters are compared unfiltered"
+                )
+            })
+        } else if untrusted_filter_drivers(repo).contains(&name) {
             skipped_filters_notice(repo)
-        } else if skip_drivers && configured.iter().any(|c| c.as_bstr() == name.as_str()) {
-            Some(format!(
-                "git: the filter driver {name} is not run on unsaved text, so the files \
-                 it filters are compared unfiltered"
-            ))
         } else {
             None
         }
@@ -613,41 +633,46 @@ fn convert_to_git<'a>(
 /// unchanged. `diff_file` runs for every shown buffer after each pause in typing, and
 /// reading the index (decode plus checksum) is most of its cost: about 34 ms for a
 /// 5000-file index in a debug build, against about 5 ms for everything else. The diff
-/// itself only needs the index for a few lookups.
+/// itself only needs the index for a few lookups. A hit shares the cached index (an
+/// `Arc`), so a monorepo's index is neither copied per call nor under the lock.
 ///
 /// Invalidation: git and gix never rewrite an index in place; they write `index.lock`
 /// and rename it over, so every update gives the file a new inode, and with it a new
-/// change time. The stamp holds the size, the modification time and, on Unix, the
-/// device, inode and change time, so a replaced file never matches a cached one. The
-/// stamp is taken before the read, so a replace racing the read leaves a stamp older
-/// than the content, which only costs one more read next time. At most
-/// [`INDEX_CACHE_LEN`] repositories are kept.
-fn index_for_diff(repo: &gix::Repository) -> Result<gix::worktree::Index, GitError> {
+/// change time. The stamp holds the size, the modification time, the trailing checksum
+/// (a hash of the whole content, so a rewrite that keeps the size and lands within the
+/// clock's granularity still differs; Windows has no inode or change time to catch
+/// that) and, on Unix, the device, inode and change time. The stamp is taken before the
+/// read, so a replace racing the read leaves a stamp older than the content, which only
+/// costs one more read next time. At most [`INDEX_CACHE_LEN`] repositories are kept.
+fn index_for_diff(repo: &gix::Repository) -> Result<Arc<gix::worktree::Index>, GitError> {
     use std::sync::{Mutex, OnceLock};
-    type Cache = Vec<(PathBuf, IndexStamp, gix::worktree::Index)>;
+    type Cache = Vec<(PathBuf, IndexStamp, Arc<gix::worktree::Index>)>;
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
     let path = repo.index_path();
-    let Some(stamp) = index_stamp(&path) else {
+    let Some(stamp) = index_stamp(&path, repo.object_hash().len_in_bytes()) else {
         // No index file (a fresh repository): the empty index, nothing to cache.
-        return repo.index_or_empty().map_err(|e| egit("open index", e));
+        return repo
+            .index_or_empty()
+            .map(Arc::new)
+            .map_err(|e| egit("open index", e));
     };
     let cache = CACHE.get_or_init(Default::default);
-    if let Some(hit) = cache
+    let hit = cache
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .iter()
         .find(|(p, s, _)| *p == path && *s == stamp)
-        .map(|(_, _, index)| index.clone())
-    {
+        .map(|(_, _, index)| Arc::clone(index));
+    if let Some(hit) = hit {
         return Ok(hit);
     }
-    let index = repo.index_or_empty().map_err(|e| egit("open index", e))?;
+    let index = Arc::new(repo.index_or_empty().map_err(|e| egit("open index", e))?);
     let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
     cache.retain(|(p, _, _)| *p != path);
     if cache.len() >= INDEX_CACHE_LEN {
         cache.remove(0);
     }
-    cache.push((path, stamp, index.clone()));
+    cache.push((path, stamp, Arc::clone(&index)));
     Ok(index)
 }
 
@@ -659,16 +684,26 @@ const INDEX_CACHE_LEN: usize = 4;
 struct IndexStamp {
     len: u64,
     modified: Option<std::time::SystemTime>,
+    checksum: Vec<u8>,
     #[cfg(unix)]
     unix: (u64, u64, i64, i64),
 }
 
-/// The [`IndexStamp`] of the file at `path`, or `None` when it cannot be read.
-fn index_stamp(path: &Path) -> Option<IndexStamp> {
-    let m = std::fs::metadata(path).ok()?;
+/// The [`IndexStamp`] of the file at `path`, whose trailing checksum is `hash_len`
+/// bytes, or `None` when it cannot be read.
+fn index_stamp(path: &Path, hash_len: usize) -> Option<IndexStamp> {
+    use std::io::{Read as _, Seek as _};
+    let mut file = std::fs::File::open(path).ok()?;
+    let m = file.metadata().ok()?;
+    let mut checksum = vec![0; hash_len];
+    if m.len() >= hash_len as u64 {
+        file.seek(std::io::SeekFrom::End(-(hash_len as i64))).ok()?;
+        file.read_exact(&mut checksum).ok()?;
+    }
     Some(IndexStamp {
         len: m.len(),
         modified: m.modified().ok(),
+        checksum,
         #[cfg(unix)]
         unix: {
             use std::os::unix::fs::MetadataExt;
@@ -742,6 +777,9 @@ fn base_commit(
         ));
     }
     let head = resolve_commit(repo, "HEAD")?;
+    if let Some(base) = cached_merge_base(repo, commit, head) {
+        return Ok(Some(base));
+    }
     let base = repo
         .merge_base(commit, head)
         .map_err(|e| egit("merge base", e))?
@@ -750,8 +788,58 @@ fn base_commit(
                 "ENOENT",
                 format!("no merge base of {rev} and HEAD: they share no history"),
             )
-        })?;
-    Ok(Some(base.detach()))
+        })?
+        .detach();
+    remember_merge_base(repo, commit, head, base);
+    Ok(Some(base))
+}
+
+/// Merge bases found by [`base_commit`], by repository and the two commits. Finding one
+/// walks history back from both tips to the fork point, about 90 ms in a debug build
+/// for two branches 2000 commits apart, and `diff_file` with `merge_base` asks again for
+/// every shown buffer after each pause in typing. The answer for two given commits
+/// never changes, so a moved branch or `HEAD` is simply a new key. Only a found base is
+/// kept: a shallow clone that has no common ancestor yet may find one after a fetch
+/// deepens it.
+type MergeBaseCache = Vec<((PathBuf, gix::ObjectId, gix::ObjectId), gix::ObjectId)>;
+
+fn merge_base_cache() -> std::sync::MutexGuard<'static, MergeBaseCache> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<MergeBaseCache>> = OnceLock::new();
+    CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
+/// How many merge bases [`merge_base_cache`] keeps.
+const MERGE_BASE_CACHE_LEN: usize = 16;
+
+fn cached_merge_base(
+    repo: &gix::Repository,
+    a: gix::ObjectId,
+    b: gix::ObjectId,
+) -> Option<gix::ObjectId> {
+    let key = (repo.common_dir().to_path_buf(), a, b);
+    merge_base_cache()
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, base)| *base)
+}
+
+fn remember_merge_base(
+    repo: &gix::Repository,
+    a: gix::ObjectId,
+    b: gix::ObjectId,
+    base: gix::ObjectId,
+) {
+    let key = (repo.common_dir().to_path_buf(), a, b);
+    let mut cache = merge_base_cache();
+    cache.retain(|(k, _)| *k != key);
+    if cache.len() >= MERGE_BASE_CACHE_LEN {
+        cache.remove(0);
+    }
+    cache.push((key, base));
 }
 
 /// `rev` resolved and peeled to a commit, rejecting `ENOENT` naming it otherwise.
@@ -808,9 +896,140 @@ fn status(
     untracked_all: bool,
     rev: Option<&str>,
     merge_base: bool,
+    mtime: bool,
 ) -> Result<GitValue, GitError> {
     let repo = open(path)?;
     let notice = skipped_filters_notice(&repo);
+    let head_tree = if rev.is_some() || merge_base {
+        match base_commit(&repo, rev.unwrap_or("HEAD"), merge_base)? {
+            Some(commit) => Some(commit_tree(&repo, commit)?),
+            None => None,
+        }
+    } else {
+        None
+    };
+    let (mut entries, conflicted) =
+        status_pass(&repo, ignored, untracked_all, head_tree, Vec::new())?;
+    if !conflicted.is_empty() {
+        // An unmerged path with no "ours" stage (`DD`, `UA`, `DU`) is a file the dirwalk
+        // finds on disk without a matching index entry, so gix also reports it untracked.
+        // git does not: the path is in the index, unmerged. Drop that duplicate.
+        entries.retain(|e| !(is_untracked_or_ignored(e) && conflicted.contains(&e.path)));
+        // When nothing else in its directory is tracked, gix collapses that directory
+        // into one untracked (or ignored) entry, which claims the unmerged file too.
+        // Such a directory is listed again file by file, without the unmerged paths,
+        // and (unless `untracked_all`) each file collapses back to its outermost
+        // directory below the collapsed one that holds nothing in the index, which is
+        // where git would have stopped.
+        let mut index = None;
+        let mut i = 0;
+        while i < entries.len() {
+            let e = &entries[i];
+            let dir = format!("{}/", e.path);
+            if !is_untracked_or_ignored(e) || !conflicted.iter().any(|c| c.starts_with(&dir)) {
+                i += 1;
+                continue;
+            }
+            let kind = e.index.clone();
+            let files = status_pass(&repo, ignored, true, head_tree, vec![dir.as_str().into()])?.0;
+            let index = match &mut index {
+                Some(index) => index,
+                None => index.insert(repo.index_or_empty().map_err(|e| egit("open index", e))?),
+            };
+            let mut inner: Vec<GitStatusEntry> = Vec::new();
+            for mut n in files {
+                if n.index != kind
+                    || !is_untracked_or_ignored(&n)
+                    || !n.path.starts_with(&dir)
+                    || conflicted.contains(&n.path)
+                {
+                    continue;
+                }
+                if !untracked_all {
+                    if let Some(outer) = outermost_unindexed_dir(index, &dir, &n.path) {
+                        n.path = outer;
+                    }
+                }
+                if !inner.iter().any(|m| m.path == n.path) {
+                    inner.push(n);
+                }
+            }
+            let len = inner.len();
+            entries.splice(i..=i, inner);
+            i += len;
+        }
+    }
+    if mtime {
+        // One `lstat` per untracked entry, here in the one off-tick op, so a caller
+        // listing thousands of new files does not stat each in a round trip of its own.
+        let root = workdir(&repo)?;
+        for e in entries
+            .iter_mut()
+            .filter(|e| e.index == "?" && e.worktree == "?")
+        {
+            let Ok(meta) = std::fs::symlink_metadata(join(&root, &e.path)) else {
+                continue; // gone since the walk
+            };
+            let ft = meta.file_type();
+            e.kind = Some(
+                if ft.is_symlink() {
+                    "link"
+                } else if ft.is_dir() {
+                    "directory"
+                } else if ft.is_file() {
+                    "file"
+                } else {
+                    "other"
+                }
+                .to_string(),
+            );
+            e.mtime = meta
+                .modified()
+                .ok()
+                .map(|t| match t.duration_since(std::time::UNIX_EPOCH) {
+                    Ok(d) => d.as_secs_f64(),
+                    Err(before) => -before.duration().as_secs_f64(),
+                });
+        }
+    }
+    Ok(GitValue::Status {
+        dirty: !entries.is_empty(),
+        entries,
+        notice,
+    })
+}
+
+/// The outermost directory of `path` below `dir` (which ends in `/`) with no index
+/// entry beneath it, or `None` when every directory down to `path`'s has one.
+fn outermost_unindexed_dir(index: &gix::index::State, dir: &str, path: &str) -> Option<String> {
+    use gix::bstr::ByteSlice;
+    let rest = &path[dir.len()..];
+    let mut end = dir.len();
+    for part in rest
+        .split('/')
+        .take(rest.split('/').count().saturating_sub(1))
+    {
+        end += part.len() + 1;
+        let prefix = &path[..end];
+        if index
+            .prefixed_entries_range(prefix.as_bytes().as_bstr())
+            .is_none()
+        {
+            return Some(path[..end - 1].to_owned());
+        }
+    }
+    None
+}
+
+/// One status walk of `repo` limited to `patterns` (all of it when empty), folded to
+/// one entry per path (see [`status`]), and the unmerged paths it met.
+fn status_pass(
+    repo: &gix::Repository,
+    ignored: bool,
+    untracked_all: bool,
+    head_tree: Option<gix::ObjectId>,
+    patterns: Vec<gix::bstr::BString>,
+) -> Result<(Vec<GitStatusEntry>, std::collections::HashSet<String>), GitError> {
     let mut platform = repo
         .status(gix::progress::Discard)
         .map_err(|e| egit("status", e))?
@@ -818,17 +1037,17 @@ fn status(
     if untracked_all {
         platform = platform.untracked_files(gix::status::UntrackedFiles::Files);
     }
-    if rev.is_some() || merge_base {
-        if let Some(commit) = base_commit(&repo, rev.unwrap_or("HEAD"), merge_base)? {
-            platform = platform.head_tree(commit_tree(&repo, commit)?);
-        }
+    if let Some(tree) = head_tree {
+        platform = platform.head_tree(tree);
     }
     if ignored {
         platform = platform.dirwalk_options(|opts| {
             opts.emit_ignored(Some(gix::dir::walk::EmissionMode::CollapseDirectory))
         });
     }
-    let iter = platform.into_iter(None).map_err(|e| egit("status", e))?;
+    let iter = platform
+        .into_iter(patterns)
+        .map_err(|e| egit("status", e))?;
 
     // Fold by path, preserving first-seen order (`at[(path, untracked)]` indexes into
     // `entries`). An untracked or ignored entry (`??` / `!!`) is keyed apart from the
@@ -872,17 +1091,7 @@ fn status(
             }
         }
     }
-    // An unmerged path with no "ours" stage (`DD`, `UA`, `DU`) is a file the dirwalk
-    // finds on disk without a matching index entry, so gix also reports it untracked.
-    // git does not: the path is in the index, unmerged. Drop that duplicate.
-    if !conflicted.is_empty() {
-        entries.retain(|e| !(is_untracked_or_ignored(e) && conflicted.contains(&e.path)));
-    }
-    Ok(GitValue::Status {
-        dirty: !entries.is_empty(),
-        entries,
-        notice,
-    })
+    Ok((entries, conflicted))
 }
 
 /// The filter drivers (`filter.<name>.clean` / `smudge` / `process`) that `repo`'s own
@@ -1460,6 +1669,8 @@ fn status_entry(item: &gix::status::Item) -> Option<GitStatusEntry> {
                 index,
                 worktree,
                 orig_path,
+                mtime: None,
+                kind: None,
             })
         }
         // A staged change (index vs HEAD): the first (`index`) column.
@@ -1470,6 +1681,8 @@ fn status_entry(item: &gix::status::Item) -> Option<GitStatusEntry> {
                 index,
                 worktree: " ".into(),
                 orig_path,
+                mtime: None,
+                kind: None,
             })
         }
     }

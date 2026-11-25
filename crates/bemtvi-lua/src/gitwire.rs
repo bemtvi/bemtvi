@@ -101,6 +101,7 @@ pub fn git_job_from_value(v: &Value) -> Result<GitJob, String> {
             untracked_all: bool_field("untracked_all", "status")?,
             rev: opt_str_field("rev")?,
             merge_base: bool_field("merge_base", "status")?,
+            mtime: bool_field("mtime", "status")?,
         },
         "clone" => {
             GitJob::Clone {
@@ -200,6 +201,7 @@ pub fn git_job_to_value(job: &GitJob) -> Value {
             untracked_all,
             rev,
             merge_base,
+            mtime,
         } => {
             let mut pairs = vec![
                 ("op", "status".into()),
@@ -208,6 +210,10 @@ pub fn git_job_to_value(job: &GitJob) -> Value {
                 ("untracked_all", (*untracked_all).into()),
                 ("merge_base", (*merge_base).into()),
             ];
+            // Only when asked, so an older daemon sees the request it always did.
+            if *mtime {
+                pairs.push(("mtime", true.into()));
+            }
             if let Some(r) = rev {
                 pairs.push(("rev", r.as_str().into()));
             }
@@ -373,12 +379,18 @@ fn git_value_to_value(value: &GitValue) -> Value {
             let rows = entries
                 .iter()
                 .map(|e| {
-                    Value::Array(vec![
+                    let mut row = vec![
                         Value::from(e.path.as_str()),
                         Value::from(e.index.as_str()),
                         Value::from(e.worktree.as_str()),
                         Value::from(e.orig_path.as_str()),
-                    ])
+                    ];
+                    // Trailing, and only when known: an older peer reads four fields.
+                    if e.mtime.is_some() || e.kind.is_some() {
+                        row.push(e.mtime.map_or(Value::Nil, Value::F64));
+                        row.push(e.kind.as_deref().map_or(Value::Nil, Value::from));
+                    }
+                    Value::Array(row)
                 })
                 .collect();
             Value::Array(vec![
@@ -466,8 +478,10 @@ fn decode_hunks(v: Option<&Value>) -> Vec<GitHunk> {
         .unwrap_or_default()
 }
 
-/// Decode the `[[path, index, worktree, orig_path], …]` status list (skipping a
-/// malformed row). `orig_path` is absent for a non-rename and defaults to empty.
+/// Decode the `[[path, index, worktree, orig_path, mtime?, type?], …]` status list
+/// (skipping a malformed row). `orig_path` is absent for a non-rename and defaults to
+/// empty; `mtime` (a float, or an integer from a re-encoding peer) and `type` only
+/// ride when asked for.
 fn decode_status_entries(v: Option<&Value>) -> Vec<GitStatusEntry> {
     v.and_then(Value::as_array)
         .map(|rows| {
@@ -479,6 +493,8 @@ fn decode_status_entries(v: Option<&Value>) -> Vec<GitStatusEntry> {
                         index: a.get(1).and_then(Value::as_str).unwrap_or(" ").to_string(),
                         worktree: a.get(2).and_then(Value::as_str).unwrap_or(" ").to_string(),
                         orig_path: a.get(3).and_then(Value::as_str).unwrap_or("").to_string(),
+                        mtime: a.get(4).and_then(Value::as_f64),
+                        kind: a.get(5).and_then(Value::as_str).map(str::to_string),
                     })
                 })
                 .collect()

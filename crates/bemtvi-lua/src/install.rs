@@ -5162,6 +5162,7 @@ fn git_job_from_table(job: &Table) -> mlua::Result<GitJob> {
             untracked_all: job.get::<Option<bool>>("untracked_all")?.unwrap_or(false),
             rev: job.get::<Option<String>>("rev")?,
             merge_base: job.get::<Option<bool>>("merge_base")?.unwrap_or(false),
+            mtime: job.get::<Option<bool>>("mtime")?.unwrap_or(false),
         },
         // Mutation / network verbs. Optional fields (`depth`/`branch`/`detach`/`init`/
         // `recursive`) come through as `nil` → the Rust `Option`/`bool` default when the

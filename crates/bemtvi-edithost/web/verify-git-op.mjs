@@ -22,7 +22,7 @@ import { chromium } from "playwright";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
-import { globSync, mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync } from "node:fs";
+import { globSync, mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { APPROVALS_KEY, approvalEntry, daemonIdentity } from "./daemon-trust.mjs";
@@ -259,6 +259,33 @@ try {
   check("btv.git.status { untracked = \"all\", rev } crosses the wire",
     /\.gitignore=A /.test(vsPrev) && /file\.txt= M/.test(vsPrev),
     `status=${JSON.stringify(vsPrev)}`);
+
+  // ── 8. status { mtime = true }: each untracked entry's time and type ride the reply ────
+  // A fresh untracked file with a known mtime; a whole-second one too, which a re-encoding
+  // leg may turn into an integer.
+  writeFileSync(join(root, "dated.txt"), "d\n");
+  utimesSync(join(root, "dated.txt"), 1500000000.25, 1500000000.25);
+  writeFileSync(join(root, "whole.txt"), "w\n");
+  utimesSync(join(root, "whole.txt"), 1600000000, 1600000000);
+  await luaResult(page, `_G.__st, _G.__sterr = nil, nil
+     btv.git.status("${root}", { mtime = true }):next(
+       function(r)
+         local out = {}
+         for _, e in ipairs(r.entries) do
+           out[#out + 1] = e.path .. "=" .. tostring(e.type) .. ":"
+             .. (e.mtime and string.format("%.3f", e.mtime) or "nil")
+         end
+         table.sort(out)
+         _G.__st = table.concat(out, ",")
+       end,
+       function(e) _G.__sterr = e.code end)
+     return 1`);
+  const dated = String(await readStatus());
+  check("btv.git.status { mtime = true } carries untracked mtime + type over the wire",
+    /dated\.txt=file:1500000000\.250/.test(dated) &&
+      /whole\.txt=file:1600000000\.000/.test(dated) &&
+      /file\.txt=nil:nil/.test(dated),
+    `status=${JSON.stringify(dated)}`);
 
   await browser.close();
 } catch (e) {

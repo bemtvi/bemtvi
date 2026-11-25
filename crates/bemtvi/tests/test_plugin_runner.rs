@@ -445,6 +445,96 @@ fn a_plugin_option_a_test_defines_or_redefines_does_not_leak() {
     assert!(stdout.contains("2 passed, 0 failed"), "stdout:\n{stdout}");
 }
 
+/// A plugin that keeps what its `on_change` heard agrees with the option again once the
+/// baseline is back: a test that moved the option (or redefined its default, with the
+/// same `on_change`) leaves the plugin told about the baseline value before the next test
+/// runs, not stuck on the test's value while the option reads the baseline's.
+#[test]
+fn a_plugin_option_restore_tells_on_change_the_baseline_value() {
+    let dir = fixture_dir("plugin_option_realign");
+    std::fs::write(
+        dir.join("test/realign_spec.lua"),
+        r#"
+        local state
+        local function on_change(v) state = v end
+        local function setup(default)
+          btv.option.define("realign.mode", { type = "string", default = default, on_change = on_change })
+        end
+        setup("a")
+        state = btv.o["realign.mode"]
+        btv.test.describe("realign", function()
+          btv.test.it("moves the global value", function(t)
+            btv.o["realign.mode"] = "b"
+            t:wait_for(function() return state == "b" end)
+          end)
+          btv.test.it("agrees after a moved value", function()
+            btv.test.expect(btv.o["realign.mode"]).to_be("a")
+            btv.test.expect(state).to_be("a")
+          end)
+          btv.test.it("redefines the default", function(t)
+            setup("c")
+            t:wait_for(function() return state == "c" end)
+          end)
+          btv.test.it("agrees after a redefined default", function()
+            btv.test.expect(btv.o["realign.mode"]).to_be("a")
+            btv.test.expect(state).to_be("a")
+          end)
+        end)
+        "#,
+    )
+    .unwrap();
+
+    let (ok, stdout) = run(&dir);
+    assert!(
+        ok,
+        "the plugin was left on a test's value; stdout:\n{stdout}"
+    );
+    assert!(stdout.contains("4 passed, 0 failed"), "stdout:\n{stdout}");
+}
+
+/// A check still pending when the baseline undefines a test's option stays quiet. Here
+/// one option's `on_change` writes another, so the second check is scheduled on the turn
+/// the runner settles on, after the test, and runs after the restore dropped the
+/// `on_change` it was going to call: it reported "attempt to call a nil value".
+#[test]
+fn a_check_pending_across_the_restore_stays_quiet() {
+    let dir = fixture_dir("plugin_option_pending");
+    std::fs::write(
+        dir.join("test/pending_spec.lua"),
+        r#"
+        _G.errs = {}
+        local notify = btv.notify
+        btv.notify = function(msg, level, ...)
+          if level == btv.log.levels.ERROR then table.insert(_G.errs, msg) end
+          return notify(msg, level, ...)
+        end
+        btv.test.describe("pending", function()
+          btv.test.it("chains two on_change", function()
+            btv.option.define("pend.b", { type = "string", default = "d", on_change = function() end })
+            btv.option.define("pend.a", {
+              type = "string",
+              default = "d",
+              on_change = function(v) btv.o["pend.b"] = v end,
+            })
+            btv.o["pend.a"] = "w"
+          end)
+          btv.test.it("hears no error", function(t)
+            t:sleep(50)
+            btv.test.expect(table.concat(_G.errs, "|")).to_be("")
+          end)
+        end)
+        "#,
+    )
+    .unwrap();
+
+    let (ok, stdout) = run(&dir);
+    assert!(
+        ok,
+        "a pending check failed after the restore; stdout:\n{stdout}"
+    );
+    assert!(stdout.contains("2 passed, 0 failed"), "stdout:\n{stdout}");
+}
+
 /// Isolation is a *baseline*, not a wipe: whatever a spec file installs at load
 /// time is the state every test starts from. Otherwise the install-once model
 /// specs are written against (`require("plugin").setup{}` at the top of a file)

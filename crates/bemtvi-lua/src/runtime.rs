@@ -1612,6 +1612,12 @@ fn git_value_to_lua(lua: &Lua, value: GitValue) -> mlua::Result<mlua::Value> {
                 et.set("index", e.index)?;
                 et.set("worktree", e.worktree)?;
                 et.set("orig_path", e.orig_path)?;
+                if let Some(m) = e.mtime {
+                    et.set("mtime", m)?;
+                }
+                if let Some(k) = e.kind {
+                    et.set("type", k)?;
+                }
                 list.push(et)?;
             }
             t.set("entries", list)?;

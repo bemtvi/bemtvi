@@ -692,3 +692,67 @@ async fn btv_git_diff_file_notice_crosses_the_wire() {
     assert!(!marker.exists(), "the filter driver ran on a buffer's text");
     assert!(d.starts_with("1 ") && d.contains("evil"), "{d}");
 }
+
+/// `opts.mtime` crosses the daemon wire both ways: the request flag reaches the
+/// daemon's engine, and each untracked entry's time and type come back with it.
+#[tokio::test]
+async fn btv_git_status_mtime_crosses_the_wire() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let repo = make_repo("daemon_git_status_mtime");
+    std::fs::write(repo.join("fresh.txt"), "new\n").unwrap();
+    std::fs::create_dir_all(repo.join("newdir")).unwrap();
+    std::fs::write(repo.join("newdir/inner.txt"), "i\n").unwrap();
+    let when = std::time::UNIX_EPOCH + Duration::from_millis(1_500_000_000_250);
+    std::fs::File::options()
+        .write(true)
+        .open(repo.join("fresh.txt"))
+        .unwrap()
+        .set_modified(when)
+        .unwrap();
+    let repo_str = repo.to_string_lossy().replace('\\', "\\\\");
+    let (rpc, _incoming) = spawn_with_daemon_git().await;
+
+    let call = |opts: &str| {
+        format!(
+            r#"_G.__st = nil
+               btv.git.status("{repo_str}", {opts}):next(
+                 function(r)
+                   local out = {{}}
+                   for _, e in ipairs(r.entries) do
+                     out[#out + 1] = e.path .. "=" .. tostring(e.type) .. ":"
+                       .. (e.mtime and string.format("%.3f", e.mtime) or "nil")
+                   end
+                   table.sort(out)
+                   _G.__st = table.concat(out, ",")
+                 end,
+                 function(e) _G.__st = "err:" .. tostring(e.code) end)
+               return 1"#,
+        )
+    };
+
+    exec_lua(&rpc, &call("{ mtime = true }")).await;
+    assert!(await_lua_eq(&rpc, "_G.__st ~= nil", "true").await);
+    let got = exec_lua(&rpc, "return tostring(_G.__st)").await;
+    let got = got.as_str().unwrap_or_default();
+    // The directory's time is whatever the filesystem gave it: only its presence.
+    assert!(
+        got.starts_with("fresh.txt=file:1500000000.250,newdir=directory:") && !got.ends_with("nil"),
+        "mtime and type must cross the wire; got {got:?}"
+    );
+
+    // Not asked: neither field.
+    exec_lua(&rpc, &call("{ untracked = 'all' }")).await;
+    assert!(
+        await_lua_eq(
+            &rpc,
+            "_G.__st",
+            "fresh.txt=nil:nil,newdir/inner.txt=nil:nil"
+        )
+        .await,
+        "no fields unless asked; got {:?}",
+        exec_lua(&rpc, "return tostring(_G.__st)").await.as_str(),
+    );
+}

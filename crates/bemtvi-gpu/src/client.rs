@@ -873,6 +873,10 @@ impl Client {
                     r.clear_images();
                 }
                 self.reported = (0, 0);
+                // The new server has not seen an attach yet. `report_size` sets this back
+                // once it sends one; with no surface right now it sends nothing, and a
+                // focus change until then must not reach the new server ahead of it.
+                self.attached = false;
                 self.report_size(true);
                 self.apply_guifont();
                 // The reset view carries no `'guiglyphoverflow'` either: back to the

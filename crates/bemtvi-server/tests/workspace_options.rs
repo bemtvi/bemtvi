@@ -232,10 +232,22 @@ async fn lua_error(rpc: &Rpc, chunk: &str) -> String {
     .to_string()
 }
 
-/// Read a value after letting the next loop turn run (`on_change` is deferred to it).
+/// Read a value after the next loop turn has run (`on_change` is deferred to it). A fixed
+/// number of round trips is not a turn: under load the zero-delay timer fires after
+/// them, and an assertion read the value before `on_change` ran. A marker scheduled
+/// now runs after every check scheduled before it, so poll for that instead.
 async fn after_a_tick(rpc: &Rpc, expr: &str) -> rmpv::Value {
-    exec_lua(rpc, "return 1").await;
-    exec_lua(rpc, "return 1").await;
+    exec_lua(
+        rpc,
+        "_G.__turned = false btv.on_next_tick(function() _G.__turned = true end)",
+    )
+    .await;
+    let mut tries = 0;
+    while exec_lua(rpc, "return _G.__turned").await.as_bool() != Some(true) {
+        tries += 1;
+        assert!(tries < 500, "the next loop turn never ran");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
     exec_lua(rpc, &format!("return {expr}")).await
 }
 
@@ -767,5 +779,101 @@ async fn a_redefine_keeps_on_change_informed() {
             .as_str(),
         Some("main"),
         "a new default that moves the effective value reaches on_change"
+    );
+}
+
+/// A write that leaves the effective value where `define` found it calls no `on_change`:
+/// the first `define` starts it at the value in effect, the default, not at nothing.
+#[tokio::test]
+async fn writing_the_default_after_a_first_define_calls_no_on_change() {
+    let (rpc, _incoming) = start().await;
+    exec_lua(&rpc, DEFINE_BASE).await;
+    exec_lua(&rpc, r#"btv.o["tplug.base"] = "HEAD""#).await;
+    assert_eq!(
+        after_a_tick(&rpc, "table.concat(_G.changes, ',')")
+            .await
+            .as_str(),
+        Some(""),
+        "the effective value never moved"
+    );
+}
+
+/// Dropping a mistyped restored override runs no plugin code inside the server's mirror
+/// push: the warning goes out on a later turn. A `btv.notify` a user replaced (a
+/// notification plugin) that raised there aborted the push half-done, leaving the
+/// string in the mirror, where the number option handed it out.
+#[tokio::test]
+async fn a_dropped_override_warns_outside_the_mirror_push() {
+    let dir = temp_dir("wso_plugin_notify_store");
+    let config1 = temp_dir("wso_plugin_notify_config1");
+    let config2 = temp_dir("wso_plugin_notify_config2");
+    std::fs::write(
+        config1.join("init.lua"),
+        r#"btv.option.define("tplug.depth", { type = "string", default = "x" })"#,
+    )
+    .unwrap();
+    std::fs::write(
+        config2.join("init.lua"),
+        r#"_G.warned = {}
+           btv.notify = function(msg)
+             table.insert(_G.warned, msg)
+             error("a notifier that raises")
+           end
+           btv.option.define("tplug.depth", { type = "number", default = 3 })"#,
+    )
+    .unwrap();
+    {
+        let init = ServerInit {
+            config_dir: Some(config1.clone()),
+            ..workspace_init(&dir)
+        };
+        let (rpc, mut incoming) = start_attached(init, 80, 25).await;
+        exec_lua(&rpc, r#"btv.wso["tplug.depth"] = "deep""#).await;
+        feed(&rpc, ":qa<CR>");
+        while incoming.recv().await.is_some() {}
+    }
+    let init = ServerInit {
+        config_dir: Some(config2.clone()),
+        ..workspace_init(&dir)
+    };
+    let (rpc, _incoming) = start_attached(init, 80, 25).await;
+    assert_eq!(
+        after_a_tick(&rpc, r#"btv.o["tplug.depth"]"#).await.as_i64(),
+        Some(3),
+        "the string override never reaches the number option"
+    );
+    assert_eq!(
+        exec_lua(&rpc, "return #_G.warned").await.as_i64(),
+        Some(1),
+        "warned once"
+    );
+}
+
+/// A plugin option has no buffer or window value, so `btv.bo` / `btv.wo` refuse a dotted
+/// name, defined or not, instead of storing it in their per-buffer catch-all where
+/// nothing reads it (the write "worked" and the option never moved).
+#[tokio::test]
+async fn bo_and_wo_refuse_a_plugin_option() {
+    let (rpc, _incoming) = start().await;
+    exec_lua(&rpc, DEFINE_BASE).await;
+    for chunk in [
+        r#"btv.bo["tplug.base"] = "x""#,
+        r#"btv.bo[0]["tplug.base"] = "x""#,
+        r#"return btv.bo["tplug.base"]"#,
+        r#"btv.wo["tplug.base"] = "x""#,
+        r#"return btv.wo[0]["tplug.base"]"#,
+        r#"btv.bo["nobody.defined"] = 1"#,
+    ] {
+        let e = lua_error(&rpc, chunk).await;
+        assert!(
+            e.contains("is a plugin option"),
+            "{chunk} must fail loud; got {e:?}"
+        );
+    }
+    assert_eq!(
+        exec_lua(&rpc, r#"return btv.o["tplug.base"]"#)
+            .await
+            .as_str(),
+        Some("HEAD")
     );
 }

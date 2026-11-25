@@ -186,6 +186,14 @@ local function define(surface, bridge)
   -- entry naming the directory, like `git status`) or `"all"` (every untracked file on
   -- its own, like `git status -uall`). Any other value fails loud.
   --
+  -- `opts.mtime = true` adds two fields to each untracked (`??`) entry, read with one
+  -- `lstat` per entry inside the same off-tick op, so a picker listing thousands of new
+  -- files need not stat each one itself: `mtime`, the modification time in seconds
+  -- since the Unix epoch (a float), and `type`, one of `"file"`, `"directory"` (a
+  -- collapsed untracked directory), `"link"` (the link itself, not its target) or
+  -- `"other"`. Both are `nil` on every other entry, and on an untracked one that was
+  -- deleted between the walk and the stat.
+  --
   -- `opts.rev` (default `"HEAD"`) is the revision the index column compares against, so
   -- `{ rev = "origin/main" }` reports every path that differs from that branch, whether
   -- the difference is committed, staged or only in the worktree. The worktree column
@@ -218,6 +226,7 @@ local function define(surface, bridge)
       untracked_all = untracked == "all",
       rev = opts.rev,
       merge_base = opts.merge_base == true,
+      mtime = opts.mtime == true,
     }):next(tell_notice)
   end
 

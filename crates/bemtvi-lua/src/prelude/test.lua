@@ -1094,8 +1094,8 @@ local function snapshot()
       on_change = opt.on_change,
       value = opt.value,
       wso = btv._wso_mirror[name],
-      -- What `on_change` had seen, so a check a test left pending finds nothing to say
-      -- once the baseline is back.
+      -- What the baseline `on_change` had seen, for a test that replaced it: the
+      -- replacement heard the test's values, the baseline one did not.
       notified = opt.notified,
     }
   end
@@ -1162,8 +1162,13 @@ local function restore(b)
   for name, want in pairs(b.plugin_options or {}) do
     local opt = btv._plugin_opts[name]
     if opt then
+      -- A test that replaced `on_change` told only its own function about its values,
+      -- so the baseline one goes back to what it had heard. One the test kept heard
+      -- them itself, and keeps that; the check below tells it the baseline value.
+      if opt.on_change ~= want.on_change then
+        opt.notified = want.notified
+      end
       opt.default, opt.desc, opt.on_change = want.default, want.desc, want.on_change
-      opt.notified = want.notified
     end
     if opt and opt.value ~= want.value then
       pcall(function()
@@ -1174,6 +1179,12 @@ local function restore(b)
       pcall(function()
         btv.wso[name] = want.wso
       end)
+    end
+    -- A restored `default` moves the value with no write to say so; the check (run by
+    -- the settle after this restore, before the next test) calls `on_change` only if
+    -- the value differs from what it last heard.
+    if opt then
+      btv._plugin_opt_touch(name)
     end
   end
   for k in pairs(btv._o_store or {}) do

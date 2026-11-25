@@ -6788,6 +6788,7 @@ async fn a_tag_without_a_head_still_leads_the_row() {
              items = function(ctx)
                ctx.push({ tag = "M", text = "a.txt", hl = "Title" })
                ctx.push({ text = "plain.txt" })
+               ctx.push({ tag = "", text = "empty.txt" })
              end,
            })
            btv.picker.open("tagged")"#,
@@ -6798,7 +6799,7 @@ async fn a_tag_without_a_head_still_leads_the_row() {
         if let Some(m) = poll_menu(&rpc, &mut incoming).await {
             let menu = menu_of(&m);
             let now = menu_items(&menu);
-            if now.len() == 2 {
+            if now.len() == 3 {
                 rows = now;
                 layouts = menu_layouts(&menu);
                 break;
@@ -6806,10 +6807,14 @@ async fn a_tag_without_a_head_still_leads_the_row() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    assert_eq!(rows, vec!["M a.txt", "plain.txt"], "the tag leads its row");
+    assert_eq!(
+        rows,
+        vec!["M a.txt", "plain.txt", "empty.txt"],
+        "the tag leads its row; an empty tag is no tag"
+    );
     assert_eq!(
         layouts,
-        vec![Some((2, 2, 2, 2)), None],
-        "the tag is the head column, pinned; the plain row has no layout"
+        vec![Some((2, 2, 2, 2)), None, None],
+        "the tag is the head column, pinned; the plain rows have no layout"
     );
 }

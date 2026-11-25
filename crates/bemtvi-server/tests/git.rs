@@ -2480,3 +2480,79 @@ async fn diff_file_text_skips_the_filter_driver_and_says_so_once() {
         "told once across two diffs"
     );
 }
+
+/// `opts.mtime` puts each untracked entry's modification time and type on the entry,
+/// so a picker over thousands of new files does not stat each one in its own op. Only
+/// `??` entries carry them, and only when asked.
+#[tokio::test]
+async fn status_mtime_dates_and_types_untracked_entries() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_status_mtime");
+    std::fs::write(repo.join("file.txt"), "changed\n").unwrap(); // ` M`
+    std::fs::write(repo.join("new.txt"), "n\n").unwrap();
+    std::fs::create_dir_all(repo.join("newdir")).unwrap();
+    std::fs::write(repo.join("newdir/inner.txt"), "i\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("does-not-exist", repo.join("link")).unwrap();
+    // A known, distinct mtime on new.txt, to tell a real stat from any clock value.
+    let when = std::time::UNIX_EPOCH + Duration::from_millis(1_500_000_000_250);
+    std::fs::File::options()
+        .write(true)
+        .open(repo.join("new.txt"))
+        .unwrap()
+        .set_modified(when)
+        .unwrap();
+
+    let run = |opts: &str| {
+        format!(
+            "_G.st, _G.sterr = nil, nil\n\
+             btv.git.status({repo:?}, {opts})\n\
+               :next(function(r) _G.st = r end, function(e) _G.sterr = e end)",
+        )
+    };
+    let collect = "return (function()\n\
+           if not _G.st then return tostring(_G.sterr and _G.sterr.message) end\n\
+           local out = {}\n\
+           for _, e in ipairs(_G.st.entries) do\n\
+             out[#out + 1] = e.path .. '=' .. e.index .. e.worktree .. ':'\n\
+               .. tostring(e.type) .. ':' .. (e.mtime and string.format('%.3f', e.mtime) or 'nil')\n\
+           end\n\
+           table.sort(out)\n\
+           return table.concat(out, ',')\n\
+         end)()";
+
+    // Not asked: no entry carries either field.
+    exec_lua(&rpc, &run("{ untracked = 'all' }")).await;
+    settle(&rpc, &["_G.st", "_G.sterr"]).await;
+    let plain = exec_lua(&rpc, collect).await;
+    let plain = plain.as_str().unwrap_or_default();
+    assert!(
+        plain.contains("new.txt=??:nil:nil") && plain.contains("file.txt= M:nil:nil"),
+        "{plain}"
+    );
+
+    // Asked, every file listed: each `??` has its own type and time.
+    exec_lua(&rpc, &run("{ untracked = 'all', mtime = true }")).await;
+    settle(&rpc, &["_G.st", "_G.sterr"]).await;
+    let all = exec_lua(&rpc, collect).await;
+    let all = all.as_str().unwrap_or_default().to_string();
+    assert!(all.contains("new.txt=??:file:1500000000.250"), "{all}");
+    assert!(all.contains("newdir/inner.txt=??:file:"), "{all}");
+    assert!(all.contains("file.txt= M:nil:nil"), "{all}");
+    #[cfg(unix)]
+    assert!(
+        all.contains("link=??:link:"),
+        "a dangling link is the link: {all}"
+    );
+
+    // Collapsed: the untracked directory is one entry, typed as a directory.
+    exec_lua(&rpc, &run("{ mtime = true }")).await;
+    settle(&rpc, &["_G.st", "_G.sterr"]).await;
+    let collapsed = exec_lua(&rpc, collect).await;
+    let collapsed = collapsed.as_str().unwrap_or_default().to_string();
+    assert!(collapsed.contains("newdir=??:directory:"), "{collapsed}");
+}

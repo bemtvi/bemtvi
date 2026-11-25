@@ -117,6 +117,7 @@ fn status_with_notice(repo: &Path) -> (Vec<(String, String)>, Option<String>) {
         untracked_all: false,
         rev: None,
         merge_base: false,
+        mtime: false,
     }) {
         Ok(GitValue::Status {
             entries, notice, ..

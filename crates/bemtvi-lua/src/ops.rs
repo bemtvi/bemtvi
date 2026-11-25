@@ -721,7 +721,8 @@ pub enum GitJob {
     ///
     /// `untracked_all` lists each untracked file on its own (git's `-uall`) instead of
     /// collapsing a wholly-untracked directory into one entry. `rev` (`None` ⇒ `HEAD`)
-    /// is the tree the index column compares against.
+    /// is the tree the index column compares against. `mtime` fills
+    /// [`GitStatusEntry::mtime`] and [`GitStatusEntry::kind`] on each untracked entry.
     Status {
         path: String,
         ignored: bool,
@@ -729,6 +730,7 @@ pub enum GitJob {
         rev: Option<String>,
         /// Compare against the merge base of `rev` and `HEAD` instead of `rev` itself.
         merge_base: bool,
+        mtime: bool,
     },
 
     // --- Phase 2: mutation / network verbs (plugin-manager backing) ---
@@ -788,7 +790,9 @@ pub enum GitJob {
 ///
 /// Exactly ONE entry per path: the engine folds a path's staged and unstaged halves
 /// together, so a file that is staged and then edited again reads `MM`, as porcelain
-/// spells it — never two entries with one column each.
+/// spells it — never two entries with one column each. The one exception is git's
+/// own: a staged deletion of a file still on disk (`git rm --cached`) is two entries,
+/// `D ` and `??`, as `git status --porcelain` lists it.
 ///
 /// `orig_path` is where the content came from when this is a rename or copy (`R`/`C`
 /// in either column) — porcelain's `R  old -> new` written as fields. Empty otherwise.
@@ -798,6 +802,13 @@ pub struct GitStatusEntry {
     pub index: String,
     pub worktree: String,
     pub orig_path: String,
+    /// With `mtime` asked for, an untracked (`??`) entry's modification time in seconds
+    /// since the Unix epoch, from `lstat` (a symlink's own). `None` otherwise, or when the
+    /// path vanished between the walk and the stat.
+    pub mtime: Option<f64>,
+    /// Alongside [`Self::mtime`]: `"file"`, `"directory"` (a collapsed untracked
+    /// directory) or `"link"`; `"other"` for a fifo, socket or device.
+    pub kind: Option<String>,
 }
 
 /// One hunk of a [`GitValue::Diff`], in `@@ -old_start,old_count +new_start,new_count @@`

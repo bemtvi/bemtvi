@@ -2599,12 +2599,16 @@ fn git_job_to_json(id: u64, job: &bemtvi_lua::GitJob, local: bool) -> serde_json
             untracked_all,
             rev,
             merge_base,
+            mtime,
         } => {
             put("op", "status".into());
             put("path", path.clone().into());
             put("ignored", serde_json::json!(ignored));
             put("untracked_all", serde_json::json!(untracked_all));
             put("merge_base", serde_json::json!(merge_base));
+            if *mtime {
+                put("mtime", serde_json::json!(true));
+            }
             if let Some(r) = rev {
                 put("rev", r.clone().into());
             }

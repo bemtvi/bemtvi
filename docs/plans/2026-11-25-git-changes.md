@@ -1,6 +1,6 @@
 # Git changes: a changed-files picker and per-buffer hunk marks
 
-Status: done (2026-11-25)
+Status: phases 1-4 done; release pending (2026-11-25)
 
 ## Goal
 
@@ -112,3 +112,15 @@ web page its window's `focus` / `blur`.
   `btv.hl.palette()` / `btv.hl.fallback()`.
 - Non-file buffers (`buftype ~= ""`) and files outside a repo get no marks.
 - The plugin's `examples/` config with its own spec, and its `doc/` page.
+
+### Final step — release and recommend (once the plugin is finished)
+
+Only after the plugin is declared ready:
+
+- Tag the release in `bemtvi-git` (a signed annotated tag, as the other plugins do) and
+  push it.
+- Add it to `M._default_recommended` in `prelude/plugins.lua`, pinned to that tag. It
+  ships a `plugin/` file, so the spec needs no `config`. It loads at startup, since the
+  change marks have to be there for the first buffer.
+- Add it to `docs/recommended-plugins.md`: the table row and a paragraph under
+  "Reviewing and debugging", next to bemtvi-diff.

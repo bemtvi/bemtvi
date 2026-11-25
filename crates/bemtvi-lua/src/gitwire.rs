@@ -18,8 +18,8 @@
 //! ### Wire shapes
 //!
 //! **Request (read)** — `{ op = "discover", path }`, `{ op = "head", path }`, `{ op =
-//! "show", file, rev }`, `{ op = "diff_file", path, file, rev?, text? }`, `{ op =
-//! "status", path, ignored, untracked_all, rev? }`.
+//! "show", file, rev }`, `{ op = "diff_file", path, file, rev?, merge_base, text? }`,
+//! `{ op = "status", path, ignored, untracked_all, rev?, merge_base }`.
 //! **Request (mutation)** — `{ op = "clone", url, dir, depth?, branch? }`, `{ op =
 //! "checkout", dir, rev, detach }`, `{ op = "fetch", dir, unshallow }`, `{ op = "pull",
 //! dir }`, `{ op = "submodule_update",
@@ -85,6 +85,7 @@ pub fn git_job_from_value(v: &Value) -> Result<GitJob, String> {
             path: str_field("path")?,
             file: str_field("file")?,
             rev: opt_str_field("rev")?,
+            merge_base: bool_field("merge_base", "diff_file")?,
             text: get("text").map(value_to_bytes),
         },
         "status" => GitJob::Status {
@@ -92,6 +93,7 @@ pub fn git_job_from_value(v: &Value) -> Result<GitJob, String> {
             ignored: bool_field("ignored", "status")?,
             untracked_all: bool_field("untracked_all", "status")?,
             rev: opt_str_field("rev")?,
+            merge_base: bool_field("merge_base", "status")?,
         },
         "clone" => {
             GitJob::Clone {
@@ -167,12 +169,14 @@ pub fn git_job_to_value(job: &GitJob) -> Value {
             path,
             file,
             rev,
+            merge_base,
             text,
         } => {
             let mut pairs = vec![
                 ("op", "diff_file".into()),
                 ("path", path.as_str().into()),
                 ("file", file.as_str().into()),
+                ("merge_base", (*merge_base).into()),
             ];
             // Optional keys only when set, so the peer decodes them back to None.
             if let Some(r) = rev {
@@ -188,12 +192,14 @@ pub fn git_job_to_value(job: &GitJob) -> Value {
             ignored,
             untracked_all,
             rev,
+            merge_base,
         } => {
             let mut pairs = vec![
                 ("op", "status".into()),
                 ("path", path.as_str().into()),
                 ("ignored", (*ignored).into()),
                 ("untracked_all", (*untracked_all).into()),
+                ("merge_base", (*merge_base).into()),
             ];
             if let Some(r) = rev {
                 pairs.push(("rev", r.as_str().into()));

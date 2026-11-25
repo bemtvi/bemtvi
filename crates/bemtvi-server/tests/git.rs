@@ -2087,3 +2087,70 @@ async fn diff_file_head_of_an_unborn_repo_is_an_empty_base() {
         "2/0/0 0,0,1,2"
     );
 }
+
+/// `merge_base = true` compares against where the current branch forked from `rev`:
+/// a commit that landed on `main` after the fork shows up against `main` itself (as a
+/// reverse change), but not against the merge base. Branches with no shared history
+/// reject `ENOENT`.
+#[tokio::test]
+async fn merge_base_ignores_commits_that_landed_on_the_base_after_the_fork() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_merge_base");
+    std::fs::write(repo.join("other.txt"), "1\n2\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "other"]);
+    git(&repo, &["checkout", "-q", "-b", "feature"]);
+    std::fs::write(repo.join("file.txt"), "a\nB\nc\n").unwrap();
+    git(&repo, &["commit", "-q", "-am", "feature work"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    std::fs::write(repo.join("other.txt"), "1\n2\n3\n").unwrap();
+    git(&repo, &["commit", "-q", "-am", "upstream work"]);
+    git(&repo, &["checkout", "-q", "feature"]);
+
+    assert_eq!(
+        status_pairs(&rpc, &repo, r#"{ rev = "main" }"#).await,
+        "file.txt=M ,other.txt=M "
+    );
+    assert_eq!(
+        status_pairs(&rpc, &repo, r#"{ rev = "main", merge_base = true }"#).await,
+        "file.txt=M "
+    );
+    let other = repo.join("other.txt");
+    assert_eq!(
+        diff_summary(&rpc, &repo, &other, r#"{ rev = "main" }"#).await,
+        "0/0/1 3,1,2,0"
+    );
+    assert_eq!(
+        diff_summary(
+            &rpc,
+            &repo,
+            &other,
+            r#"{ rev = "main", merge_base = true }"#
+        )
+        .await,
+        "0/0/0"
+    );
+    assert_eq!(
+        diff_summary(
+            &rpc,
+            &repo,
+            &repo.join("file.txt"),
+            r#"{ rev = "main", merge_base = true }"#
+        )
+        .await,
+        "0/1/0 2,1,2,1"
+    );
+
+    // An orphan branch shares no history with `feature`.
+    git(&repo, &["checkout", "-q", "--orphan", "lonely"]);
+    git(&repo, &["commit", "-q", "-m", "lonely root"]);
+    git(&repo, &["checkout", "-q", "feature"]);
+    assert_eq!(
+        status_pairs(&rpc, &repo, r#"{ rev = "lonely", merge_base = true }"#).await,
+        "err:ENOENT"
+    );
+}

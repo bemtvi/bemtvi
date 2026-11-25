@@ -1081,9 +1081,16 @@ local function snapshot()
       maps[#maps + 1] = { entry = copy, fn = btv._keymap_fns[e.id] }
     end
   end
+  -- Plugin-defined options (`btv.option.define`): the global value and the workspace
+  -- override, each a layer a test can move.
+  local popts = {}
+  for name, opt in pairs(btv._plugin_opts or {}) do
+    popts[name] = { value = opt.value, wso = btv._wso_mirror[name] }
+  end
   return {
     options = opts,
     window_options = wopts,
+    plugin_options = popts,
     o_store = shallow_copy(btv._o_store),
     g = shallow_copy(btv.g),
     regs = regs,
@@ -1122,6 +1129,19 @@ local function restore(b)
     if ok and now ~= want then
       pcall(function()
         btv.wo[name] = want
+      end)
+    end
+  end
+  for name, want in pairs(b.plugin_options or {}) do
+    local opt = btv._plugin_opts[name]
+    if opt and opt.value ~= want.value then
+      pcall(function()
+        btv.o[name] = want.value
+      end)
+    end
+    if opt and btv._wso_mirror[name] ~= want.wso then
+      pcall(function()
+        btv.wso[name] = want.wso
       end)
     end
   end

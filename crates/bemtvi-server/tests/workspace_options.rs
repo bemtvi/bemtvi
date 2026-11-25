@@ -208,3 +208,279 @@ async fn an_enumerated_gui_option_rejects_a_bad_value_as_set_does() {
         Some("60%x70%")
     );
 }
+
+// ----- plugin-defined options (`btv.option.define`) ---------------------------------
+
+const DEFINE_BASE: &str = r#"
+    _G.changes = {}
+    btv.option.define("tplug.base", {
+      type = "string",
+      default = "HEAD",
+      desc = "the diff base",
+      on_change = function(v) table.insert(_G.changes, v) end,
+    })"#;
+
+/// The `pcall` error of `chunk` (a statement), or `"ok"` when it did not raise.
+async fn lua_error(rpc: &Rpc, chunk: &str) -> String {
+    exec_lua(
+        rpc,
+        &format!("local ok, e = pcall(function() {chunk} end) return ok and 'ok' or tostring(e)"),
+    )
+    .await
+    .as_str()
+    .unwrap()
+    .to_string()
+}
+
+/// Read a value after letting the next loop turn run (`on_change` is deferred to it).
+async fn after_a_tick(rpc: &Rpc, expr: &str) -> rmpv::Value {
+    exec_lua(rpc, "return 1").await;
+    exec_lua(rpc, "return 1").await;
+    exec_lua(rpc, &format!("return {expr}")).await
+}
+
+#[tokio::test]
+async fn a_plugin_option_layers_default_global_and_workspace_values() {
+    let (rpc, _incoming) = start().await;
+    exec_lua(&rpc, DEFINE_BASE).await;
+
+    let base = r#"btv.o["tplug.base"]"#;
+    assert_eq!(
+        exec_lua(&rpc, &format!("return {base}")).await.as_str(),
+        Some("HEAD")
+    );
+    exec_lua(&rpc, &format!(r#"{base} = "main""#)).await;
+    assert_eq!(
+        exec_lua(&rpc, &format!("return {base}")).await.as_str(),
+        Some("main")
+    );
+    exec_lua(&rpc, r#"btv.wso["tplug.base"] = "origin/main""#).await;
+    assert_eq!(
+        exec_lua(&rpc, &format!("return {base}")).await.as_str(),
+        Some("origin/main"),
+        "the workspace override wins over the global value"
+    );
+    assert_eq!(
+        exec_lua(&rpc, r#"return btv.wso["tplug.base"]"#)
+            .await
+            .as_str(),
+        Some("origin/main")
+    );
+    // The override survives the server's next mirror push (it reached the core).
+    assert_eq!(after_a_tick(&rpc, base).await.as_str(), Some("origin/main"));
+    // A later global write does not clobber it.
+    exec_lua(&rpc, &format!(r#"{base} = "dev""#)).await;
+    assert_eq!(
+        exec_lua(&rpc, &format!("return {base}")).await.as_str(),
+        Some("origin/main")
+    );
+    exec_lua(&rpc, r#"btv.wso["tplug.base"] = nil"#).await;
+    assert_eq!(after_a_tick(&rpc, base).await.as_str(), Some("dev"));
+    exec_lua(&rpc, &format!("{base} = nil")).await;
+    assert_eq!(
+        exec_lua(&rpc, &format!("return {base}")).await.as_str(),
+        Some("HEAD"),
+        "nil resets the global value to the default"
+    );
+    // The by-name funnel reads and writes the same option.
+    exec_lua(&rpc, r#"btv.option.set("tplug.base", "x")"#).await;
+    assert_eq!(
+        exec_lua(&rpc, r#"return btv.option.get("tplug.base")"#)
+            .await
+            .as_str(),
+        Some("x")
+    );
+}
+
+#[tokio::test]
+async fn plugin_options_fail_loud_on_bad_names_types_and_redefinition() {
+    let (rpc, mut incoming) = start().await;
+    exec_lua(&rpc, DEFINE_BASE).await;
+    exec_lua(
+        &rpc,
+        r#"btv.option.define("tplug.depth", { type = "number", default = 3 })"#,
+    )
+    .await;
+
+    let cases = [
+        (r#"btv.o["tplug.base"] = 3"#, "expects a string"),
+        (r#"btv.wso["tplug.base"] = true"#, "expects a string"),
+        (r#"btv.o["tplug.depth"] = 1.5"#, "expects an integer"),
+        (r#"local _ = btv.o["tplug.nope"]"#, "not a defined option"),
+        (r#"btv.wso["tplug.nope"] = "x""#, "not a defined option"),
+        (r#"btv.option.get("tplug.nope")"#, "not a defined option"),
+        (
+            r#"btv.option.define("nodot", { type = "string", default = "" })"#,
+            "<namespace>.<option>",
+        ),
+        (
+            r#"btv.option.define("tplug.x", { type = "table", default = {} })"#,
+            "type must be",
+        ),
+        (
+            r#"btv.option.define("tplug.x", { type = "string", default = 1 })"#,
+            "default of",
+        ),
+        (
+            r#"btv.option.define("tplug.base", { type = "number", default = 1 })"#,
+            "already defined as a string",
+        ),
+    ];
+    for (chunk, want) in cases {
+        let err = lua_error(&rpc, chunk).await;
+        assert!(
+            err.contains(want),
+            "{chunk}: expected {want:?}, got {err:?}"
+        );
+    }
+    // The failed writes changed nothing.
+    assert_eq!(
+        exec_lua(&rpc, r#"return btv.o["tplug.base"]"#)
+            .await
+            .as_str(),
+        Some("HEAD")
+    );
+    // Redefining with the same type (a second `setup()`) keeps the value.
+    exec_lua(&rpc, r#"btv.o["tplug.base"] = "kept""#).await;
+    exec_lua(&rpc, DEFINE_BASE).await;
+    assert_eq!(
+        exec_lua(&rpc, r#"return btv.o["tplug.base"]"#)
+            .await
+            .as_str(),
+        Some("kept")
+    );
+    // `:set` stays strict: plugin options are a Lua surface.
+    command(&rpc, "set tplug.base=y").await;
+    rpc.request("nvim_get_mode", vec![]).await.expect("barrier");
+    let frame = drain_to_latest_redraw(&mut incoming, |_| true).expect("a redraw arrived");
+    assert!(
+        message(&frame).contains("E518"),
+        "`:set` refuses a plugin option; got {:?}",
+        message(&frame)
+    );
+    assert_eq!(
+        exec_lua(&rpc, r#"return btv.o["tplug.base"]"#)
+            .await
+            .as_str(),
+        Some("kept")
+    );
+}
+
+/// `on_change` runs on a later turn, once per real change of the effective value: a burst
+/// of writes coalesces into one call with the final value, a write that lands back on the
+/// value it last saw calls nothing, and an override counts like a global write.
+#[tokio::test]
+async fn on_change_fires_once_per_real_change() {
+    let (rpc, _incoming) = start().await;
+    exec_lua(&rpc, DEFINE_BASE).await;
+    let changes = "table.concat(_G.changes, ',')";
+
+    exec_lua(
+        &rpc,
+        r#"btv.o["tplug.base"] = "a"; btv.o["tplug.base"] = "b"
+           _G.sync = #_G.changes"#,
+    )
+    .await;
+    assert_eq!(
+        exec_lua(&rpc, "return _G.sync").await.as_i64(),
+        Some(0),
+        "deferred, never inside the writing chunk"
+    );
+    assert_eq!(after_a_tick(&rpc, changes).await.as_str(), Some("b"));
+
+    exec_lua(
+        &rpc,
+        r#"btv.o["tplug.base"] = "c"; btv.o["tplug.base"] = "b""#,
+    )
+    .await;
+    assert_eq!(
+        after_a_tick(&rpc, changes).await.as_str(),
+        Some("b"),
+        "back to the value it last saw: no call"
+    );
+
+    exec_lua(&rpc, r#"btv.wso["tplug.base"] = "origin/main""#).await;
+    assert_eq!(
+        after_a_tick(&rpc, changes).await.as_str(),
+        Some("b,origin/main")
+    );
+    // A global write under the override does not move the effective value.
+    exec_lua(&rpc, r#"btv.o["tplug.base"] = "z""#).await;
+    assert_eq!(
+        after_a_tick(&rpc, changes).await.as_str(),
+        Some("b,origin/main")
+    );
+    exec_lua(&rpc, r#"btv.wso["tplug.base"] = nil"#).await;
+    assert_eq!(
+        after_a_tick(&rpc, changes).await.as_str(),
+        Some("b,origin/main,z")
+    );
+}
+
+/// A plugin option's workspace override persists in the workspace shada like a core
+/// option's, and the next session's plugin sees it, whichever side of the restore its
+/// `define` ran on: an `on_change` that fired was handed the restored value.
+#[tokio::test]
+async fn a_plugin_option_override_persists_across_a_workspace_session() {
+    let dir = temp_dir("wso_plugin_store");
+    let config = temp_dir("wso_plugin_config");
+    std::fs::write(config.join("init.lua"), DEFINE_BASE).unwrap();
+    let init = || ServerInit {
+        config_dir: Some(config.clone()),
+        ..workspace_init(&dir)
+    };
+
+    {
+        let (rpc, mut incoming) = start_attached(init(), 80, 25).await;
+        exec_lua(&rpc, r#"btv.wso["tplug.base"] = "origin/main""#).await;
+        feed(&rpc, ":qa<CR>");
+        while incoming.recv().await.is_some() {}
+    }
+    {
+        let (rpc, _incoming) = start_attached(init(), 80, 25).await;
+        assert_eq!(
+            after_a_tick(&rpc, r#"btv.o["tplug.base"]"#).await.as_str(),
+            Some("origin/main"),
+            "the override was restored"
+        );
+        assert_eq!(
+            exec_lua(&rpc, r#"return btv.wso["tplug.base"]"#)
+                .await
+                .as_str(),
+            Some("origin/main")
+        );
+        let seen = exec_lua(&rpc, "return table.concat(_G.changes, ',')").await;
+        let seen = seen.as_str().unwrap();
+        assert!(
+            seen.is_empty() || seen == "origin/main",
+            "on_change saw only the restored value; got {seen:?}"
+        );
+    }
+}
+
+/// An idle editor schedules nothing for a plugin option. The workspace mirror is pushed
+/// every frame; a check scheduled per push is a zero-delay timer that wakes the loop for
+/// the next frame, which pushes again: a busy loop that never settles.
+#[tokio::test]
+async fn an_idle_plugin_option_schedules_nothing_per_frame() {
+    let (rpc, _incoming) = start().await;
+    exec_lua(&rpc, DEFINE_BASE).await;
+    exec_lua(&rpc, r#"btv.wso["tplug.base"] = "origin/main""#).await;
+    after_a_tick(&rpc, "1").await;
+    exec_lua(
+        &rpc,
+        r#"_G.ticks = 0
+           local orig = btv.on_next_tick
+           btv.on_next_tick = function(f) _G.ticks = _G.ticks + 1 return orig(f) end"#,
+    )
+    .await;
+    for _ in 0..5 {
+        feed(&rpc, "<Esc>");
+        exec_lua(&rpc, "return 1").await;
+    }
+    assert_eq!(
+        exec_lua(&rpc, "return _G.ticks").await.as_i64(),
+        Some(0),
+        "frames with an unchanged overlay must not schedule option checks"
+    );
+}

@@ -82,8 +82,9 @@ local function define(surface, bridge)
   -- `path` locates the repo (any path inside it); `file` is the file to diff.
   --
   -- ```
-  -- opts.rev    the base revision, default "HEAD" (a branch, tag, sha, "origin/main")
-  -- opts.text   the new side, instead of the file on disk (a buffer's unsaved text)
+  -- opts.rev          the base revision, default "HEAD" (a branch, tag, sha, "origin/main")
+  -- opts.merge_base   compare against the merge base of rev and HEAD instead of rev
+  -- opts.text         the new side, instead of the file on disk (a buffer's unsaved text)
   -- ```
   --
   -- A file with no version at `rev` diffs as all additions. A `rev` that does not
@@ -99,6 +100,7 @@ local function define(surface, bridge)
       path = path,
       file = file,
       rev = opts.rev,
+      merge_base = opts.merge_base == true,
       text = opts.text,
     })
   end
@@ -147,6 +149,11 @@ local function define(surface, bridge)
   -- the difference is committed, staged or only in the worktree. The worktree column
   -- still compares against the index. A `rev` that does not resolve rejects (`ENOENT`).
   --
+  -- `opts.merge_base = true` compares against the merge base of `rev` and `HEAD` instead
+  -- of `rev` itself, the base `git diff origin/main...` uses: commits that landed on
+  -- `origin/main` after the current branch forked off it do not show up as changes. No
+  -- common ancestor rejects (`ENOENT`). `diff_file` takes the same option.
+  --
   -- A repository that is not trusted — owned by another user and not listed in
   -- `safe.directory`, git's rule — has its own config ignored, so the filter drivers
   -- it defines (`filter.<name>.clean` and friends) do not run and files are compared
@@ -168,6 +175,7 @@ local function define(surface, bridge)
       ignored = opts.ignored == true,
       untracked_all = untracked == "all",
       rev = opts.rev,
+      merge_base = opts.merge_base == true,
     }):next(function(st)
       if st.notice and not told[st.notice] then
         told[st.notice] = true

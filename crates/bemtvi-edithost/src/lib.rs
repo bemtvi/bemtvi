@@ -2557,11 +2557,13 @@ fn git_job_to_json(id: u64, job: &bemtvi_lua::GitJob, local: bool) -> serde_json
             path,
             file,
             rev,
+            merge_base,
             text,
         } => {
             put("op", "diff_file".into());
             put("path", path.clone().into());
             put("file", file.clone().into());
+            put("merge_base", serde_json::json!(merge_base));
             if let Some(r) = rev {
                 put("rev", r.clone().into());
             }
@@ -2574,11 +2576,13 @@ fn git_job_to_json(id: u64, job: &bemtvi_lua::GitJob, local: bool) -> serde_json
             ignored,
             untracked_all,
             rev,
+            merge_base,
         } => {
             put("op", "status".into());
             put("path", path.clone().into());
             put("ignored", serde_json::json!(ignored));
             put("untracked_all", serde_json::json!(untracked_all));
+            put("merge_base", serde_json::json!(merge_base));
             if let Some(r) = rev {
                 put("rev", r.clone().into());
             }

@@ -702,6 +702,8 @@ pub enum GitJob {
         path: String,
         file: String,
         rev: Option<String>,
+        /// Compare against the merge base of `rev` and `HEAD` instead of `rev` itself.
+        merge_base: bool,
         text: Option<Vec<u8>>,
     },
     /// `btv.git.status(path, opts)` — the repo's working-tree status: `{ dirty, entries }`,
@@ -725,6 +727,8 @@ pub enum GitJob {
         ignored: bool,
         untracked_all: bool,
         rev: Option<String>,
+        /// Compare against the merge base of `rev` and `HEAD` instead of `rev` itself.
+        merge_base: bool,
     },
 
     // --- Phase 2: mutation / network verbs (plugin-manager backing) ---

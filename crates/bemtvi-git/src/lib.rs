@@ -42,14 +42,16 @@ pub fn run_git_job(job: &GitJob) -> Result<GitValue, GitError> {
             path,
             file,
             rev,
+            merge_base,
             text,
-        } => diff_file(path, file, rev.as_deref(), text.as_deref()),
+        } => diff_file(path, file, rev.as_deref(), *merge_base, text.as_deref()),
         GitJob::Status {
             path,
             ignored,
             untracked_all,
             rev,
-        } => status(path, *ignored, *untracked_all, rev.as_deref()),
+            merge_base,
+        } => status(path, *ignored, *untracked_all, rev.as_deref(), *merge_base),
         GitJob::Clone {
             url,
             dir,
@@ -447,12 +449,14 @@ fn show(file: &str, rev: &str) -> Result<GitValue, GitError> {
     Ok(GitValue::Bytes(blob.data.clone()))
 }
 
-/// `btv.git.diff_file` — `file` against its blob at `rev` (default `HEAD`). The new side
-/// is `text` when given (a caller diffing an unsaved buffer), else the worktree bytes.
+/// `btv.git.diff_file` — `file` against its blob at `rev` (default `HEAD`), or at the
+/// merge base of `rev` and `HEAD` with `merge_base`. The new side is `text` when given
+/// (a caller diffing an unsaved buffer), else the worktree bytes.
 fn diff_file(
     path: &str,
     file: &str,
     rev: Option<&str>,
+    merge_base: bool,
     text: Option<&[u8]>,
 ) -> Result<GitValue, GitError> {
     let repo = open(path)?;
@@ -462,7 +466,7 @@ fn diff_file(
     // The base blob for this path (empty when the file is absent at the base — an
     // all-additions diff), and the new side: the caller's text, else the current
     // worktree bytes (empty when the file was deleted — an all-removals diff).
-    let old = match base_commit(&repo, rev.unwrap_or("HEAD"))? {
+    let old = match base_commit(&repo, rev.unwrap_or("HEAD"), merge_base)? {
         Some(commit) => blob_at(&repo, commit, &rel),
         None => Vec::new(),
     };
@@ -478,10 +482,45 @@ fn diff_file(
 /// repository with no commits yet (the base is then empty, as `git diff` treats it);
 /// any other revision that does not resolve rejects `ENOENT` naming it, so a mistyped
 /// base fails loud instead of reading as "everything is new".
-fn base_commit(repo: &gix::Repository, rev: &str) -> Result<Option<gix::ObjectId>, GitError> {
-    if rev == "HEAD" && repo.head().map(|h| h.is_unborn()).unwrap_or(false) {
+///
+/// With `merge_base`, the base is instead the best common ancestor of `rev` and `HEAD`
+/// (what `git diff rev...` compares against), so commits that landed on `rev` after the
+/// current branch forked do not read as reverse changes. No common ancestor, or a `HEAD`
+/// with no commits, rejects `ENOENT`.
+fn base_commit(
+    repo: &gix::Repository,
+    rev: &str,
+    merge_base: bool,
+) -> Result<Option<gix::ObjectId>, GitError> {
+    let unborn = repo.head().map(|h| h.is_unborn()).unwrap_or(false);
+    if rev == "HEAD" && unborn && !merge_base {
         return Ok(None);
     }
+    let commit = resolve_commit(repo, rev)?;
+    if !merge_base {
+        return Ok(Some(commit));
+    }
+    if unborn {
+        return Err(err(
+            "ENOENT",
+            format!("no merge base of {rev} and HEAD: HEAD has no commits yet"),
+        ));
+    }
+    let head = resolve_commit(repo, "HEAD")?;
+    let base = repo
+        .merge_base(commit, head)
+        .map_err(|e| egit("merge base", e))?
+        .ok_or_else(|| {
+            err(
+                "ENOENT",
+                format!("no merge base of {rev} and HEAD: they share no history"),
+            )
+        })?;
+    Ok(Some(base.detach()))
+}
+
+/// `rev` resolved and peeled to a commit, rejecting `ENOENT` naming it otherwise.
+fn resolve_commit(repo: &gix::Repository, rev: &str) -> Result<gix::ObjectId, GitError> {
     let id = repo
         .rev_parse_single(rev)
         .map_err(|e| err("ENOENT", format!("unknown revision {rev}: {e}")))?;
@@ -490,7 +529,7 @@ fn base_commit(repo: &gix::Repository, rev: &str) -> Result<Option<gix::ObjectId
         .map_err(|e| egit("read object", e))?
         .peel_to_kind(gix::object::Kind::Commit)
         .map_err(|e| err("ENOENT", format!("{rev} is not a commit: {e}")))?;
-    Ok(Some(commit.id))
+    Ok(commit.id)
 }
 
 /// The tree `commit` points at.
@@ -526,12 +565,14 @@ fn commit_tree(repo: &gix::Repository, commit: gix::ObjectId) -> Result<gix::Obj
 /// `untracked_all` lists every untracked file on its own instead of collapsing a wholly
 /// untracked directory into one entry (git's `-uall`). `rev` moves the base of the index
 /// column from `HEAD` to that revision's tree, so the result answers "what differs from
-/// `rev`" (an unresolvable `rev` rejects `ENOENT`).
+/// `rev`" (an unresolvable `rev` rejects `ENOENT`). With `merge_base`, the base is the
+/// merge base of `rev` and `HEAD` instead (see [`base_commit`]).
 fn status(
     path: &str,
     ignored: bool,
     untracked_all: bool,
     rev: Option<&str>,
+    merge_base: bool,
 ) -> Result<GitValue, GitError> {
     let repo = open(path)?;
     let notice = skipped_filters_notice(&repo);
@@ -542,8 +583,8 @@ fn status(
     if untracked_all {
         platform = platform.untracked_files(gix::status::UntrackedFiles::Files);
     }
-    if let Some(rev) = rev {
-        if let Some(commit) = base_commit(&repo, rev)? {
+    if rev.is_some() || merge_base {
+        if let Some(commit) = base_commit(&repo, rev.unwrap_or("HEAD"), merge_base)? {
             platform = platform.head_tree(commit_tree(&repo, commit)?);
         }
     }

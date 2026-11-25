@@ -1,6 +1,6 @@
 # Git changes: a changed-files picker and per-buffer hunk marks
 
-Status: planned (2026-11-25)
+Status: phases 1-2 done (2026-11-25)
 
 ## Goal
 
@@ -37,7 +37,7 @@ branch, while other sessions keep `HEAD`.
 
 ## Phases
 
-### Phase 1 — core: `btv.git` takes a revision and lists untracked files
+### Phase 1 — core: `btv.git` takes a revision and lists untracked files (done)
 
 - `btv.git.status(path, { untracked = "all", rev = "<rev>" })`:
   - `untracked = "all"` lists each untracked file (`UntrackedFiles::Files`); the default
@@ -56,7 +56,12 @@ branch, while other sessions keep `HEAD`.
   a second commit moves the index column; `text` diffs content that is not on disk;
   a bad `rev` rejects loud.
 
-### Phase 2 — core: plugin-defined options a workspace can override
+### Phase 2 — core: merge base, and plugin-defined options a workspace can override (done)
+
+- `merge_base = true` on both `btv.git.status` and `btv.git.diff_file` compares against
+  the merge base of `rev` and `HEAD` (what `git diff origin/main...` uses), so commits
+  that landed on the base branch after the fork do not read as reverse changes. No
+  common ancestor rejects `ENOENT`.
 
 - `btv.option.define(name, { type = "string"|"number"|"boolean", default = …, desc = …,
   on_change = fn(value) })`. `name` must be namespaced with a dot (`"gitchanges.base"`),
@@ -77,7 +82,8 @@ branch, while other sessions keep `HEAD`.
 ### Phase 3 — plugin: scaffold and the `git_changed` picker
 
 - New repo with the usual layout (`plugin/`, `lua/bemtvi-git-changes/`, `test/`, `doc/`).
-- `setup(opts)` defines `gitchanges.base` (default `HEAD`).
+- `setup(opts)` defines `gitchanges.base` (default `HEAD`) and `gitchanges.merge_base`
+  (default `false`).
 - `btv.picker.source{ name = "git_changed", preview = "file" }`: one `btv.git.status`
   call with `untracked = "all"` and the base; tracked changes first, keeping status
   order; untracked files `btv.fs.stat`-ed in parallel and sorted by `mtime` descending.

@@ -246,6 +246,7 @@ fn a_deleted_file_reached_through_a_symlink_diffs_as_removals() {
         path: link.to_string_lossy().into_owned(),
         file: link.join("keep.txt").to_string_lossy().into_owned(),
         rev: None,
+        merge_base: false,
         text: None,
     });
     match outcome {

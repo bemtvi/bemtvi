@@ -568,6 +568,14 @@ pub fn valid_persisthistory(value: &str) -> bool {
     !tokens.is_empty() && tokens.iter().all(|t| *t == "workspace" || *t == "global")
 }
 
+/// Whether `name` is a **plugin-defined** option: a namespaced, dotted name
+/// (`gitchanges.base`) that no core option can ever take, so plugins and the core share
+/// the workspace overlay without colliding and core `:set` stays strict. The Lua side
+/// (`btv.option.define`) owns such an option's schema and value.
+pub fn is_plugin_option_name(name: &str) -> bool {
+    name.contains('.')
+}
+
 /// Resolve `name` (or its standard abbreviation) to its canonical spelling, kind, and
 /// scope from the [`OPTIONS`] catalog — the public lookup the workspace-option overlay
 /// uses to validate that a name is a *global* option of the expected kind. `None` for an

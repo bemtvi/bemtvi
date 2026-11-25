@@ -505,7 +505,7 @@ async fn btv_git_status_of_an_untrusted_repo_skips_its_filter_and_says_so_once_o
 }
 
 /// The diff-base options cross the daemon wire: `status`'s `untracked`/`rev` and
-/// `diff_file`'s `rev`/`text` all reach the daemon's gix engine.
+/// `diff_file`'s `rev`/`merge_base`/`text` all reach the daemon's gix engine.
 #[tokio::test]
 async fn btv_git_rev_untracked_and_text_cross_the_wire() {
     if !have_git() {
@@ -518,6 +518,11 @@ async fn btv_git_rev_untracked_and_text_cross_the_wire() {
     git(&repo, &["commit", "-q", "-am", "second"]);
     std::fs::create_dir_all(repo.join("fresh")).unwrap();
     std::fs::write(repo.join("fresh/n.txt"), "n\n").unwrap();
+    // An orphan branch: a merge base with it cannot exist, so a rejection proves the
+    // `merge_base` flag reached the daemon (without it the same call succeeds).
+    git(&repo, &["checkout", "-q", "--orphan", "lonely"]);
+    git(&repo, &["commit", "-q", "-m", "lonely root"]);
+    git(&repo, &["checkout", "-q", "main"]);
     let repo_str = repo.to_string_lossy().replace('\\', "\\\\");
     let file_str = repo
         .join("file.txt")
@@ -565,4 +570,25 @@ async fn btv_git_rev_untracked_and_text_cross_the_wire() {
         "diff_file opts must cross the wire; got {:?}",
         exec_lua(&rpc, "return tostring(_G.__d)").await.as_str(),
     );
+    for (opts, want) in [
+        (r#"{ rev = "lonely" }"#, "ok"),
+        (r#"{ rev = "lonely", merge_base = true }"#, "err:ENOENT"),
+    ] {
+        exec_lua(
+            &rpc,
+            &format!(
+                r#"_G.__m = nil
+                   btv.git.diff_file("{repo_str}", "{file_str}", {opts}):next(
+                     function() _G.__m = "ok" end,
+                     function(e) _G.__m = "err:" .. tostring(e.code) end)
+                   return 1"#,
+            ),
+        )
+        .await;
+        assert!(
+            await_lua_eq(&rpc, "_G.__m", want).await,
+            "merge_base must cross the wire ({opts}); got {:?}",
+            exec_lua(&rpc, "return tostring(_G.__m)").await.as_str(),
+        );
+    }
 }

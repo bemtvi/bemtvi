@@ -1703,6 +1703,11 @@ impl Editor {
     pub(crate) fn recompute_effective_options(&mut self) {
         self.options = self.global_base.clone();
         for (name, value) in self.workspace_options.iter() {
+            // A plugin-defined option is stored here for persistence only: its schema
+            // and its effective value live in Lua (`btv.option.define`).
+            if crate::options::is_plugin_option_name(name) {
+                continue;
+            }
             self.options.set_scalar(name, value);
         }
         // Every global-tier write funnels through here, so one bump covers `vim.o`
@@ -1716,12 +1721,25 @@ impl Editor {
     /// options can be overridden (window/buffer/dock options are per-instance, with no
     /// global tier to sit above); the scalar's kind must match the option's. Returns the
     /// canonical name on success, or an `Err(message)` to echo on an invalid name/kind.
+    ///
+    /// A **plugin-defined** option (a dotted name, see
+    /// [`crate::options::is_plugin_option_name`]) is stored as given: its type was
+    /// checked by the Lua side that owns its schema (`btv.option.define`), and nothing in
+    /// the core reads it — the overlay only carries it to the mirror and the shada.
     pub fn set_workspace_option(
         &mut self,
         name: &str,
         value: Option<crate::options::OptionScalar>,
-    ) -> Result<&'static str, String> {
+    ) -> Result<String, String> {
         use crate::options::{OptKind, OptScope, OptionScalar};
+        if crate::options::is_plugin_option_name(name) {
+            match value {
+                Some(v) => self.workspace_options.insert(name.to_string(), v),
+                None => self.workspace_options.remove(name),
+            };
+            self.recompute_effective_options();
+            return Ok(name.to_string());
+        }
         let (canon, kind, scope) = crate::options::option_meta(name)
             .ok_or_else(|| format!("E518: Unknown option: {name}"))?;
         if scope != OptScope::Global {
@@ -1760,7 +1778,7 @@ impl Editor {
             self.workspace_options.remove(canon);
         }
         self.recompute_effective_options();
-        Ok(canon)
+        Ok(canon.to_string())
     }
 
     /// The per-workspace option overlay, for the server to mirror to Lua (`btv.wso`) and to

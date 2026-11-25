@@ -321,6 +321,7 @@ fn a_test_cannot_leak_state_into_the_next() {
         dir.join("test/isolation_spec.lua"),
         r#"
         local base = {}
+        btv.option.define("leak.opt", { type = "string", default = "dflt" })
         btv.test.describe("isolation", function()
           btv.test.it("mutates everything it can reach", function(t)
             base.number = btv.o.number
@@ -343,6 +344,8 @@ fn a_test_cannot_leak_state_into_the_next() {
             btv.qf.setqflist({ { filename = "leak.c", lnum = 1, text = "leaked" } }, " ")
             btv.reg.set("z", "leaked")
             btv.g.leak_global = "yes"
+            btv.o["leak.opt"] = "global-leak"
+            btv.wso["leak.opt"] = "wso-leak"
           end)
 
           btv.test.it("sees none of it", function(t)
@@ -375,6 +378,8 @@ fn a_test_cannot_leak_state_into_the_next() {
             note("qflist", #(btv.qf.getqflist() or {}) > 0)
             note("register", (btv.reg.get("z") or ""):find("leaked") ~= nil)
             note("g", btv.g.leak_global == "yes")
+            note("plugin option", btv.o["leak.opt"] ~= "dflt")
+            note("plugin option wso", btv.wso["leak.opt"] ~= nil)
             btv.test.expect(table.concat(left, ",")).to_be("")
           end)
         end)

@@ -1,6 +1,6 @@
 # Git changes: a changed-files picker and per-buffer hunk marks
 
-Status: phases 1-2 done (2026-11-25)
+Status: phases 1-3 done (2026-11-25)
 
 ## Goal
 
@@ -79,7 +79,7 @@ branch, while other sessions keep `HEAD`.
   workspace shada round-trip; type and undefined-name errors; `on_change` fires once per
   real change.
 
-### Phase 3 — plugin: scaffold and the `git_changed` picker
+### Phase 3 — plugin: scaffold and the `git_changed` picker (done)
 
 - New repo with the usual layout (`plugin/`, `lua/bemtvi-git-changes/`, `test/`, `doc/`).
 - `setup(opts)` defines `gitchanges.base` (default `HEAD`) and `gitchanges.merge_base`

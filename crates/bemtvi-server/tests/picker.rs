@@ -6772,3 +6772,44 @@ async fn without_rg_live_grep_git_outside_a_repo_searches_with_grep() {
         ["a.txt"]
     );
 }
+
+/// A row's `tag` shows even when the row declares no `head`: the tag becomes the head
+/// column on its own (pinned, coloured by the row's `hl`). It used to be dropped
+/// silently, so a source classifying plain path rows lost the classification.
+#[tokio::test]
+async fn a_tag_without_a_head_still_leads_the_row() {
+    let _serial = serial_lock().lock().await;
+    let dir = temp_dir("picker_tag_no_head");
+    let (rpc, mut incoming) = start(&dir, "").await;
+    exec_lua(
+        &rpc,
+        r#"btv.picker.source({
+             name = "tagged",
+             items = function(ctx)
+               ctx.push({ tag = "M", text = "a.txt", hl = "Title" })
+               ctx.push({ text = "plain.txt" })
+             end,
+           })
+           btv.picker.open("tagged")"#,
+    )
+    .await;
+    let (mut rows, mut layouts) = (Vec::new(), Vec::new());
+    for _ in 0..200 {
+        if let Some(m) = poll_menu(&rpc, &mut incoming).await {
+            let menu = menu_of(&m);
+            let now = menu_items(&menu);
+            if now.len() == 2 {
+                rows = now;
+                layouts = menu_layouts(&menu);
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(rows, vec!["M a.txt", "plain.txt"], "the tag leads its row");
+    assert_eq!(
+        layouts,
+        vec![Some((2, 2, 2, 2)), None],
+        "the tag is the head column, pinned; the plain row has no layout"
+    );
+}

@@ -557,7 +557,8 @@ end
 -- })
 -- ```
 --
--- The tag is prepended to the head (`"E src/main.rs:12 "`) and *pinned*: a head too
+-- The tag is prepended to the head (`"E src/main.rs:12 "`), or is the head on its own
+-- for a row that declares none (`{ tag = "M", text = "src/main.rs" }`), and *pinned*: a head too
 -- narrow for its path elides around the tag rather than dropping it, so the letter that
 -- says what the row IS survives at any width. Without it the head elides tail-first,
 -- which is right for a pure location (live_grep keeps `file:line`) and wrong for a
@@ -1139,11 +1140,13 @@ function btv._picker_run(gen, query, include, exclude)
       -- inclusive char offsets into `text`) so it can fit the two columns separately and
       -- highlight the hit. A plain row ships the all-zero sentinel when some *other* row
       -- in this batch declared a layout — the array stays dense and parallel.
-      if entry.head then
+      if entry.head or entry.tag then
         -- A `tag` leads the head, separated by one space, and its width travels so the
-        -- widget can pin it through an elision (see `btv.picker.source`).
+        -- widget can pin it through an elision (see `btv.picker.source`). A row with a
+        -- tag and no head has the tag as its whole head column.
         local tagw = entry.tag and (charlen(entry.tag) + 1) or 0
-        local head = tagw > 0 and (entry.tag .. " " .. entry.head) or entry.head
+        local head = entry.head or ""
+        head = tagw > 0 and (entry.tag .. " " .. head) or head
         local h = charlen(head)
         labels[batched] = head .. text
         if not layouts then

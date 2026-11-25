@@ -797,7 +797,7 @@ function Ctx:gutter()
 end
 
 -- `t:menu()` — the open float-list menu, or nil when none is up:
--- `{ items = { "…" }, selected = <1-based index|nil> }`.
+-- `{ items = { "…" }, selected = <1-based index|nil>, title = <string|nil> }`.
 --
 -- One widget serves four features — the insert-mode completion popup, the `:`-line
 -- wildmenu, `btv.picker`, and `btv.ui.select` — and it is in none of the other
@@ -836,6 +836,8 @@ function Ctx:menu()
     items = m.items or {},
     kinds = kinds,
     selected = m.selected_active and ((m.selected or 0) + 1) or nil,
+    -- The title on the box's top border (a picker's), nil when it has none.
+    title = m.title,
     -- Where the box was placed, in the box's OWN space: a cursor-anchored menu (the
     -- completion popup, `btv.ui.select`) reports window-relative cells, while an
     -- editor-level one (the picker) reports windows-area cells. Neither is

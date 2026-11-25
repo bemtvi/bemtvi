@@ -535,15 +535,15 @@ end
 -- way they set any option and a workspace can override it.
 --
 -- ```lua
--- btv.option.define("gitchanges.base", {
+-- btv.option.define("git.base", {
 --   type = "string",           -- "string" | "number" (an integer) | "boolean"
 --   default = "HEAD",
---   desc = "revision the git-changes marks compare against",
+--   desc = "revision the git plugin compares against",
 --   on_change = function(value) ... end,   -- optional
 -- })
--- btv.o["gitchanges.base"] = "main"                -- the global value
--- btv.wso["gitchanges.base"] = "origin/main"       -- this workspace's override
--- btv.o["gitchanges.base"]                         -- the value in effect
+-- btv.o["git.base"] = "main"           -- the global value
+-- btv.wso["git.base"] = "origin/main"  -- this workspace's override
+-- btv.o["git.base"]                    -- the value in effect
 -- ```
 --
 -- `name` must be namespaced with a dot (`<plugin>.<option>`), so it can never clash with

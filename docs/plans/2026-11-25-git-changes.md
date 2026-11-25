@@ -4,7 +4,7 @@ Status: phases 1-3 done (2026-11-25)
 
 ## Goal
 
-A plugin, `bemtvi-git-changes` (`~/work/bemtvi-plugins/bemtvi-git-changes`), that shows
+A plugin, `bemtvi-git` (`~/work/bemtvi-plugins/bemtvi-git`), whose first features show
 what changed against a **diff base**:
 
 1. **A `git_changed` picker.** Every changed file (staged, unstaged, deleted, renamed)
@@ -64,7 +64,7 @@ branch, while other sessions keep `HEAD`.
   common ancestor rejects `ENOENT`.
 
 - `btv.option.define(name, { type = "string"|"number"|"boolean", default = …, desc = …,
-  on_change = fn(value) })`. `name` must be namespaced with a dot (`"gitchanges.base"`),
+  on_change = fn(value) })`. `name` must be namespaced with a dot (`"git.base"`),
   so it can never collide with a core option and core `:set` stays strict.
 - `btv.o[name]` reads the effective value (workspace override, else the global value,
   else the default) and writes the global value; `btv.wso[name]` sets / clears the
@@ -81,8 +81,8 @@ branch, while other sessions keep `HEAD`.
 
 ### Phase 3 — plugin: scaffold and the `git_changed` picker (done)
 
-- New repo with the usual layout (`plugin/`, `lua/bemtvi-git-changes/`, `test/`, `doc/`).
-- `setup(opts)` defines `gitchanges.base` (default `HEAD`) and `gitchanges.merge_base`
+- New repo with the usual layout (`plugin/`, `lua/bemtvi-git/`, `test/`, `doc/`).
+- `setup(opts)` defines `git.base` (default `HEAD`) and `git.merge_base`
   (default `false`).
 - `btv.picker.source{ name = "git_changed", preview = "file" }`: one `btv.git.status`
   call with `untracked = "all"` and the base; tracked changes first, keeping status

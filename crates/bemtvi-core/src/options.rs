@@ -569,7 +569,7 @@ pub fn valid_persisthistory(value: &str) -> bool {
 }
 
 /// Whether `name` is a **plugin-defined** option: a namespaced, dotted name
-/// (`gitchanges.base`) that no core option can ever take, so plugins and the core share
+/// (`git.base`) that no core option can ever take, so plugins and the core share
 /// the workspace overlay without colliding and core `:set` stays strict. The Lua side
 /// (`btv.option.define`) owns such an option's schema and value.
 pub fn is_plugin_option_name(name: &str) -> bool {

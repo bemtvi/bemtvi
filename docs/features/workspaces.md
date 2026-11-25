@@ -102,10 +102,10 @@ dotted, namespaced name with `btv.option.define`, and from then on it reads and
 writes like any global option, including a workspace override:
 
 ```lua
-btv.option.define("gitchanges.base", { type = "string", default = "HEAD" })
+btv.option.define("git.base", { type = "string", default = "HEAD" })
 
-btv.o["gitchanges.base"] = "main"            -- your global value
-btv.wso["gitchanges.base"] = "origin/main"   -- this workspace compares against origin/main
+btv.o["git.base"] = "main"            -- your global value
+btv.wso["git.base"] = "origin/main"   -- this workspace compares against origin/main
 ```
 
 The override persists with the workspace like any other. Plugin options are a

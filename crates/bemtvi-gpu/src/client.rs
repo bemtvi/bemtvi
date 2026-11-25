@@ -331,6 +331,10 @@ pub struct Client {
     /// Whether the editor has the keyboard focus ([`Client::set_focus`]). True until a
     /// host says otherwise: a client alone in a window has it.
     focused: bool,
+    /// Whether this client has attached to the server (`btv_ui_attach`). A focus change
+    /// before then is not sent: the attach reports the focus as it stands, and the
+    /// server forgets any earlier report at attach, so an early one would fire twice.
+    attached: bool,
     /// What the blink restarts on: whether the caret is up, and its place.
     blink_key: (bool, u16, u16),
     /// When the caret next flips, while there is one.
@@ -467,6 +471,7 @@ impl Client {
             text_hint: false,
             blink_since: now,
             focused: true,
+            attached: false,
             blink_key: (false, 0, 0),
             blink_next: now + CARET_BLINK,
             repaint: None,
@@ -672,8 +677,10 @@ impl Client {
             return;
         }
         self.focused = focused;
-        self.rpc
-            .notify("btv_ui_focus", vec![Value::Boolean(focused)]);
+        if self.attached {
+            self.rpc
+                .notify("btv_ui_focus", vec![Value::Boolean(focused)]);
+        }
         self.blink_since = Instant::now();
         self.blink_next = self.blink_since + CARET_BLINK;
         self.request_redraw();
@@ -1069,6 +1076,7 @@ impl Client {
         // An attach starts the server's focus over (a re-dial is a new client), so say
         // where it stands now; later changes go out from `set_focus`.
         if attach {
+            self.attached = true;
             self.rpc
                 .notify("btv_ui_focus", vec![Value::Boolean(self.focused)]);
         }

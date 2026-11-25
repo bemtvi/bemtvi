@@ -71,6 +71,18 @@ try {
   const first = await lua("return btv.buf.lines(0, 0, 1)[1]");
   check("a FocusLost handler's edit lands", first === "away", first);
 
+  // A `:sleep` holds focus reports like keys and clicks (the native run loop holds every
+  // client message): the handler runs once the sleep ends, in order, not during it.
+  await page.evaluate(() => window.__bemtvi.execLua("_G.seen = {}"));
+  await page.evaluate(() => window.__bemtvi.feed(":sleep 1<CR>"));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await sleep(300);
+  check("a focus report during :sleep is held", (await seen()) === "", await seen());
+  await sleep(1200);
+  await page.evaluate(() => window.__bemtvi.feed("<Esc>"));
+  await sleep(150);
+  check("the held focus report fires once the sleep ends", (await seen()) === "gained", await seen());
+
   await browser.close();
 } catch (e) {
   console.log("ERROR", e);

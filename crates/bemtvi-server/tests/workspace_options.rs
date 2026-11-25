@@ -484,3 +484,66 @@ async fn an_idle_plugin_option_schedules_nothing_per_frame() {
         "frames with an unchanged overlay must not schedule option checks"
     );
 }
+
+/// A restored override the option's type does not take (a session that defined it
+/// differently, a hand edit) is dropped wherever the restore lands relative to `define`:
+/// `init.lua` defines before the first mirror push, so the define-time check alone never
+/// sees it, and the plugin was handed a string for its `number` option.
+#[tokio::test]
+async fn a_restored_override_of_the_wrong_type_is_dropped_when_define_runs_first() {
+    let dir = temp_dir("wso_plugin_wrongtype_store");
+    let config1 = temp_dir("wso_plugin_wrongtype_config1");
+    let config2 = temp_dir("wso_plugin_wrongtype_config2");
+    std::fs::write(
+        config1.join("init.lua"),
+        r#"btv.option.define("tplug.depth", { type = "string", default = "x" })"#,
+    )
+    .unwrap();
+    std::fs::write(
+        config2.join("init.lua"),
+        r#"_G.changes = {}
+           btv.option.define("tplug.depth", {
+             type = "number",
+             default = 3,
+             on_change = function(v) table.insert(_G.changes, type(v)) end,
+           })"#,
+    )
+    .unwrap();
+
+    {
+        let init = ServerInit {
+            config_dir: Some(config1.clone()),
+            ..workspace_init(&dir)
+        };
+        let (rpc, mut incoming) = start_attached(init, 80, 25).await;
+        exec_lua(&rpc, r#"btv.wso["tplug.depth"] = "deep""#).await;
+        feed(&rpc, ":qa<CR>");
+        while incoming.recv().await.is_some() {}
+    }
+    {
+        let init = ServerInit {
+            config_dir: Some(config2.clone()),
+            ..workspace_init(&dir)
+        };
+        let (rpc, _incoming) = start_attached(init, 80, 25).await;
+        assert_eq!(
+            after_a_tick(&rpc, r#"btv.o["tplug.depth"]"#).await.as_i64(),
+            Some(3),
+            "the string override never reaches the number option"
+        );
+        assert_eq!(
+            exec_lua(&rpc, r#"return btv.wso["tplug.depth"] == nil"#)
+                .await
+                .as_bool(),
+            Some(true),
+            "the bad override is cleared"
+        );
+        assert_eq!(
+            exec_lua(&rpc, "return table.concat(_G.changes, ',')")
+                .await
+                .as_str(),
+            Some(""),
+            "on_change was never handed the string"
+        );
+    }
+}

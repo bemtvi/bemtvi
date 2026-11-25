@@ -1140,6 +1140,9 @@ enum HeldInput {
         row: usize,
         col: usize,
     },
+    /// A `btv_ui_focus` report (`gained`): held too, so `FocusGained` / `FocusLost`
+    /// run after the keys typed before it, never inside the sleep.
+    Focus(bool),
 }
 
 /// Whether key notation carries `<C-c>`, vim's interrupt, which ends a `:sleep` early.
@@ -2929,6 +2932,7 @@ impl EditHost {
                     row,
                     col,
                 } => self.mouse_now(&button, &action, &modifier, row, col),
+                HeldInput::Focus(gained) => self.focus_now(gained),
             }
         }
     }
@@ -2993,10 +2997,24 @@ impl EditHost {
 
     /// The client gained (`true`) or lost (`false`) the focus — the browser's
     /// `btv_ui_focus`: fires `FocusGained` / `FocusLost` and projects the frame the
-    /// handlers leave.
+    /// handlers leave. Held during a `:sleep`, like keys and clicks (the native loop
+    /// holds every client message), and replayed in order once it ends.
     pub fn focus(&mut self, gained: bool) {
+        if let Some(until) = self.sleep_until_ms {
+            let woke = self.clock_ms >= until;
+            self.held_input.push_back(HeldInput::Focus(gained));
+            if woke {
+                self.end_sleep();
+            }
+            return;
+        }
+        self.focus_now(gained);
+    }
+
+    fn focus_now(&mut self, gained: bool) {
         self.set_ui_focus(gained);
         self.redraw();
+        self.arm_sleep();
     }
 
     fn mouse_now(&mut self, button: &str, action: &str, modifier: &str, row: usize, col: usize) {

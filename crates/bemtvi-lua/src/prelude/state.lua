@@ -441,6 +441,22 @@ local function plugin_opt_type_error(name, opt, v)
   return nil
 end
 
+-- A workspace override of the wrong type (a session that defined the option otherwise,
+-- a hand-edited shada) is dropped and said so, rather than handed to the plugin as a
+-- value it never accepts: cleared in the core's overlay and out of the mirror.
+local function plugin_opt_drop_override(name, opt, v)
+  btv.notify(
+    "btv.option: dropped the workspace override of "
+      .. name
+      .. " ("
+      .. plugin_opt_type_error(name, opt, v)
+      .. ")",
+    btv.log.levels.WARN
+  )
+  btv._set_workspace_option(name, nil)
+  btv._wso_mirror[name] = nil
+end
+
 -- The effective value: the workspace override, else the global value, else the default.
 local function plugin_opt_effective(name, opt)
   local v = btv._wso_mirror[name]
@@ -598,20 +614,13 @@ function btv.option.define(name, spec)
   if e then
     error("btv.option.define: default of " .. e, 2)
   end
-  -- A restored workspace override of the wrong type (another build, a hand edit) is
-  -- dropped and said so, rather than handed to the plugin as a value it never accepts.
+  -- A restored workspace override already in the mirror: drop it now if its type is
+  -- wrong. One that lands later (the first push after `init.lua`) is checked by
+  -- `btv._set_wso_mirror`; `pushed` keeps that from dropping (and warning) twice.
   local restored = btv._wso_mirror[name]
+  opt.pushed = restored
   if restored ~= nil and plugin_opt_type_error(name, opt, restored) then
-    btv.notify(
-      "btv.option: dropped the workspace override of "
-        .. name
-        .. " ("
-        .. plugin_opt_type_error(name, opt, restored)
-        .. ")",
-      btv.log.levels.WARN
-    )
-    btv._set_workspace_option(name, nil)
-    btv._wso_mirror[name] = nil
+    plugin_opt_drop_override(name, opt, restored)
   end
   opt.default = spec.default
   opt.desc = spec.desc
@@ -746,7 +755,17 @@ function btv._set_wso_mirror(t)
   -- shada lands here first). This runs on every frame, so only an override that differs
   -- from the last push is touched: scheduling a check per option per frame would wake
   -- the loop for nothing, forever.
-  for name in pairs(btv._plugin_opts) do
+  for name, opt in pairs(btv._plugin_opts) do
+    local v = btv._wso_mirror[name]
+    if v ~= nil and plugin_opt_type_error(name, opt, v) then
+      -- Never let a mistyped override into the mirror. The clear is queued once per
+      -- pushed value (`pushed`); until the core applies it, later pushes still carry it.
+      if v ~= opt.pushed then
+        plugin_opt_drop_override(name, opt, v)
+      end
+      btv._wso_mirror[name] = nil
+    end
+    opt.pushed = v
     if btv._wso_mirror[name] ~= old[name] then
       plugin_opt_touch(name)
     end

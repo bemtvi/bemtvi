@@ -2233,3 +2233,77 @@ async fn diff_file_reports_a_git_ignored_file() {
         );
     }
 }
+
+/// A worktree file that exists but cannot be read rejects instead of reading as empty:
+/// an unreadable file is not a deleted one, and "every line removed" would be a lie.
+#[cfg(unix)]
+#[tokio::test]
+async fn diff_file_rejects_an_unreadable_worktree_file() {
+    use std::os::unix::fs::PermissionsExt;
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_diff_unreadable");
+    let file = repo.join("file.txt");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&file).is_ok() {
+        // Running as root: permissions do not stop the read.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        eprintln!("skip: permissions do not restrict this user");
+        return;
+    }
+    let got = diff_summary(&rpc, &repo, &file, "{}").await;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(got, "err:EIO");
+    // A file that is really gone is still all removals.
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(
+        diff_summary(&rpc, &repo, &file, "{}").await,
+        "0/0/3 1,3,0,0"
+    );
+}
+
+/// A base blob that cannot be read (a corrupt object) rejects instead of reading as
+/// "the file is new": every line showing as added would hide the corruption.
+#[tokio::test]
+async fn diff_file_rejects_a_base_blob_it_cannot_read() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_diff_corrupt_blob");
+    let file = repo.join("file.txt");
+    let blob = git_out(&repo, &["rev-parse", "HEAD:file.txt"]);
+    let obj = repo.join(".git/objects").join(&blob[..2]).join(&blob[2..]);
+    let mut perms = std::fs::metadata(&obj).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    std::fs::set_permissions(&obj, perms).unwrap();
+    std::fs::write(&obj, b"not a zlib stream").unwrap();
+    assert_eq!(diff_summary(&rpc, &repo, &file, "{}").await, "err:EGIT");
+}
+
+/// The new side goes through the repository's to-git conversion before the diff, as
+/// `git diff` does: with `core.autocrlf=true` (Git for Windows' default) a checkout
+/// holds CRLF while the blob holds LF, and an untouched file is unchanged, not
+/// every line changed. The same holds for a buffer's `text`.
+#[tokio::test]
+async fn diff_file_applies_the_repos_eol_conversion_to_the_new_side() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_diff_autocrlf");
+    git(&repo, &["config", "core.autocrlf", "true"]);
+    let file = repo.join("file.txt");
+    std::fs::write(&file, "a\r\nb\r\nc\r\n").unwrap();
+    assert_eq!(diff_summary(&rpc, &repo, &file, "{}").await, "0/0/0");
+    assert_eq!(
+        diff_summary(&rpc, &repo, &file, r#"{ text = "a\r\nB\r\nc\r\n" }"#).await,
+        "0/1/0 2,1,2,1"
+    );
+}

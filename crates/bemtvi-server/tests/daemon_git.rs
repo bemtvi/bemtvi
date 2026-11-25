@@ -616,3 +616,43 @@ async fn btv_git_rev_untracked_and_text_cross_the_wire() {
         );
     }
 }
+
+/// The daemon's `git_op` decoder fails loud on a `diff_file` `text` that is not a byte
+/// string, as it does for every other mistyped field: decoding it to empty bytes would
+/// diff the file as if the buffer had been cleared, every line a removal.
+#[test]
+fn git_op_rejects_a_diff_file_text_that_is_not_bytes() {
+    use rmpv::Value;
+    let req = |text: Value| {
+        Value::Map(vec![
+            ("op".into(), "diff_file".into()),
+            ("path".into(), "/r".into()),
+            ("file".into(), "/r/f".into()),
+            ("text".into(), text),
+        ])
+    };
+    for bad in [
+        Value::from(42),
+        Value::Nil,
+        Value::Array(vec![Value::from(97), Value::from(300)]),
+        Value::Array(vec![Value::from("a")]),
+    ] {
+        let got = bemtvi_lua::git_job_from_value(&req(bad.clone()));
+        assert!(got.is_err(), "text = {bad:?} must be rejected, got {got:?}");
+    }
+    // The shapes the two legs really send still decode: binary (native/daemon) and a
+    // byte array (the browser's JSON, re-encoded as msgpack).
+    for (good, want) in [
+        (Value::Binary(b"ab".to_vec()), b"ab".to_vec()),
+        (
+            Value::Array(vec![Value::from(97), Value::from(98)]),
+            b"ab".to_vec(),
+        ),
+        (Value::from("ab"), b"ab".to_vec()),
+    ] {
+        match bemtvi_lua::git_job_from_value(&req(good)) {
+            Ok(bemtvi_lua::GitJob::DiffFile { text, .. }) => assert_eq!(text, Some(want)),
+            other => panic!("unexpected decode: {other:?}"),
+        }
+    }
+}

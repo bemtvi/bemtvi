@@ -471,17 +471,53 @@ fn diff_file(
     // all-additions diff), and the new side: the caller's text, else the current
     // worktree bytes (empty when the file was deleted — an all-removals diff).
     let old = match base_commit(&repo, rev.unwrap_or("HEAD"), merge_base)? {
-        Some(commit) => blob_at(&repo, commit, &rel),
+        Some(commit) => blob_at(&repo, commit, &rel)?,
         None => Vec::new(),
     };
-    let new = match text {
-        Some(t) => t.to_vec(),
-        None => std::fs::read(join(&root, &rel)).unwrap_or_default(),
+    // Only a file that is not there reads as empty; one that is there but cannot be
+    // read (permissions, a directory, an I/O error) rejects rather than diffing as if
+    // every line had been removed.
+    let on_disk;
+    let new: &[u8] = match text {
+        Some(t) => t,
+        None => {
+            on_disk = match std::fs::read(join(&root, &rel)) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(e) => return Err(err("EIO", format!("read {file}: {e}"))),
+            };
+            &on_disk
+        }
     };
 
-    let mut value = diff_counts(&old, &new);
+    // The new side is worktree content, so it goes through the repository's to-git
+    // conversion (`core.autocrlf`, `eol`/`text` attributes, `ident`, a trusted clean
+    // filter) before it is compared with a blob, as `git diff` does. Without it a CRLF
+    // checkout of an LF blob — Git for Windows' default — reads as every line changed.
+    // One index load serves the conversion and the ignore check.
+    use std::io::Read as _;
+    let (mut pipeline, index) = repo
+        .filter_pipeline(None)
+        .map_err(|e| egit("filter pipeline", e))?;
+    let mut converted = pipeline
+        .convert_to_git(new, Path::new(&rel), &index)
+        .map_err(|e| egit("convert to git", e))?;
+    let filtered;
+    let new: &[u8] = if converted.is_changed() {
+        let mut buf = Vec::with_capacity(new.len());
+        converted
+            .read_to_end(&mut buf)
+            .map_err(|e| egit("convert to git", e))?;
+        filtered = buf;
+        &filtered
+    } else {
+        new
+    };
+    drop(converted);
+
+    let mut value = diff_counts(&old, new);
     if let GitValue::Diff { ignored, .. } = &mut value {
-        *ignored = is_ignored(&repo, &rel)?;
+        *ignored = is_ignored(&repo, &index, &rel)?;
     }
     Ok(value)
 }
@@ -490,14 +526,17 @@ fn diff_file(
 /// ignore rules (`.gitignore` files, `.git/info/exclude`, `core.excludesFile`) either
 /// itself or through one of its directories. A tracked file is never ignored, whatever
 /// the rules say, as git has it.
-fn is_ignored(repo: &gix::Repository, rel: &str) -> Result<bool, GitError> {
+fn is_ignored(
+    repo: &gix::Repository,
+    index: &gix::index::State,
+    rel: &str,
+) -> Result<bool, GitError> {
     use gix::bstr::ByteSlice;
-    let index = repo.index_or_empty().map_err(|e| egit("read index", e))?;
     if index.entry_by_path(rel.as_bytes().as_bstr()).is_some() {
         return Ok(false);
     }
     let mut excludes = repo
-        .excludes(&index, None, Default::default())
+        .excludes(index, None, Default::default())
         .map_err(|e| egit("ignore rules", e))?;
     // Each directory on the way down, then the file: `target/` excludes everything
     // beneath it without naming any of it.
@@ -1128,18 +1167,41 @@ fn is_safe_worktree_path(path: &str) -> bool {
 }
 
 /// The bytes of `rel` in `commit`'s tree, or empty when it has no version there (a
-/// new file) — the diff then reads as all-additions, matching `git diff` for an
-/// untracked-then-added file.
-fn blob_at(repo: &gix::Repository, commit: gix::ObjectId, rel: &str) -> Vec<u8> {
-    (|| {
-        let id = repo
-            .rev_parse_single(format!("{commit}:{rel}").as_str())
-            .ok()?;
-        let obj = id.object().ok()?;
-        let blob = obj.peel_to_kind(gix::object::Kind::Blob).ok()?;
-        Some(blob.data.clone())
-    })()
-    .unwrap_or_default()
+/// new file, or a path that is a directory or a submodule at that commit) — the diff
+/// then reads as all-additions, matching `git diff` for an untracked-then-added file.
+/// An object that is there but cannot be read (a corrupt or missing object) rejects
+/// `EGIT` rather than passing for "no version".
+fn blob_at(repo: &gix::Repository, commit: gix::ObjectId, rel: &str) -> Result<Vec<u8>, GitError> {
+    let mut tree = repo
+        .find_commit(commit)
+        .map_err(|e| egit("read commit", e))?
+        .tree()
+        .map_err(|e| egit("read commit tree", e))?;
+    let parts: Vec<&str> = rel.split('/').collect();
+    for (i, part) in parts.iter().enumerate() {
+        let Some(entry) = tree.find_entry(part.as_bytes()) else {
+            return Ok(Vec::new());
+        };
+        let mode = entry.mode();
+        let object = |what: &str| entry.object().map_err(|e| egit(what, e));
+        if i + 1 < parts.len() {
+            // Only a tree is walked into: a submodule (gitlink) holds its files in
+            // another repository, a blob holds none.
+            if !mode.is_tree() {
+                return Ok(Vec::new());
+            }
+            // `try_`: a crafted repository can label a non-tree object a tree.
+            tree = object("read tree")?
+                .try_into_tree()
+                .map_err(|e| egit("read tree", e))?;
+        } else {
+            if !mode.is_blob_or_symlink() {
+                return Ok(Vec::new());
+            }
+            return Ok(object("read blob")?.detach().data);
+        }
+    }
+    Ok(Vec::new())
 }
 
 /// Line-diff `old` → `new` and fold into `{ added, changed, removed, hunks }`, the

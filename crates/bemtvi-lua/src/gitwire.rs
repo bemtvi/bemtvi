@@ -86,7 +86,14 @@ pub fn git_job_from_value(v: &Value) -> Result<GitJob, String> {
             file: str_field("file")?,
             rev: opt_str_field("rev")?,
             merge_base: bool_field("merge_base", "diff_file")?,
-            text: get("text").map(value_to_bytes),
+            // Present but not a byte string fails loud: decoding it to empty bytes would
+            // diff the file as if the buffer had been cleared.
+            text: get("text")
+                .map(|t| {
+                    value_to_bytes(t)
+                        .map_err(|e| format!("git_op: op 'diff_file' has a bad 'text': {e}"))
+                })
+                .transpose()?,
         },
         "status" => GitJob::Status {
             path: str_field("path")?,
@@ -400,7 +407,13 @@ fn git_value_from_value(v: &Value) -> Result<GitValue, GitError> {
             updated: arr.get(1).and_then(Value::as_bool).unwrap_or(false),
             sha: str_at(2),
         },
-        "bytes" => GitValue::Bytes(arr.get(1).map(value_to_bytes).unwrap_or_default()),
+        "bytes" => GitValue::Bytes(
+            arr.get(1)
+                .map(value_to_bytes)
+                .transpose()
+                .map_err(|e| wire_error(&format!("bytes reply: {e}")))?
+                .unwrap_or_default(),
+        ),
         "discover" => GitValue::Discover {
             root: str_at(1),
             git_dir: str_at(2),
@@ -480,15 +493,20 @@ fn map_get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
 
 /// Bytes out of a wire value: a msgpack `bin` (the faithful form), or — defensively — a
 /// string / integer array.
-fn value_to_bytes(v: &Value) -> Vec<u8> {
+fn value_to_bytes(v: &Value) -> Result<Vec<u8>, String> {
     match v {
-        Value::Binary(b) => b.clone(),
-        Value::String(s) => s.as_bytes().to_vec(),
+        Value::Binary(b) => Ok(b.clone()),
+        Value::String(s) => Ok(s.as_bytes().to_vec()),
         Value::Array(items) => items
             .iter()
-            .map(|n| n.as_u64().unwrap_or(0) as u8)
+            .map(|n| {
+                let b = n
+                    .as_u64()
+                    .ok_or_else(|| "byte-array element is not an integer".to_string())?;
+                u8::try_from(b).map_err(|_| "byte-array element exceeds the u8 range".to_string())
+            })
             .collect(),
-        _ => Vec::new(),
+        other => Err(format!("expected a byte string, got {other:?}")),
     }
 }
 

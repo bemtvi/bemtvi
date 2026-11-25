@@ -212,3 +212,56 @@ fn a_trusted_repository_reports_no_skipped_filters() {
     assert_eq!(notice, None);
     remove_tree(&base);
 }
+
+fn diff_file(repo: &Path) -> Result<GitValue, bemtvi_lua::GitError> {
+    bemtvi_git::run_git_job(&GitJob::DiffFile {
+        path: repo.to_string_lossy().into_owned(),
+        file: repo.join("a.txt").to_string_lossy().into_owned(),
+        rev: None,
+        merge_base: false,
+        text: None,
+    })
+}
+
+/// `diff_file` converts the worktree side the way git does, clean filter included, so
+/// it holds to the same trust rule as status: a repository you own runs its filter.
+#[test]
+fn a_trusted_repository_runs_its_clean_filter_on_diff_file() {
+    let Some((base, repo, marker)) = fixture("trusted-diff") else {
+        return;
+    };
+    let d = diff_file(&repo);
+    assert!(
+        matches!(d, Ok(GitValue::Diff { changed: 1, .. })),
+        "the edited line must read as changed: {d:?}"
+    );
+    assert!(
+        marker.exists(),
+        "a trusted repository's clean filter must run"
+    );
+    remove_tree(&base);
+}
+
+/// ...and one owned by someone else does not, while the diff is still computed.
+#[cfg(unix)]
+#[test]
+fn an_untrusted_repository_does_not_run_its_clean_filter_on_diff_file() {
+    let Some((base, repo, marker)) = fixture("untrusted-diff") else {
+        return;
+    };
+    if !disown(&repo) {
+        eprintln!("skip: cannot hand the fixture to another uid (no `unshare --map-auto`)");
+        remove_tree(&base);
+        return;
+    }
+    let d = diff_file(&repo);
+    assert!(
+        !marker.exists(),
+        "an untrusted repository's filter driver ran from diff_file"
+    );
+    assert!(
+        matches!(d, Ok(GitValue::Diff { changed: 1, .. })),
+        "the diff must still be computed (without the filter): {d:?}"
+    );
+    remove_tree(&base);
+}

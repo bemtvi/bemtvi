@@ -392,6 +392,55 @@ fn a_test_cannot_leak_state_into_the_next() {
     assert!(stdout.contains("2 passed, 0 failed"), "stdout:\n{stdout}");
 }
 
+/// A plugin option is part of the baseline the way a keymap is: one a test defines is
+/// gone for the next test (with its values), and a baseline option a test redefined gets
+/// its `default` and `on_change` back. A redefinition keeps the current value, so a
+/// left-over definition handed the next test's `setup()` the previous test's value.
+#[test]
+fn a_plugin_option_a_test_defines_or_redefines_does_not_leak() {
+    let dir = fixture_dir("plugin_option_isolation");
+    std::fs::write(
+        dir.join("test/popt_spec.lua"),
+        r#"
+        _G.calls = {}
+        btv.option.define("leak.base", {
+          type = "string",
+          default = "orig",
+          on_change = function(v) table.insert(_G.calls, "base:" .. v) end,
+        })
+        btv.test.describe("plugin options", function()
+          btv.test.it("defines and redefines", function(t)
+            btv.option.define("leak.late", { type = "string", default = "d" })
+            btv.o["leak.late"] = "leaked"
+            btv.wso["leak.late"] = "wso-leaked"
+            btv.option.define("leak.base", {
+              type = "string",
+              default = "changed",
+              on_change = function(v) table.insert(_G.calls, "test:" .. v) end,
+            })
+          end)
+
+          btv.test.it("sees the baseline", function(t)
+            local ok = pcall(function() return btv.o["leak.late"] end)
+            btv.test.expect(ok).to_be(false)
+            btv.option.define("leak.late", { type = "string", default = "d" })
+            btv.test.expect(btv.o["leak.late"]).to_be("d")
+            btv.test.expect(btv.wso["leak.late"]).to_be_nil()
+            btv.test.expect(btv.o["leak.base"]).to_be("orig")
+            btv.o["leak.base"] = "x"
+            t:wait_for(function() return #_G.calls > 0 end)
+            btv.test.expect(table.concat(_G.calls, ",")).to_be("base:x")
+          end)
+        end)
+        "#,
+    )
+    .unwrap();
+
+    let (ok, stdout) = run(&dir);
+    assert!(ok, "plugin option state leaked; stdout:\n{stdout}");
+    assert!(stdout.contains("2 passed, 0 failed"), "stdout:\n{stdout}");
+}
+
 /// Isolation is a *baseline*, not a wipe: whatever a spec file installs at load
 /// time is the state every test starts from. Otherwise the install-once model
 /// specs are written against (`require("plugin").setup{}` at the top of a file)

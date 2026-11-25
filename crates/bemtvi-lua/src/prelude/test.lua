@@ -1083,11 +1083,18 @@ local function snapshot()
       maps[#maps + 1] = { entry = copy, fn = btv._keymap_fns[e.id] }
     end
   end
-  -- Plugin-defined options (`btv.option.define`): the global value and the workspace
-  -- override, each a layer a test can move.
+  -- Plugin-defined options (`btv.option.define`): the definition a test can redefine
+  -- (`default`, `desc`, `on_change`) and the two layers a test can move, the global
+  -- value and the workspace override.
   local popts = {}
   for name, opt in pairs(btv._plugin_opts or {}) do
-    popts[name] = { value = opt.value, wso = btv._wso_mirror[name] }
+    popts[name] = {
+      default = opt.default,
+      desc = opt.desc,
+      on_change = opt.on_change,
+      value = opt.value,
+      wso = btv._wso_mirror[name],
+    }
   end
   return {
     options = opts,
@@ -1134,8 +1141,26 @@ local function restore(b)
       end)
     end
   end
+  -- A plugin option a test defined is undefined again, like a keymap it added: its
+  -- override cleared, and its `on_change` dropped so a check it scheduled stays quiet.
+  -- Left defined, the next test's `define` (which keeps the current value) would
+  -- inherit this test's value.
+  for name, opt in pairs(btv._plugin_opts or {}) do
+    if not (b.plugin_options or {})[name] then
+      opt.on_change = nil
+      if btv._wso_mirror[name] ~= nil then
+        pcall(function()
+          btv.wso[name] = nil
+        end)
+      end
+      btv._plugin_opts[name] = nil
+    end
+  end
   for name, want in pairs(b.plugin_options or {}) do
     local opt = btv._plugin_opts[name]
+    if opt then
+      opt.default, opt.desc, opt.on_change = want.default, want.desc, want.on_change
+    end
     if opt and opt.value ~= want.value then
       pcall(function()
         btv.o[name] = want.value

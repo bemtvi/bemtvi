@@ -1329,6 +1329,11 @@ pub struct EditHost {
     /// into the keymap registry so a mapping's LHS is parsed to match. Off by default
     /// (every legacy terminal, and until a client reports otherwise).
     keyboard_protocol: bool,
+    /// Whether the attached client last reported having the focus (`btv_ui_focus`):
+    /// `None` until it reports, and again after a fresh attach. `FocusGained` /
+    /// `FocusLost` fire on a change of it, so a client that repeats itself (a terminal
+    /// re-sending focus-in) does not re-run every handler.
+    ui_focused: Option<bool>,
     /// Per-buffer highlight memo, keyed by buffer id (created lazily on first
     /// redraw of a buffer, dropped when the buffer is deleted). The parse tree
     /// itself lives in the editor's [`bemtvi_core::SyntaxEngine`]; this is only the
@@ -2382,6 +2387,7 @@ impl EditHost {
             osc52: None,
             ui: None,
             keyboard_protocol: false,
+            ui_focused: None,
             #[cfg(feature = "native")]
             syntax_states: HashMap::new(),
             picker_spin_armed: false,
@@ -2983,6 +2989,14 @@ impl EditHost {
             return;
         }
         self.mouse_now(button, action, modifier, row, col);
+    }
+
+    /// The client gained (`true`) or lost (`false`) the focus — the browser's
+    /// `btv_ui_focus`: fires `FocusGained` / `FocusLost` and projects the frame the
+    /// handlers leave.
+    pub fn focus(&mut self, gained: bool) {
+        self.set_ui_focus(gained);
+        self.redraw();
     }
 
     fn mouse_now(&mut self, button: &str, action: &str, modifier: &str, row: usize, col: usize) {

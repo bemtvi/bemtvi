@@ -4131,3 +4131,79 @@ async fn wqa_waits_for_an_async_bufwritepre_then_quits() {
     );
     assert!(quit, "`:wqa` quits once the parked write commits");
 }
+
+/// `btv_ui_focus` fires `FocusGained` / `FocusLost` on a change of focus, and only on a
+/// change: a client repeating itself (a terminal re-sending focus-in) runs no handler
+/// twice. A fresh attach forgets the old client's focus, so its first report fires.
+#[tokio::test]
+async fn ui_focus_fires_focus_gained_and_lost_on_a_change() {
+    let dir = temp_dir("au_focus");
+    let (rpc, _incoming) = start_with_config(
+        &dir,
+        "_G.seen = {}\n\
+         btv.on('FocusGained', function() table.insert(_G.seen, 'gained') end)\n\
+         btv.on('FocusLost', function() table.insert(_G.seen, 'lost') end)\n",
+    )
+    .await;
+    let seen = || async { exec_lua(&rpc, "return table.concat(_G.seen, ',')").await };
+    let focus = |gained: bool| {
+        let rpc = &rpc;
+        async move {
+            rpc.request("btv_ui_focus", vec![Value::Boolean(gained)])
+                .await
+                .expect("btv_ui_focus");
+        }
+    };
+
+    focus(true).await;
+    assert_eq!(seen().await.as_str(), Some("gained"));
+    focus(true).await;
+    assert_eq!(
+        seen().await.as_str(),
+        Some("gained"),
+        "a repeat fires nothing"
+    );
+    focus(false).await;
+    focus(false).await;
+    focus(true).await;
+    assert_eq!(seen().await.as_str(), Some("gained,lost,gained"));
+
+    // A re-attach (a daemon re-dial) starts over: the new client's first report fires
+    // even though it repeats the last one.
+    rpc.request(
+        "btv_ui_attach",
+        vec![Value::from(80u64), Value::from(24u64), Value::Map(vec![])],
+    )
+    .await
+    .expect("re-attach");
+    focus(true).await;
+    assert_eq!(seen().await.as_str(), Some("gained,lost,gained,gained"));
+
+    // A malformed report is a loud RPC error, not a silent no-op.
+    let err = rpc
+        .request("btv_ui_focus", vec![Value::from("yes")])
+        .await
+        .expect_err("a non-boolean is refused");
+    assert!(
+        format!("{err:?}").contains("expects a boolean"),
+        "got {err:?}"
+    );
+}
+
+/// A `FocusGained` handler's edits land and paint like any other autocmd's.
+#[tokio::test]
+async fn a_focus_gained_handler_runs_through_the_effects_path() {
+    let dir = temp_dir("au_focus_effects");
+    let (rpc, _incoming) = start_with_config(
+        &dir,
+        "btv.on('FocusGained', function() btv.buf.set_lines(0, 0, -1, false, { 'back' }) end)\n",
+    )
+    .await;
+    rpc.request("btv_ui_focus", vec![Value::Boolean(true)])
+        .await
+        .expect("btv_ui_focus");
+    assert!(
+        poll_true(&rpc, "return btv.buf.lines(0, 0, -1)[1] == 'back'").await,
+        "the handler's edit landed"
+    );
+}

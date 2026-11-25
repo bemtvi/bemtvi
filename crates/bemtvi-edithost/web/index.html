@@ -956,6 +956,14 @@
       }
       return sendMsg("attach", { cols: c, rows: r });
     }
+    // The page's window gained or lost the focus (`btv_ui_focus`): a ring type-12 frame
+    // under SAB (ordered with the keys), a message under 5c.
+    function focusOp(gained) {
+      if (useSAB) {
+        return new Promise((res) => pendingAcks.set(pushFrame(12, new Uint8Array([gained ? 1 : 0])), res));
+      }
+      return sendMsg("focus", { gained });
+    }
     // A mouse gesture (nvim_input_mouse strings + a 0-based global screen cell).
     function mouseOp(button, action, modifier, row, col) {
       if (useSAB) {
@@ -4152,6 +4160,10 @@
     // Refresh the `"+`/`"*` read mirror whenever the editor (re)gains focus — switching back
     // from another app/tab is the moment an external copy needs to become visible to `"+p`.
     window.addEventListener("focus", refreshClipboard);
+    // Tell the editor, so `FocusGained` / `FocusLost` fire (a plugin refreshing what may
+    // have changed while the page was in the background).
+    window.addEventListener("focus", () => focusOp(true));
+    window.addEventListener("blur", () => focusOp(false));
     // The OS paste gesture (Cmd/Ctrl+V, Edit▸Paste, middle-click) lands on the *focused*
     // input proxy — the #kbd textarea on Firefox (a plain <div> never gets `paste` there), or
     // the EditContext-host #ime div on Chrome (an editing host, so Chrome does fire `paste` on

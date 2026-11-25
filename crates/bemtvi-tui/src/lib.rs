@@ -38,9 +38,10 @@ use bemtvi_rpc::{connect, Incoming, Rpc};
 use bemtvi_view::{encode_paste, View};
 use crossterm::cursor::SetCursorStyle;
 use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
-    EventStream, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, MouseButton, MouseEventKind,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, Event, EventStream, KeyEventKind, KeyModifiers,
+    KeyboardEnhancementFlags, MouseButton, MouseEventKind, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use futures::StreamExt;
 use rmpv::Value;
@@ -155,6 +156,30 @@ impl<W: Write> BracketedPaste<W> {
 impl<W: Write> Drop for BracketedPaste<W> {
     fn drop(&mut self) {
         let _ = crossterm::execute!(self.out, DisableBracketedPaste);
+    }
+}
+
+/// RAII guard for terminal **focus reporting**: turns it on at creation and off on
+/// drop, including on a panic unwind. With it on, a supporting terminal reports when
+/// its window gains or loses the focus ([`Event::FocusGained`] / [`Event::FocusLost`]),
+/// which the client forwards as `btv_ui_focus` so `FocusGained` / `FocusLost` fire. A
+/// terminal without it simply never reports, and those events never fire. Generic over
+/// the writer for the same in-memory testability as [`MouseCapture`].
+pub struct FocusReporting<W: Write> {
+    out: W,
+}
+
+impl<W: Write> FocusReporting<W> {
+    /// Enable focus reporting on `out`; the returned guard disables it on drop.
+    pub fn enable(mut out: W) -> Self {
+        let _ = crossterm::execute!(out, EnableFocusChange);
+        Self { out }
+    }
+}
+
+impl<W: Write> Drop for FocusReporting<W> {
+    fn drop(&mut self) {
+        let _ = crossterm::execute!(self.out, DisableFocusChange);
     }
 }
 
@@ -544,6 +569,8 @@ where
     let cursor = CursorStyleGuard::new(std::io::stdout());
     // Receive a paste as one event instead of one keystroke per character.
     let paste = BracketedPaste::enable(std::io::stdout());
+    // Report focus changes, so `FocusGained` / `FocusLost` fire.
+    let focus = FocusReporting::enable(std::io::stdout());
     // Swap loop: re-attach onto each new transport a session-reconnect delivers, keeping
     // the terminal up. Exit / a fatal error ends it.
     let mut stream = initial;
@@ -570,6 +597,7 @@ where
     // Restore terminal modes before leaving the alternate screen.
     drop(cursor); // reset cursor shape
     drop(paste); // disable bracketed paste
+    drop(focus); // disable focus reporting
     drop(mouse); // disable mouse capture
     drop(keyboard); // pop the kitty keyboard protocol flags (no-op if never pushed)
     ratatui::restore();
@@ -706,6 +734,12 @@ where
                         flush_armed = true;
                     }
                 }
+                Some(Ok(Event::FocusGained)) => {
+                    rpc.notify("btv_ui_focus", vec![Value::Boolean(true)]);
+                }
+                Some(Ok(Event::FocusLost)) => {
+                    rpc.notify("btv_ui_focus", vec![Value::Boolean(false)]);
+                }
                 Some(Ok(Event::Resize(w, h))) => {
                     rpc.notify(
                         "btv_ui_try_resize",
@@ -779,7 +813,6 @@ where
                     }
                     _ => {}
                 },
-                Some(Ok(_)) => {}
                 Some(Err(_)) | None => return Ok(Outcome::Exit),
             },
             message = incoming.recv() => match message {

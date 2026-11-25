@@ -1478,6 +1478,18 @@ pub unsafe extern "C" fn eh_input_mouse(
         .mouse(as_str(button), as_str(action), as_str(modifier), row, col);
 }
 
+/// The page's window gained (`gained != 0`) or lost the focus — the browser's
+/// `btv_ui_focus`. Fires `FocusGained` / `FocusLost` on a change and projects the frame
+/// the handlers leave.
+///
+/// # Safety
+/// `h` must come from [`eh_new`] and not yet be freed.
+#[no_mangle]
+pub unsafe extern "C" fn eh_focus(h: *mut WasmEditHost, gained: i32) {
+    let handle = host_or!(h);
+    handle.host.focus(gained != 0);
+}
+
 /// Source a single-file `init.lua` (read from OPFS by the Worker) during startup —
 /// run after [`eh_new`]'s boot-begin and before [`eh_boot_finish`], so a config's
 /// startup-buffer autocmds (`BufEnter` …) fire. Returns an owned C string: empty on success,

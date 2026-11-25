@@ -14,7 +14,9 @@
 //! - the **wake-up**, as a [`ShutdownSignal`] the event loop can `select!` on.
 
 use crossterm::cursor::{SetCursorStyle, Show};
-use crossterm::event::{DisableBracketedPaste, DisableMouseCapture, PopKeyboardEnhancementFlags};
+use crossterm::event::{
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, PopKeyboardEnhancementFlags,
+};
 use crossterm::style::ResetColor;
 use crossterm::terminal::LeaveAlternateScreen;
 
@@ -40,7 +42,7 @@ pub fn install() -> ShutdownSignal {
 }
 
 /// Everything [`run`](crate::run) undoes on the way out, as bytes: mouse reporting,
-/// bracketed paste, the kitty keyboard flags and the cursor shape first, then the
+/// bracketed paste, focus reporting, the kitty keyboard flags and the cursor shape first, then the
 /// alternate screen last.
 fn restore_sequence() -> Vec<u8> {
     let mut seq: Vec<u8> = Vec::new();
@@ -49,6 +51,7 @@ fn restore_sequence() -> Vec<u8> {
         seq,
         DisableMouseCapture,
         DisableBracketedPaste,
+        DisableFocusChange,
         PopKeyboardEnhancementFlags,
         SetCursorStyle::DefaultUserShape,
         ResetColor,

@@ -640,6 +640,8 @@ local AUTOCMD_EVENTS = {
   "EncodingChanged",
   "FileChangedShell",
   "FileChangedShellPost",
+  "FocusGained",
+  "FocusLost",
   -- Startup & plugins
   "PluginLoaded",
   "PluginsLoaded",

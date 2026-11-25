@@ -797,3 +797,31 @@ async fn a_directory_to_edit_opens_the_dialog_there() {
         f.effects
     );
 }
+
+/// The host's focus reaches the server: each change fires `FocusGained` /
+/// `FocusLost`.
+#[tokio::test]
+async fn the_hosts_focus_fires_focus_gained_and_lost() {
+    let mut f = start(None, Launch::default());
+    f.framed().await;
+    f.lua(
+        "_G.seen = {}\n\
+         btv.on('FocusGained', function() table.insert(_G.seen, 'gained') end)\n\
+         btv.on('FocusLost', function() table.insert(_G.seen, 'lost') end)",
+    )
+    .await;
+    f.client.set_focus(false);
+    f.client.set_focus(true);
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let seen = f.lua("return table.concat(_G.seen, ',')").await;
+        if seen == Value::from("lost,gained") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "focus changes reached the server: {seen:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}

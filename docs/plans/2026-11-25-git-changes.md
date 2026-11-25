@@ -1,6 +1,6 @@
 # Git changes: a changed-files picker and per-buffer hunk marks
 
-Status: phases 1-3 done (2026-11-25)
+Status: done (2026-11-25)
 
 ## Goal
 
@@ -91,10 +91,20 @@ branch, while other sessions keep `HEAD`.
   is listed but cannot open; confirming it says so.
 - `:GitChanges` opens it. Specs drive a real repo built in a temp dir.
 
-### Phase 4 — plugin: hunk marks in every buffer
+### Phase 4a — core: `FocusGained` / `FocusLost` (done)
+
+A commit or checkout made in another terminal moves the base under every buffer. Rather
+than watch the repository, the marks refresh when the editor gets the focus back. The
+client reports focus changes with `btv_ui_focus(gained)`, and the server fires the two
+autocmds on a change: the TUI turns on terminal focus reporting (`CSI ? 1004 h`, reset on
+exit and in the signal restore sequence), the GPU client reports its host's focus, and the
+web page its window's `focus` / `blur`.
+
+### Phase 4 — plugin: hunk marks in every buffer (done)
 
 - Per buffer, a debounced `btv.git.diff_file(…, { rev = base, text = buffer })` on
-  edit, write, `BufEnter` and base change; stale replies dropped by generation.
+  read, edit, write, `BufEnter`, `FocusGained` and base change; stale replies dropped by
+  generation.
 - A `btv.decor.provider` paints the visible rows from the cached hunks: added lines,
   changed lines, and a removed-lines marker on the line below the deletion (the line
   above at the end of the buffer). Each kind gets a sign and a line background, from

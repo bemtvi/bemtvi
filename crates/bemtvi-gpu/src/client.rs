@@ -665,12 +665,15 @@ impl Client {
 
     /// The host says whether the editor has the keyboard focus. A caret shows only while it
     /// does, as a text field's, and comes back on, with its blink from the start. A block
-    /// cursor is an outline without it.
+    /// cursor is an outline without it. The server is told too (`btv_ui_focus`), so
+    /// `FocusGained` / `FocusLost` fire.
     pub fn set_focus(&mut self, focused: bool) {
         if focused == self.focused {
             return;
         }
         self.focused = focused;
+        self.rpc
+            .notify("btv_ui_focus", vec![Value::Boolean(focused)]);
         self.blink_since = Instant::now();
         self.blink_next = self.blink_since + CARET_BLINK;
         self.request_redraw();
@@ -1063,6 +1066,12 @@ impl Client {
         };
         self.rpc
             .notify(method, vec![Value::from(cols), Value::from(win_rows), caps]);
+        // An attach starts the server's focus over (a re-dial is a new client), so say
+        // where it stands now; later changes go out from `set_focus`.
+        if attach {
+            self.rpc
+                .notify("btv_ui_focus", vec![Value::Boolean(self.focused)]);
+        }
     }
 
     /// Feed the clipboard's text to the server as one `btv_input` via [`encode_paste`]

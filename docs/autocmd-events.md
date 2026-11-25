@@ -219,6 +219,8 @@ no autocmd listens for them they cost nothing.
 | `DirChanged` | The working directory changes (`:cd` / `:lcd` / `:tcd`). | `file` is the new cwd; `match` is the scope. |
 | `EncodingChanged` | The current buffer's `'fileencoding'` is changed in place (`:set fileencoding=…`). | `match` is the new encoding label (e.g. `"latin1"`); `buf` / `file` set. **Reading** a file (opening it, or an `:e ++enc=…` reload) only (re)seeds the baseline from the detected encoding — that is not a *change*, so it fires nothing (neovim, whose global `encoding` is fixed, likewise fires nothing on read). `FileEncoding` is an accepted alias (see [Event aliases](#event-aliases)). |
 | `ColorScheme` | A colorscheme finishes loading. | `match` is the colorscheme name. This is what colorscheme plugins hook. |
+| `FocusGained` | The client's window gains the focus. | Fires on a change only: a client that repeats a report runs no handler twice. A terminal reports focus when it supports focus reporting (most do; the client turns it on), a GUI or browser window as it is activated. Hook it to pick up what changed while the editor was in the background: a commit made in another terminal, a file edited elsewhere. |
+| `FocusLost` | The client's window loses the focus. | Fires on a change only, like `FocusGained`. |
 
 ## Startup
 

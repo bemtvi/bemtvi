@@ -1205,6 +1205,26 @@ impl EditHost {
         self.run_pending();
     }
 
+    /// The client reported gaining (`gained`) or losing the focus: fire `FocusGained` /
+    /// `FocusLost` when that changes what it last reported. A terminal reports focus
+    /// only with focus reporting on, a GUI or browser window as its window is
+    /// (de)activated. A plugin uses it to pick up what may have changed while the
+    /// editor was in the background — a commit made in another terminal, a file
+    /// edited elsewhere. Errors surface on the message line.
+    pub(crate) fn set_ui_focus(&mut self, gained: bool) {
+        if self.ui_focused == Some(gained) {
+            return;
+        }
+        self.ui_focused = Some(gained);
+        let event = if gained { "FocusGained" } else { "FocusLost" };
+        if let Err(e) = self.lua.exec(&format!("btv.autocmd.exec('{event}', {{}})")) {
+            self.editor
+                .echo(format!("E5117: Error executing {event} autocommands: {e}"));
+        }
+        self.apply_lua_effects();
+        self.run_pending();
+    }
+
     /// Re-apply the current window's effective directory to the process cwd after a
     /// window / tab focus change (vim's `fix_current_dir`). With `:lcd` / `:tcd` in
     /// play the effective dir differs per window / tab, so a switch must `chdir` so

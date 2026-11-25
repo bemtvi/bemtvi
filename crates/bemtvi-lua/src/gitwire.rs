@@ -18,8 +18,8 @@
 //! ### Wire shapes
 //!
 //! **Request (read)** — `{ op = "discover", path }`, `{ op = "head", path }`, `{ op =
-//! "show", file, rev }`, `{ op = "diff_file", path, file }`, `{ op = "status", path,
-//! ignored }`.
+//! "show", file, rev }`, `{ op = "diff_file", path, file, rev?, text? }`, `{ op =
+//! "status", path, ignored, untracked_all, rev? }`.
 //! **Request (mutation)** — `{ op = "clone", url, dir, depth?, branch? }`, `{ op =
 //! "checkout", dir, rev, detach }`, `{ op = "fetch", dir, unshallow }`, `{ op = "pull",
 //! dir }`, `{ op = "submodule_update",
@@ -60,6 +60,16 @@ pub fn git_job_from_value(v: &Value) -> Result<GitJob, String> {
                 .ok_or_else(|| format!("git_op: op '{op_name}' has a non-boolean '{key}'")),
         }
     };
+    // Optional strings: a missing key is None, a present non-string fails loud.
+    let opt_str_field = |key: &str| -> Result<Option<String>, String> {
+        match get(key) {
+            None => Ok(None),
+            Some(v) => v
+                .as_str()
+                .map(|s| Some(s.to_string()))
+                .ok_or_else(|| format!("git_op: op '{op}' has a non-string '{key}'")),
+        }
+    };
     Ok(match op {
         "discover" => GitJob::Discover {
             path: str_field("path")?,
@@ -74,10 +84,14 @@ pub fn git_job_from_value(v: &Value) -> Result<GitJob, String> {
         "diff_file" => GitJob::DiffFile {
             path: str_field("path")?,
             file: str_field("file")?,
+            rev: opt_str_field("rev")?,
+            text: get("text").map(value_to_bytes),
         },
         "status" => GitJob::Status {
             path: str_field("path")?,
             ignored: bool_field("ignored", "status")?,
+            untracked_all: bool_field("untracked_all", "status")?,
+            rev: opt_str_field("rev")?,
         },
         "clone" => {
             GitJob::Clone {
@@ -149,16 +163,43 @@ pub fn git_job_to_value(job: &GitJob) -> Value {
             ("file", file.as_str().into()),
             ("rev", rev.as_str().into()),
         ]),
-        GitJob::DiffFile { path, file } => m(vec![
-            ("op", "diff_file".into()),
-            ("path", path.as_str().into()),
-            ("file", file.as_str().into()),
-        ]),
-        GitJob::Status { path, ignored } => m(vec![
-            ("op", "status".into()),
-            ("path", path.as_str().into()),
-            ("ignored", (*ignored).into()),
-        ]),
+        GitJob::DiffFile {
+            path,
+            file,
+            rev,
+            text,
+        } => {
+            let mut pairs = vec![
+                ("op", "diff_file".into()),
+                ("path", path.as_str().into()),
+                ("file", file.as_str().into()),
+            ];
+            // Optional keys only when set, so the peer decodes them back to None.
+            if let Some(r) = rev {
+                pairs.push(("rev", r.as_str().into()));
+            }
+            if let Some(t) = text {
+                pairs.push(("text", Value::Binary(t.clone())));
+            }
+            m(pairs)
+        }
+        GitJob::Status {
+            path,
+            ignored,
+            untracked_all,
+            rev,
+        } => {
+            let mut pairs = vec![
+                ("op", "status".into()),
+                ("path", path.as_str().into()),
+                ("ignored", (*ignored).into()),
+                ("untracked_all", (*untracked_all).into()),
+            ];
+            if let Some(r) = rev {
+                pairs.push(("rev", r.as_str().into()));
+            }
+            m(pairs)
+        }
         GitJob::Clone {
             url,
             dir,

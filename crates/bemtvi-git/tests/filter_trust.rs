@@ -114,6 +114,8 @@ fn status_with_notice(repo: &Path) -> (Vec<(String, String)>, Option<String>) {
     match bemtvi_git::run_git_job(&GitJob::Status {
         path: repo.to_string_lossy().into_owned(),
         ignored: false,
+        untracked_all: false,
+        rev: None,
     }) {
         Ok(GitValue::Status {
             entries, notice, ..

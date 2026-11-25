@@ -76,12 +76,31 @@ local function define(surface, bridge)
     return run_git(bridge, { op = "show", file = file, rev = rev or "HEAD" })
   end
 
-  -- `diff_file(path, file)` -> promise of { added, changed, removed, hunks } for
-  -- `file`'s working tree vs its HEAD blob (each hunk `{ old_start, old_count,
+  -- `diff_file(path, file, opts)` -> promise of { added, changed, removed, hunks } for
+  -- `file` against its blob at `opts.rev` (each hunk `{ old_start, old_count,
   -- new_start, new_count }`). Replaces `git diff -U0 -- <file>` plus hunk parsing.
   -- `path` locates the repo (any path inside it); `file` is the file to diff.
-  function surface.diff_file(path, file)
-    return run_git(bridge, { op = "diff_file", path = path, file = file })
+  --
+  -- ```
+  -- opts.rev    the base revision, default "HEAD" (a branch, tag, sha, "origin/main")
+  -- opts.text   the new side, instead of the file on disk (a buffer's unsaved text)
+  -- ```
+  --
+  -- A file with no version at `rev` diffs as all additions. A `rev` that does not
+  -- resolve rejects (`ENOENT`) naming it, except `HEAD` in a repository with no commits
+  -- yet, which is an empty base.
+  function surface.diff_file(path, file, opts)
+    opts = opts or {}
+    if opts.text ~= nil and type(opts.text) ~= "string" then
+      error("btv.git.diff_file: opts.text must be a string", 2)
+    end
+    return run_git(bridge, {
+      op = "diff_file",
+      path = path,
+      file = file,
+      rev = opts.rev,
+      text = opts.text,
+    })
   end
 
   -- `status(path, opts)` -> promise of `{ dirty, entries }` in `git status --porcelain`
@@ -119,6 +138,15 @@ local function define(surface, bridge)
   -- end
   -- ```
   --
+  -- `opts.untracked` is `"normal"` (the default: a wholly-untracked directory is ONE
+  -- entry naming the directory, like `git status`) or `"all"` (every untracked file on
+  -- its own, like `git status -uall`). Any other value fails loud.
+  --
+  -- `opts.rev` (default `"HEAD"`) is the revision the index column compares against, so
+  -- `{ rev = "origin/main" }` reports every path that differs from that branch, whether
+  -- the difference is committed, staged or only in the worktree. The worktree column
+  -- still compares against the index. A `rev` that does not resolve rejects (`ENOENT`).
+  --
   -- A repository that is not trusted — owned by another user and not listed in
   -- `safe.directory`, git's rule — has its own config ignored, so the filter drivers
   -- it defines (`filter.<name>.clean` and friends) do not run and files are compared
@@ -127,15 +155,26 @@ local function define(surface, bridge)
   -- `btv.notify` at `WARN`.
   function surface.status(path, opts)
     opts = opts or {}
-    return run_git(bridge, { op = "status", path = path, ignored = opts.ignored == true }):next(
-      function(st)
-        if st.notice and not told[st.notice] then
-          told[st.notice] = true
-          btv.notify(st.notice, btv.log.levels.WARN)
-        end
-        return st
+    local untracked = opts.untracked or "normal"
+    if untracked ~= "normal" and untracked ~= "all" then
+      error(
+        "btv.git.status: opts.untracked must be 'normal' or 'all', got " .. tostring(untracked),
+        2
+      )
+    end
+    return run_git(bridge, {
+      op = "status",
+      path = path,
+      ignored = opts.ignored == true,
+      untracked_all = untracked == "all",
+      rev = opts.rev,
+    }):next(function(st)
+      if st.notice and not told[st.notice] then
+        told[st.notice] = true
+        btv.notify(st.notice, btv.log.levels.WARN)
       end
-    )
+      return st
+    end)
   end
 
   -- ----- mutation / network verbs (plugin-manager backing) -----

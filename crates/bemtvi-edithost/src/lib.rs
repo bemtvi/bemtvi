@@ -2553,15 +2553,35 @@ fn git_job_to_json(id: u64, job: &bemtvi_lua::GitJob, local: bool) -> serde_json
             put("file", file.clone().into());
             put("rev", rev.clone().into());
         }
-        GitJob::DiffFile { path, file } => {
+        GitJob::DiffFile {
+            path,
+            file,
+            rev,
+            text,
+        } => {
             put("op", "diff_file".into());
             put("path", path.clone().into());
             put("file", file.clone().into());
+            if let Some(r) = rev {
+                put("rev", r.clone().into());
+            }
+            if let Some(t) = text {
+                put("text", serde_json::json!(t));
+            }
         }
-        GitJob::Status { path, ignored } => {
+        GitJob::Status {
+            path,
+            ignored,
+            untracked_all,
+            rev,
+        } => {
             put("op", "status".into());
             put("path", path.clone().into());
             put("ignored", serde_json::json!(ignored));
+            put("untracked_all", serde_json::json!(untracked_all));
+            if let Some(r) = rev {
+                put("rev", r.clone().into());
+            }
         }
         // Phase-2 mutation / network verbs. Optional `depth`/`branch` are included only
         // when set, so the daemon decoder reads them back as `None` (matching the rmpv

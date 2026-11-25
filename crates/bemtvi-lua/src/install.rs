@@ -5145,11 +5145,17 @@ fn git_job_from_table(job: &Table) -> mlua::Result<GitJob> {
         "diff_file" => GitJob::DiffFile {
             path: job.get("path")?,
             file: job.get("file")?,
+            rev: job.get::<Option<String>>("rev")?,
+            text: job
+                .get::<Option<mlua::LuaString>>("text")?
+                .map(|s| s.as_bytes().to_vec()),
         },
         "status" => GitJob::Status {
             path: job.get("path")?,
             // Absent ⇒ false: the default status never pays for the ignored dirwalk.
             ignored: job.get::<Option<bool>>("ignored")?.unwrap_or(false),
+            untracked_all: job.get::<Option<bool>>("untracked_all")?.unwrap_or(false),
+            rev: job.get::<Option<String>>("rev")?,
         },
         // Mutation / network verbs. Optional fields (`depth`/`branch`/`detach`/`init`/
         // `recursive`) come through as `nil` → the Rust `Option`/`bool` default when the

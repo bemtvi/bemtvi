@@ -1862,3 +1862,228 @@ async fn status_of_an_untrusted_repo_skips_its_filter_and_says_so_once() {
         "the notice names the skipped filter: {notes}"
     );
 }
+
+// ----- diff base (`rev`), untracked listing, and buffer text ------------------------
+
+/// Run `btv.git.status(repo, <opts>)` and return its entries as sorted `<path>=<XY>`
+/// pairs joined by `,`, or `err:<code>` when it rejects.
+async fn status_pairs(rpc: &Rpc, repo: &Path, opts: &str) -> String {
+    exec_lua(
+        rpc,
+        &format!(
+            r#"_G.__st = nil
+               btv.git.status({repo:?}, {opts}):next(
+                 function(r)
+                   local out = {{}}
+                   for _, e in ipairs(r.entries) do
+                     out[#out + 1] = e.path .. "=" .. e.index .. e.worktree
+                   end
+                   table.sort(out)
+                   _G.__st = table.concat(out, ",")
+                 end,
+                 function(e) _G.__st = "err:" .. tostring(e.code) end)"#,
+        ),
+    )
+    .await;
+    settle(rpc, &["_G.__st"]).await;
+    exec_lua(rpc, "return _G.__st")
+        .await
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// Run `btv.git.diff_file(repo, file, <opts>)` and return `added/changed/removed` plus
+/// each hunk as `o_start,o_count,n_start,n_count`, or `err:<code>` when it rejects.
+async fn diff_summary(rpc: &Rpc, repo: &Path, file: &Path, opts: &str) -> String {
+    exec_lua(
+        rpc,
+        &format!(
+            r#"_G.__d = nil
+               btv.git.diff_file({repo:?}, {file:?}, {opts}):next(
+                 function(r)
+                   local out = {{ r.added .. "/" .. r.changed .. "/" .. r.removed }}
+                   for _, h in ipairs(r.hunks) do
+                     out[#out + 1] = h.old_start .. "," .. h.old_count .. ","
+                       .. h.new_start .. "," .. h.new_count
+                   end
+                   _G.__d = table.concat(out, " ")
+                 end,
+                 function(e) _G.__d = "err:" .. tostring(e.code) end)"#,
+        ),
+    )
+    .await;
+    settle(rpc, &["_G.__d"]).await;
+    exec_lua(rpc, "return _G.__d")
+        .await
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// `untracked = "all"` lists every file inside a new directory; the default still
+/// collapses the directory into one entry (the file tree depends on that).
+#[tokio::test]
+async fn status_untracked_all_lists_each_file_of_a_new_directory() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_status_untracked_all");
+    std::fs::create_dir_all(repo.join("fresh/deep")).unwrap();
+    std::fs::write(repo.join("fresh/a.txt"), "a\n").unwrap();
+    std::fs::write(repo.join("fresh/deep/b.txt"), "b\n").unwrap();
+
+    assert_eq!(status_pairs(&rpc, &repo, "{}").await, "fresh=??");
+    assert_eq!(
+        status_pairs(&rpc, &repo, r#"{ untracked = "all" }"#).await,
+        "fresh/a.txt=??,fresh/deep/b.txt=??"
+    );
+    assert_eq!(
+        status_pairs(&rpc, &repo, r#"{ untracked = "normal" }"#).await,
+        "fresh=??"
+    );
+}
+
+/// An unknown `untracked` value fails loud at the call rather than defaulting.
+#[tokio::test]
+async fn status_rejects_an_unknown_untracked_mode() {
+    let (rpc, _incoming) = start().await;
+    let r = exec_lua(
+        &rpc,
+        r#"local ok, e = pcall(btv.git.status, ".", { untracked = "every" })
+           return tostring(ok) .. ":" .. tostring(e)"#,
+    )
+    .await;
+    let r = r.as_str().unwrap();
+    assert!(
+        r.starts_with("false:") && r.contains("'normal' or 'all'"),
+        "got {r}"
+    );
+}
+
+/// `rev` moves the index column's base: after a second commit, the default status is
+/// clean, but against the first commit the committed change reads as `M`, a file added
+/// since reads as `A`, and an uncommitted edit on top still shows in the worktree column.
+#[tokio::test]
+async fn status_rev_compares_against_that_revision() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_status_rev");
+    let first = git_out(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["branch", "base"]);
+    std::fs::write(repo.join("file.txt"), "a\nB\nc\n").unwrap();
+    std::fs::write(repo.join("added.txt"), "new\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "second"]);
+
+    assert_eq!(status_pairs(&rpc, &repo, "{}").await, "");
+    assert_eq!(
+        status_pairs(&rpc, &repo, &format!("{{ rev = {first:?} }}")).await,
+        "added.txt=A ,file.txt=M "
+    );
+    // A branch name resolves the same way, and the worktree column is unaffected.
+    std::fs::write(repo.join("added.txt"), "newer\n").unwrap();
+    assert_eq!(
+        status_pairs(&rpc, &repo, r#"{ rev = "base" }"#).await,
+        "added.txt=AM,file.txt=M "
+    );
+    assert_eq!(
+        status_pairs(&rpc, &repo, r#"{ rev = "HEAD" }"#).await,
+        "added.txt= M"
+    );
+}
+
+/// A base that does not resolve rejects `ENOENT` instead of reporting a bogus status.
+#[tokio::test]
+async fn status_rev_rejects_an_unknown_revision() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_status_bad_rev");
+    assert_eq!(
+        status_pairs(&rpc, &repo, r#"{ rev = "origin/nope" }"#).await,
+        "err:ENOENT"
+    );
+}
+
+/// `text` is diffed instead of the file on disk, so a caller sees a buffer's unsaved
+/// edits: the disk still matches HEAD, yet the change and the appended line show up.
+#[tokio::test]
+async fn diff_file_text_diffs_content_that_is_not_on_disk() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_diff_text");
+    let file = repo.join("file.txt");
+    assert_eq!(diff_summary(&rpc, &repo, &file, "{}").await, "0/0/0");
+    assert_eq!(
+        diff_summary(&rpc, &repo, &file, r#"{ text = "a\nB\nc\nd\n" }"#).await,
+        "1/1/0 2,1,2,1 3,0,4,1"
+    );
+    // An empty text is a real (all-removed) side, not "use the disk".
+    assert_eq!(
+        diff_summary(&rpc, &repo, &file, r#"{ text = "" }"#).await,
+        "0/0/3 1,3,0,0"
+    );
+}
+
+/// `rev` picks the base blob; a file that did not exist there is all additions; an
+/// unknown `rev` rejects `ENOENT`.
+#[tokio::test]
+async fn diff_file_rev_picks_the_base_blob() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_diff_rev");
+    git(&repo, &["branch", "base"]);
+    let file = repo.join("file.txt");
+    std::fs::write(&file, "a\nB\nc\n").unwrap();
+    std::fs::write(repo.join("added.txt"), "x\ny\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "second"]);
+
+    assert_eq!(diff_summary(&rpc, &repo, &file, "{}").await, "0/0/0");
+    assert_eq!(
+        diff_summary(&rpc, &repo, &file, r#"{ rev = "base" }"#).await,
+        "0/1/0 2,1,2,1"
+    );
+    assert_eq!(
+        diff_summary(&rpc, &repo, &repo.join("added.txt"), r#"{ rev = "base" }"#).await,
+        "2/0/0 0,0,1,2"
+    );
+    assert_eq!(
+        diff_summary(&rpc, &repo, &file, r#"{ rev = "nope" }"#).await,
+        "err:ENOENT"
+    );
+}
+
+/// `HEAD` in a repository with no commits is an empty base, not an error: every line
+/// of the buffer is an addition.
+#[tokio::test]
+async fn diff_file_head_of_an_unborn_repo_is_an_empty_base() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = temp_dir("git_diff_unborn").join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let file = repo.join("f.txt");
+    std::fs::write(&file, "1\n2\n").unwrap();
+    assert_eq!(
+        diff_summary(&rpc, &repo, &file, r#"{ rev = "HEAD" }"#).await,
+        "2/0/0 0,0,1,2"
+    );
+}

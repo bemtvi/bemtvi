@@ -503,3 +503,66 @@ async fn btv_git_status_of_an_untrusted_repo_skips_its_filter_and_says_so_once_o
         "the notice names the skipped filter: {notes}"
     );
 }
+
+/// The diff-base options cross the daemon wire: `status`'s `untracked`/`rev` and
+/// `diff_file`'s `rev`/`text` all reach the daemon's gix engine.
+#[tokio::test]
+async fn btv_git_rev_untracked_and_text_cross_the_wire() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let repo = make_repo("daemon_git_rev_text");
+    git(&repo, &["branch", "base"]);
+    std::fs::write(repo.join("file.txt"), "a\nB\nc\n").unwrap();
+    git(&repo, &["commit", "-q", "-am", "second"]);
+    std::fs::create_dir_all(repo.join("fresh")).unwrap();
+    std::fs::write(repo.join("fresh/n.txt"), "n\n").unwrap();
+    let repo_str = repo.to_string_lossy().replace('\\', "\\\\");
+    let file_str = repo
+        .join("file.txt")
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    let (rpc, _incoming) = spawn_with_daemon_git().await;
+
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__st = nil
+               btv.git.status("{repo_str}", {{ untracked = "all", rev = "base" }}):next(
+                 function(r)
+                   local out = {{}}
+                   for _, e in ipairs(r.entries) do
+                     out[#out + 1] = e.path .. "=" .. e.index .. e.worktree
+                   end
+                   table.sort(out)
+                   _G.__st = table.concat(out, ",")
+                 end,
+                 function(e) _G.__st = "err:" .. tostring(e.code) end)
+               return 1"#,
+        ),
+    )
+    .await;
+    assert!(
+        await_lua_eq(&rpc, "_G.__st", "file.txt=M ,fresh/n.txt=??").await,
+        "status opts must cross the wire; got {:?}",
+        exec_lua(&rpc, "return tostring(_G.__st)").await.as_str(),
+    );
+
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__d = nil
+               btv.git.diff_file("{repo_str}", "{file_str}", {{ rev = "base", text = "a\nB\nc\nd\n" }}):next(
+                 function(r) _G.__d = r.added .. "/" .. r.changed .. "/" .. r.removed end,
+                 function(e) _G.__d = "err:" .. tostring(e.code) end)
+               return 1"#,
+        ),
+    )
+    .await;
+    assert!(
+        await_lua_eq(&rpc, "_G.__d", "1/1/0").await,
+        "diff_file opts must cross the wire; got {:?}",
+        exec_lua(&rpc, "return tostring(_G.__d)").await.as_str(),
+    );
+}

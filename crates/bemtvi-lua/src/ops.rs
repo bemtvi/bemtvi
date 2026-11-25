@@ -693,11 +693,17 @@ pub enum GitJob {
     /// which broke on symlinked dirs). Rejects if the file has no version at `rev`
     /// (new / untracked file, empty repo).
     Show { file: String, rev: String },
-    /// `btv.git.diff_file(path, file)` — `file`'s working tree vs its `HEAD` blob:
-    /// `{ added, changed, removed, hunks }`. Replaces `git diff -U0 -- <file>` plus
-    /// the plugins' hunk-count parsing. `file` is any path form the executor can
-    /// resolve against the repo.
-    DiffFile { path: String, file: String },
+    /// `btv.git.diff_file(path, file, opts)` — `file`'s working tree vs its blob at
+    /// `rev` (`None` ⇒ `HEAD`): `{ added, changed, removed, hunks }`. Replaces `git diff
+    /// -U0 -- <file>` plus the plugins' hunk-count parsing. `file` is any path form the
+    /// executor can resolve against the repo. `text`, when set, is the new side instead
+    /// of the bytes on disk — how a caller diffs a buffer's unsaved content.
+    DiffFile {
+        path: String,
+        file: String,
+        rev: Option<String>,
+        text: Option<Vec<u8>>,
+    },
     /// `btv.git.status(path, opts)` — the repo's working-tree status: `{ dirty, entries }`,
     /// each entry a `{ path, index, worktree, orig_path }` porcelain-`XY` record, ONE
     /// per path (the staged and unstaged halves are folded together). A canonical
@@ -710,7 +716,16 @@ pub enum GitJob {
     /// to one entry (`target`, not its 50k files) — the property that makes this usable
     /// in a file tree; a consumer resolves directory-ness from its own model and matches
     /// descendants by path prefix.
-    Status { path: String, ignored: bool },
+    ///
+    /// `untracked_all` lists each untracked file on its own (git's `-uall`) instead of
+    /// collapsing a wholly-untracked directory into one entry. `rev` (`None` ⇒ `HEAD`)
+    /// is the tree the index column compares against.
+    Status {
+        path: String,
+        ignored: bool,
+        untracked_all: bool,
+        rev: Option<String>,
+    },
 
     // --- Phase 2: mutation / network verbs (plugin-manager backing) ---
     /// `btv.git_local.clone(url, dir, opts)` — clone `url` into `dir` and check out its

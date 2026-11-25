@@ -38,8 +38,18 @@ pub fn run_git_job(job: &GitJob) -> Result<GitValue, GitError> {
         GitJob::Discover { path } => discover(path),
         GitJob::Head { path } => head(path),
         GitJob::Show { file, rev } => show(file, rev),
-        GitJob::DiffFile { path, file } => diff_file(path, file),
-        GitJob::Status { path, ignored } => status(path, *ignored),
+        GitJob::DiffFile {
+            path,
+            file,
+            rev,
+            text,
+        } => diff_file(path, file, rev.as_deref(), text.as_deref()),
+        GitJob::Status {
+            path,
+            ignored,
+            untracked_all,
+            rev,
+        } => status(path, *ignored, *untracked_all, rev.as_deref()),
         GitJob::Clone {
             url,
             dir,
@@ -437,18 +447,60 @@ fn show(file: &str, rev: &str) -> Result<GitValue, GitError> {
     Ok(GitValue::Bytes(blob.data.clone()))
 }
 
-fn diff_file(path: &str, file: &str) -> Result<GitValue, GitError> {
+/// `btv.git.diff_file` — `file` against its blob at `rev` (default `HEAD`). The new side
+/// is `text` when given (a caller diffing an unsaved buffer), else the worktree bytes.
+fn diff_file(
+    path: &str,
+    file: &str,
+    rev: Option<&str>,
+    text: Option<&[u8]>,
+) -> Result<GitValue, GitError> {
     let repo = open(path)?;
     let root = workdir(&repo)?;
     let rel = repo_relative(&root, file)?;
 
-    // The HEAD blob for this path (empty when the file is new / untracked at HEAD — an
-    // all-additions diff), and the current worktree bytes (empty when the file was
-    // deleted — an all-removals diff).
-    let old = head_blob(&repo, &rel);
-    let new = std::fs::read(join(&root, &rel)).unwrap_or_default();
+    // The base blob for this path (empty when the file is absent at the base — an
+    // all-additions diff), and the new side: the caller's text, else the current
+    // worktree bytes (empty when the file was deleted — an all-removals diff).
+    let old = match base_commit(&repo, rev.unwrap_or("HEAD"))? {
+        Some(commit) => blob_at(&repo, commit, &rel),
+        None => Vec::new(),
+    };
+    let new = match text {
+        Some(t) => t.to_vec(),
+        None => std::fs::read(join(&root, &rel)).unwrap_or_default(),
+    };
 
     Ok(diff_counts(&old, &new))
+}
+
+/// Resolve `rev` to the commit a diff compares against. `None` only for `HEAD` in a
+/// repository with no commits yet (the base is then empty, as `git diff` treats it);
+/// any other revision that does not resolve rejects `ENOENT` naming it, so a mistyped
+/// base fails loud instead of reading as "everything is new".
+fn base_commit(repo: &gix::Repository, rev: &str) -> Result<Option<gix::ObjectId>, GitError> {
+    if rev == "HEAD" && repo.head().map(|h| h.is_unborn()).unwrap_or(false) {
+        return Ok(None);
+    }
+    let id = repo
+        .rev_parse_single(rev)
+        .map_err(|e| err("ENOENT", format!("unknown revision {rev}: {e}")))?;
+    let commit = id
+        .object()
+        .map_err(|e| egit("read object", e))?
+        .peel_to_kind(gix::object::Kind::Commit)
+        .map_err(|e| err("ENOENT", format!("{rev} is not a commit: {e}")))?;
+    Ok(Some(commit.id))
+}
+
+/// The tree `commit` points at.
+fn commit_tree(repo: &gix::Repository, commit: gix::ObjectId) -> Result<gix::ObjectId, GitError> {
+    let c = repo
+        .find_commit(commit)
+        .map_err(|e| egit("read commit", e))?;
+    c.tree_id()
+        .map(|t| t.detach())
+        .map_err(|e| egit("read commit tree", e))
 }
 
 /// `btv.git.status` — the working-tree status as ONE porcelain-`XY` entry PER PATH.
@@ -470,13 +522,31 @@ fn diff_file(path: &str, file: &str) -> Result<GitValue, GitError> {
 /// ignored directory. `CollapseDirectory` keeps the *result* small — a wholly-ignored
 /// directory is reported as itself rather than as each file beneath it — which is what
 /// makes this affordable for a file tree that refreshes on every write.
-fn status(path: &str, ignored: bool) -> Result<GitValue, GitError> {
+///
+/// `untracked_all` lists every untracked file on its own instead of collapsing a wholly
+/// untracked directory into one entry (git's `-uall`). `rev` moves the base of the index
+/// column from `HEAD` to that revision's tree, so the result answers "what differs from
+/// `rev`" (an unresolvable `rev` rejects `ENOENT`).
+fn status(
+    path: &str,
+    ignored: bool,
+    untracked_all: bool,
+    rev: Option<&str>,
+) -> Result<GitValue, GitError> {
     let repo = open(path)?;
     let notice = skipped_filters_notice(&repo);
     let mut platform = repo
         .status(gix::progress::Discard)
         .map_err(|e| egit("status", e))?
         .index_worktree_rewrites(Some(gix::diff::Rewrites::default()));
+    if untracked_all {
+        platform = platform.untracked_files(gix::status::UntrackedFiles::Files);
+    }
+    if let Some(rev) = rev {
+        if let Some(commit) = base_commit(&repo, rev)? {
+            platform = platform.head_tree(commit_tree(&repo, commit)?);
+        }
+    }
     if ignored {
         platform = platform.dirwalk_options(|opts| {
             opts.emit_ignored(Some(gix::dir::walk::EmissionMode::CollapseDirectory))
@@ -975,12 +1045,14 @@ fn is_safe_worktree_path(path: &str) -> bool {
             .any(|c| c.is_empty() || c == "." || c == "..")
 }
 
-/// The bytes of `rel` at `HEAD`, or empty when it has no HEAD version (new file /
-/// empty repo) — the diff then reads as all-additions, matching `git diff` for an
+/// The bytes of `rel` in `commit`'s tree, or empty when it has no version there (a
+/// new file) — the diff then reads as all-additions, matching `git diff` for an
 /// untracked-then-added file.
-fn head_blob(repo: &gix::Repository, rel: &str) -> Vec<u8> {
+fn blob_at(repo: &gix::Repository, commit: gix::ObjectId, rel: &str) -> Vec<u8> {
     (|| {
-        let id = repo.rev_parse_single(format!("HEAD:{rel}").as_str()).ok()?;
+        let id = repo
+            .rev_parse_single(format!("{commit}:{rel}").as_str())
+            .ok()?;
         let obj = id.object().ok()?;
         let blob = obj.peel_to_kind(gix::object::Kind::Blob).ok()?;
         Some(blob.data.clone())

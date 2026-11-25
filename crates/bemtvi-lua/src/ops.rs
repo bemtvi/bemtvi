@@ -848,6 +848,8 @@ pub enum GitValue {
         changed: u32,
         removed: u32,
         hunks: Vec<GitHunk>,
+        /// The file is git-ignored: untracked and excluded by the ignore rules.
+        ignored: bool,
     },
     /// `btv.git.status` — `dirty` (any tracked change; untracked-only is still dirty
     /// here since an entry is emitted) and the per-path porcelain entries: exactly one

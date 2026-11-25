@@ -2156,9 +2156,9 @@ async fn merge_base_ignores_commits_that_landed_on_the_base_after_the_fork() {
 }
 
 /// A bare relative file name (`file.txt`, what a buffer opened as `bemtvi file.txt` is
-/// named) resolves against the editor's working directory. Its parent is the empty
-/// path, which repository discovery used to drop and then try to discover from the
-/// file itself, rejecting `ENOREPO`.
+/// named) resolves against the editor's working directory, at the call: the op runs on
+/// another thread, where the process directory is shared and not the editor's to rely
+/// on (every server in this test binary shares one). It used to reject `ENOREPO`.
 #[tokio::test]
 async fn a_bare_relative_file_name_resolves_against_the_cwd() {
     if !have_git() {
@@ -2184,4 +2184,52 @@ async fn a_bare_relative_file_name_resolves_against_the_cwd() {
         exec_lua(&rpc, "return _G.__show").await.as_str(),
         Some("a\nb\nc\n")
     );
+}
+
+/// `diff_file` says whether the file is git-ignored: untracked and excluded, itself or
+/// through a directory. A tracked file never is, even one an ignore rule matches, and
+/// neither is a plain untracked file.
+#[tokio::test]
+async fn diff_file_reports_a_git_ignored_file() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_diff_ignored");
+    std::fs::write(repo.join(".gitignore"), "*.log\nbuild/\n").unwrap();
+    std::fs::write(repo.join("kept.log"), "tracked anyway\n").unwrap();
+    git(&repo, &["add", ".gitignore"]);
+    git(&repo, &["add", "-f", "kept.log"]);
+    git(&repo, &["commit", "-q", "-m", "ignore rules"]);
+    std::fs::write(repo.join("noise.log"), "x\n").unwrap();
+    std::fs::create_dir_all(repo.join("build/deep")).unwrap();
+    std::fs::write(repo.join("build/deep/out.txt"), "x\n").unwrap();
+    std::fs::write(repo.join("new.txt"), "x\n").unwrap();
+
+    for (file, want) in [
+        ("noise.log", "true"),
+        ("build/deep/out.txt", "true"),
+        ("new.txt", "false"),
+        ("file.txt", "false"),
+        ("kept.log", "false"),
+    ] {
+        let path = repo.join(file);
+        exec_lua(
+            &rpc,
+            &format!(
+                r#"_G.__ig = nil
+                   btv.git.diff_file({repo:?}, {path:?}):next(
+                     function(r) _G.__ig = tostring(r.ignored) end,
+                     function(e) _G.__ig = "err:" .. tostring(e.code) end)"#,
+            ),
+        )
+        .await;
+        settle(&rpc, &["_G.__ig"]).await;
+        assert_eq!(
+            exec_lua(&rpc, "return _G.__ig").await.as_str(),
+            Some(want),
+            "{file}"
+        );
+    }
 }

@@ -29,7 +29,7 @@
 //! The `<git-value>` is a tagged array: `["nil"]` / `["cloned", dir]` / `["pull",
 //! updated, sha]` / `["bytes", <bin>]` / `["discover", root, git_dir, prefix]` /
 //! `["head", branch|nil, detached, sha]` / `["diff", added, changed, removed,
-//! [[o_start,o_count,n_start,n_count], …]]` / `["status", dirty, [[path, index,
+//! [[o_start,o_count,n_start,n_count], …], ignored]` / `["status", dirty, [[path, index,
 //! worktree, orig_path], …]]`.
 
 use crate::ops::{GitError, GitHunk, GitJob, GitStatusEntry, GitValue};
@@ -334,6 +334,7 @@ fn git_value_to_value(value: &GitValue) -> Value {
             changed,
             removed,
             hunks,
+            ignored,
         } => {
             let rows = hunks
                 .iter()
@@ -352,6 +353,7 @@ fn git_value_to_value(value: &GitValue) -> Value {
                 Value::from(*changed),
                 Value::from(*removed),
                 Value::Array(rows),
+                Value::from(*ignored),
             ])
         }
         GitValue::Status {
@@ -415,6 +417,8 @@ fn git_value_from_value(v: &Value) -> Result<GitValue, GitError> {
             changed: u32_at(2),
             removed: u32_at(3),
             hunks: decode_hunks(arr.get(4)),
+            // Absent from an older peer: not known to be ignored.
+            ignored: arr.get(5).and_then(Value::as_bool).unwrap_or(false),
         },
         "status" => GitValue::Status {
             dirty: arr.get(1).and_then(Value::as_bool).unwrap_or(false),

@@ -479,7 +479,44 @@ fn diff_file(
         None => std::fs::read(join(&root, &rel)).unwrap_or_default(),
     };
 
-    Ok(diff_counts(&old, &new))
+    let mut value = diff_counts(&old, &new);
+    if let GitValue::Diff { ignored, .. } = &mut value {
+        *ignored = is_ignored(&repo, &rel)?;
+    }
+    Ok(value)
+}
+
+/// Whether `rel` is a git-ignored path: untracked, and excluded by the repository's
+/// ignore rules (`.gitignore` files, `.git/info/exclude`, `core.excludesFile`) either
+/// itself or through one of its directories. A tracked file is never ignored, whatever
+/// the rules say, as git has it.
+fn is_ignored(repo: &gix::Repository, rel: &str) -> Result<bool, GitError> {
+    use gix::bstr::ByteSlice;
+    let index = repo.index_or_empty().map_err(|e| egit("read index", e))?;
+    if index.entry_by_path(rel.as_bytes().as_bstr()).is_some() {
+        return Ok(false);
+    }
+    let mut excludes = repo
+        .excludes(&index, None, Default::default())
+        .map_err(|e| egit("ignore rules", e))?;
+    // Each directory on the way down, then the file: `target/` excludes everything
+    // beneath it without naming any of it.
+    let parts: Vec<&str> = rel.split('/').collect();
+    for depth in 1..=parts.len() {
+        let path = parts[..depth].join("/");
+        let mode = if depth == parts.len() {
+            gix::index::entry::Mode::FILE
+        } else {
+            gix::index::entry::Mode::DIR
+        };
+        let platform = excludes
+            .at_entry(path.as_str(), Some(mode))
+            .map_err(|e| egit("ignore rules", e))?;
+        if platform.is_excluded() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Resolve `rev` to the commit a diff compares against. `None` only for `HEAD` in a
@@ -1155,6 +1192,7 @@ fn diff_counts(old: &[u8], new: &[u8]) -> GitValue {
         changed,
         removed,
         hunks,
+        ignored: false,
     }
 }
 

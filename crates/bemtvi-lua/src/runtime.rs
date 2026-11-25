@@ -1572,8 +1572,10 @@ fn git_value_to_lua(lua: &Lua, value: GitValue) -> mlua::Result<mlua::Value> {
             changed,
             removed,
             hunks,
+            ignored,
         } => {
             let t = lua.create_table()?;
+            t.set("ignored", ignored)?;
             t.set("added", added)?;
             t.set("changed", changed)?;
             t.set("removed", removed)?;

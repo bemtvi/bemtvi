@@ -570,6 +570,30 @@ async fn btv_git_rev_untracked_and_text_cross_the_wire() {
         "diff_file opts must cross the wire; got {:?}",
         exec_lua(&rpc, "return tostring(_G.__d)").await.as_str(),
     );
+
+    // `ignored` crosses back: a file the repo's rules exclude.
+    std::fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
+    std::fs::write(repo.join("noise.log"), "x\n").unwrap();
+    let log_str = repo
+        .join("noise.log")
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__ig = nil
+               btv.git.diff_file("{repo_str}", "{log_str}"):next(
+                 function(r) _G.__ig = tostring(r.ignored) end,
+                 function(e) _G.__ig = "err:" .. tostring(e.code) end)
+               return 1"#,
+        ),
+    )
+    .await;
+    assert!(
+        await_lua_eq(&rpc, "_G.__ig", "true").await,
+        "ignored must cross the wire; got {:?}",
+        exec_lua(&rpc, "return tostring(_G.__ig)").await.as_str(),
+    );
     for (opts, want) in [
         (r#"{ rev = "lonely" }"#, "ok"),
         (r#"{ rev = "lonely", merge_base = true }"#, "err:ENOENT"),

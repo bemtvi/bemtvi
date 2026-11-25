@@ -31,7 +31,19 @@ btv.git_local = btv.git_local or {}
 -- registered in `btv._cb_fns`; the server fires `btv._run_cb(id, false, err, value)` when
 -- the op settles — `err` the { code, message } table (then `value` nil) on failure,
 -- else `err` nil with the resolved value.
+--
+-- A relative path in `path` / `file` / `dir` is resolved here, against the editor's
+-- working directory at the moment of the call: the op runs later on another thread (or
+-- on the daemon), where the process directory is not the editor's to rely on. A buffer
+-- opened as `bemtvi README.md` is named `README.md`.
+local PATH_FIELDS = { "path", "file", "dir" }
 local function run_git(bridge, job)
+  for _, key in ipairs(PATH_FIELDS) do
+    local v = job[key]
+    if type(v) == "string" and v ~= "" and not btv.utils.is_absolute(v) then
+      job[key] = btv.fname.modify(v, ":p")
+    end
+  end
   return btv.promise.new(function(resolve, reject)
     local id = btv._next_cb_id()
     btv._cb_fns[id] = function(err, value)
@@ -76,7 +88,7 @@ local function define(surface, bridge)
     return run_git(bridge, { op = "show", file = file, rev = rev or "HEAD" })
   end
 
-  -- `diff_file(path, file, opts)` -> promise of { added, changed, removed, hunks } for
+  -- `diff_file(path, file, opts)` -> promise of { added, changed, removed, hunks, ignored } for
   -- `file` against its blob at `opts.rev` (each hunk `{ old_start, old_count,
   -- new_start, new_count }`). Replaces `git diff -U0 -- <file>` plus hunk parsing.
   -- `path` locates the repo (any path inside it); `file` is the file to diff.
@@ -86,6 +98,10 @@ local function define(surface, bridge)
   -- opts.merge_base   compare against the merge base of rev and HEAD instead of rev
   -- opts.text         the new side, instead of the file on disk (a buffer's unsaved text)
   -- ```
+  --
+  -- The result also carries `ignored`: true when the file is git-ignored (untracked
+  -- and excluded by the ignore rules, itself or through a directory), so a caller can
+  -- leave such a file alone rather than show it as all additions.
   --
   -- A file with no version at `rev` diffs as all additions. A `rev` that does not
   -- resolve rejects (`ENOENT`) naming it, except `HEAD` in a repository with no commits

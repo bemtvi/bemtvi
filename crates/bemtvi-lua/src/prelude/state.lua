@@ -501,6 +501,16 @@ local function plugin_opt_get(name)
   return plugin_opt_effective(name, btv._plugin_opts[name])
 end
 
+-- The global value alone (`btv.go[name]`, `btv.option.get(name, { scope = "global" })`):
+-- the value set with `btv.o`, else the default, whatever a workspace overrides it with.
+local function plugin_opt_get_global(name)
+  local opt = btv._plugin_opts[name]
+  if opt.value ~= nil then
+    return opt.value
+  end
+  return opt.default
+end
+
 -- The global value (`btv.o[name] = v`); `nil` resets it to the default.
 local function plugin_opt_set(name, v, level)
   local opt = btv._plugin_opts[name]
@@ -547,6 +557,26 @@ local function is_plugin_opt_name(k)
   return type(k) == "string" and k:find(".", 1, true) ~= nil
 end
 
+-- `btv.option.get/set`'s `opts` for a plugin option, which has one global value (and a
+-- workspace override): `scope = "global"` is that value, no scope is `btv.o`'s meaning.
+-- It has no local tier, so `scope = "local"`, `buf` and `win` fail loud rather than
+-- being ignored. Returns the scope (`"global"` or nil).
+local function plugin_opt_scope_check(opts, where, level)
+  if opts.buf ~= nil or opts.win ~= nil or opts.scope == "local" then
+    error(
+      where .. ": a plugin option has no buffer or window value (no buf, win or local scope)",
+      level + 1
+    )
+  end
+  if opts.scope ~= nil and opts.scope ~= "global" then
+    error(
+      where .. ": invalid scope '" .. tostring(opts.scope) .. "' (expected 'global')",
+      level + 1
+    )
+  end
+  return opts.scope
+end
+
 -- `btv.option.define(name, spec)`: register an option a plugin owns, so users set it the
 -- way they set any option and a workspace can override it.
 --
@@ -567,9 +597,12 @@ end
 -- override, else the global value, else `default`. Writing `btv.o[name]` sets the global
 -- value (`nil` resets it to `default`); `btv.wso[name]` sets or clears (`nil`) the
 -- workspace override, which persists in the workspace shada like any other.
--- `btv.option.get` / `btv.option.set` take the name too. Every write is type-checked
--- and fails loud, as does any use of a dotted name that was never defined. `:set` does
--- not take plugin options.
+-- `btv.go[name]` and `btv.option.get(name, { scope = "global" })` read the global value
+-- alone. `btv.option.get` / `btv.option.set` take the name too; a plugin option has no
+-- buffer or window value, so their `buf`, `win` and `scope = "local"` fail loud. Every
+-- write is type-checked and fails loud, as does any use of a dotted name that was never
+-- defined, except clearing its workspace override (`btv.wso[name] = nil`), which removes
+-- one a since-uninstalled plugin left behind. `:set` does not take plugin options.
 --
 -- `on_change(value)` runs on the next loop turn after the effective value changes,
 -- whichever layer moved it, including a workspace override restored at startup. A
@@ -577,7 +610,7 @@ end
 --
 -- Defining an existing option again (a plugin's `setup()` running twice) keeps its
 -- current value and replaces `default`, `desc` and `on_change`; changing its `type`
--- fails loud.
+-- fails loud. A new `default` that moves the value in effect calls `on_change` too.
 function btv.option.define(name, spec)
   if not is_plugin_opt_name(name) or not name:match("^[%w_]+%.[%w_%.]*[%w_]$") then
     error(
@@ -622,11 +655,23 @@ function btv.option.define(name, spec)
   if restored ~= nil and plugin_opt_type_error(name, opt, restored) then
     plugin_opt_drop_override(name, opt, restored)
   end
+  local redefined = btv._plugin_opts[name] ~= nil
+  -- What `on_change` has seen. A first define starts it at the value in effect now (the
+  -- plugin reads that itself). A redefine keeps it while an `on_change` was listening, so
+  -- a write still waiting for its check is not swallowed; without one listening it was
+  -- never kept up, so it starts from the value in effect before the redefine.
+  if not redefined or not opt.on_change then
+    opt.notified = plugin_opt_effective(name, opt)
+  end
   opt.default = spec.default
   opt.desc = spec.desc
   opt.on_change = spec.on_change
   btv._plugin_opts[name] = opt
-  opt.notified = plugin_opt_effective(name, opt)
+  -- A new `default` can move the effective value; the check calls `on_change` only if
+  -- it did (or a pending write did).
+  if redefined then
+    plugin_opt_touch(name)
+  end
 end
 
 local function o_get(k)
@@ -801,6 +846,13 @@ btv.wso = setmetatable({}, {
   end,
   __newindex = function(_, k, v)
     if is_plugin_opt_name(k) then
+      -- Clearing needs no definition: an override left by a plugin since removed (or
+      -- an option since renamed) must stay removable, and a clear stores nothing.
+      if v == nil and not btv._plugin_opts[k] then
+        btv._set_workspace_option(k, nil)
+        btv._wso_mirror[k] = nil
+        return
+      end
       plugin_opt_check(k, "btv.wso", 2)
       plugin_opt_set_wso(k, v, 2)
       return
@@ -1281,6 +1333,10 @@ vim.opt_global = btv.opt_global
 -- (`btv._go_mirror`, the same home `vim.o`'s global branch uses); any other option
 -- lands in the plain `btv._o_store` (observable read/write, not yet honored).
 local function go_get(k)
+  if is_plugin_opt_name(k) then
+    plugin_opt_check(k, "btv.go", 3)
+    return plugin_opt_get_global(k)
+  end
   -- A buffer-local option read through `vim.go` means its *global value* — the tier a
   -- new buffer is born from — not the current buffer's (that is `vim.bo` / `vim.o`).
   local tiered = btv._bo_global_get(k)
@@ -1302,6 +1358,11 @@ local function go_get(k)
   return btv._o_store[k]
 end
 local function go_set(k, v)
+  if is_plugin_opt_name(k) then
+    plugin_opt_check(k, "btv.go", 3)
+    plugin_opt_set(k, v, 3)
+    return
+  end
   -- `vim.go.tabstop = 3` writes the buffer-local option's global value only, leaving
   -- the current buffer alone — vim's `:setglobal`.
   if btv._bo_global_set(k, v) or btv._wo_global_set(k, v) then
@@ -2474,6 +2535,7 @@ function btv.option.set(name, value, opts)
   opts = opts or {}
   if is_plugin_opt_name(name) then
     plugin_opt_check(name, "btv.option.set", 2)
+    plugin_opt_scope_check(opts, "btv.option.set", 2)
     plugin_opt_set(name, value, 2)
     return
   end
@@ -2506,6 +2568,9 @@ function btv.option.get(name, opts)
   opts = opts or {}
   if is_plugin_opt_name(name) then
     plugin_opt_check(name, "btv.option.get", 2)
+    if plugin_opt_scope_check(opts, "btv.option.get", 2) == "global" then
+      return plugin_opt_get_global(name)
+    end
     return plugin_opt_get(name)
   end
   btv._refuse_pending_buffer(opts.buf, "btv.option.get")

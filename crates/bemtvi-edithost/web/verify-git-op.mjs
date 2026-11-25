@@ -232,6 +232,34 @@ try {
       !/build\/a\.o/.test(withIgnored),
     `status=${JSON.stringify(withIgnored)}`);
 
+  // ── 6. diff_file { text, rev }: the buffer's text crosses the wire and is what is diffed ──
+  // The worktree file holds "EDITED-IN-WORKTREE"; the text says otherwise, so counts that
+  // match the text prove the text (not the disk) reached the daemon intact — including a
+  // non-ASCII line, which the browser leg sends as a JSON string.
+  const diffCall = (text) => `_G.__d, _G.__derr = nil, nil
+     btv.git.diff_file("${root}", "${trackedFile}", { rev = "HEAD", text = ${JSON.stringify(text)} }):next(
+       function(r) _G.__d = r.added .. "/" .. r.changed .. "/" .. r.removed .. "/" .. tostring(r.ignored) end,
+       function(e) _G.__derr = e.code end)
+     return 1`;
+  const readDiff = () => until(page,
+    () => window.__bemtvi.execLua("return tostring(_G.__d or _G.__derr)").then((r) => r.result),
+    (v) => !/^nil$/.test(String(v)), 15000);
+  await luaResult(page, diffCall("a\nB\nc\nd\n"));
+  const d1 = String(await readDiff());
+  check("btv.git.diff_file { text } diffs the sent text, not the worktree (over the wire)",
+    /1\/1\/0\/false/.test(d1), `diff=${JSON.stringify(d1)}`);
+  await luaResult(page, diffCall("a\nbé\nc\n"));
+  const d2 = String(await readDiff());
+  check("btv.git.diff_file { text } carries non-ASCII text intact",
+    /0\/1\/0\/false/.test(d2), `diff=${JSON.stringify(d2)}`);
+
+  // ── 7. status { untracked = "all", rev }: the new options cross the wire ────────────────
+  await luaResult(page, statusCall(', { untracked = "all", rev = "HEAD~1" }'));
+  const vsPrev = String(await readStatus());
+  check("btv.git.status { untracked = \"all\", rev } crosses the wire",
+    /\.gitignore=A /.test(vsPrev) && /file\.txt= M/.test(vsPrev),
+    `status=${JSON.stringify(vsPrev)}`);
+
   await browser.close();
 } catch (e) {
   console.error("verify-git-op error:", e);

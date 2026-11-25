@@ -214,12 +214,17 @@ fn a_trusted_repository_reports_no_skipped_filters() {
 }
 
 fn diff_file(repo: &Path) -> Result<GitValue, bemtvi_lua::GitError> {
+    diff_text(repo, None)
+}
+
+/// `diff_file` of `a.txt` with `text` as the new side (`None`: the worktree file).
+fn diff_text(repo: &Path, text: Option<&str>) -> Result<GitValue, bemtvi_lua::GitError> {
     bemtvi_git::run_git_job(&GitJob::DiffFile {
         path: repo.to_string_lossy().into_owned(),
         file: repo.join("a.txt").to_string_lossy().into_owned(),
         rev: None,
         merge_base: false,
-        text: None,
+        text: text.map(|t| t.as_bytes().to_vec()),
     })
 }
 
@@ -232,14 +237,78 @@ fn a_trusted_repository_runs_its_clean_filter_on_diff_file() {
     };
     let d = diff_file(&repo);
     assert!(
-        matches!(d, Ok(GitValue::Diff { changed: 1, .. })),
-        "the edited line must read as changed: {d:?}"
+        matches!(
+            d,
+            Ok(GitValue::Diff {
+                changed: 1,
+                notice: None,
+                ..
+            })
+        ),
+        "the edited line must read as changed, with nothing skipped: {d:?}"
     );
     assert!(
         marker.exists(),
         "a trusted repository's clean filter must run"
     );
     remove_tree(&base);
+}
+
+/// Caller-supplied text (a buffer, re-diffed after every edit) does not go through an
+/// external filter driver: that would spawn the driver on every keystroke, and git-lfs'
+/// clean writes a copy of the content into the repository each time. The diff is
+/// still computed, unfiltered, and the result says the driver was not run.
+#[test]
+fn diff_file_does_not_run_a_clean_filter_on_caller_text_and_says_so() {
+    let Some((base, repo, marker)) = fixture("text-diff") else {
+        return;
+    };
+    let d = diff_text(&repo, Some("hello\nworld\n"));
+    assert!(
+        !marker.exists(),
+        "the clean filter ran on caller-supplied text"
+    );
+    match d {
+        Ok(GitValue::Diff {
+            added: 1,
+            changed: 0,
+            removed: 0,
+            notice: Some(notice),
+            ..
+        }) => assert!(
+            notice.contains("evil"),
+            "the notice names the driver: {notice}"
+        ),
+        other => panic!("one added line and a notice expected: {other:?}"),
+    }
+    remove_tree(&base);
+}
+
+/// An untrusted repository's skipped filter is reported by `diff_file` too, as it is
+/// by status: the diff it computes is not the one git would.
+#[cfg(unix)]
+#[test]
+fn an_untrusted_repository_reports_the_filter_it_skipped_on_diff_file() {
+    let Some((base, repo, _marker)) = fixture("untrusted-diff-notice") else {
+        return;
+    };
+    if !disown(&repo) {
+        eprintln!("skip: cannot hand the fixture to another uid (no `unshare --map-auto`)");
+        remove_tree(&base);
+        return;
+    }
+    let d = diff_file(&repo);
+    remove_tree(&base);
+    match d {
+        Ok(GitValue::Diff {
+            notice: Some(notice),
+            ..
+        }) => assert!(
+            notice.contains("evil") && notice.contains("not trusted"),
+            "the notice names the skipped driver: {notice}"
+        ),
+        other => panic!("a notice expected: {other:?}"),
+    }
 }
 
 /// ...and one owned by someone else does not, while the diff is still computed.

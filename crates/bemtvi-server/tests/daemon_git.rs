@@ -656,3 +656,39 @@ fn git_op_rejects_a_diff_file_text_that_is_not_bytes() {
         }
     }
 }
+
+/// `diff_file`'s `notice` crosses the wire: a buffer's text skips the file's filter
+/// driver on the daemon too, and the result says so.
+#[tokio::test]
+async fn btv_git_diff_file_notice_crosses_the_wire() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (repo, marker) = make_filter_repo("daemon_git_diff_notice");
+    let (rpc, _incoming) = spawn_with_daemon_git().await;
+    let file = repo.join("file.txt");
+    let (repo_str, file_str) = (
+        repo.to_string_lossy().replace('\\', "\\\\"),
+        file.to_string_lossy().replace('\\', "\\\\"),
+    );
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__d = nil
+               btv.git.diff_file("{repo_str}", "{file_str}", {{ text = "a\nB\nc\n" }}):next(
+                 function(r) _G.__d = r.changed .. " " .. tostring(r.notice) end,
+                 function(e) _G.__d = "err:" .. tostring(e.code) end)
+               return 1"#,
+        ),
+    )
+    .await;
+    assert!(
+        await_lua_eq(&rpc, "_G.__d ~= nil", "true").await,
+        "diff_file never settled"
+    );
+    let d = exec_lua(&rpc, "return _G.__d").await;
+    let d = d.as_str().unwrap();
+    assert!(!marker.exists(), "the filter driver ran on a buffer's text");
+    assert!(d.starts_with("1 ") && d.contains("evil"), "{d}");
+}

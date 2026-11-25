@@ -418,6 +418,10 @@ fn a_plugin_option_a_test_defines_or_redefines_does_not_leak() {
               default = "changed",
               on_change = function(v) table.insert(_G.calls, "test:" .. v) end,
             })
+            -- The new default moved the value: this test's own on_change hears it.
+            t:wait_for(function() return #_G.calls > 0 end)
+            btv.test.expect(table.concat(_G.calls, ",")).to_be("test:changed")
+            _G.calls = {}
           end)
 
           btv.test.it("sees the baseline", function(t)

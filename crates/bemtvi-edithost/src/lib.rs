@@ -2579,8 +2579,18 @@ fn git_job_to_json(id: u64, job: &bemtvi_lua::GitJob, local: bool) -> serde_json
             if let Some(r) = rev {
                 put("rev", r.clone().into());
             }
+            // A UTF-8 buffer rides as a JSON string (the daemon decoder takes a string's
+            // bytes); only other bytes fall back to a number array, which is ~4x larger
+            // as JSON and one msgpack value per byte on the daemon side, re-sent after
+            // every edit.
             if let Some(t) = text {
-                put("text", serde_json::json!(t));
+                put(
+                    "text",
+                    match std::str::from_utf8(t) {
+                        Ok(s) => s.into(),
+                        Err(_) => serde_json::json!(t),
+                    },
+                );
             }
         }
         GitJob::Status {

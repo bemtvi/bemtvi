@@ -1094,6 +1094,9 @@ local function snapshot()
       on_change = opt.on_change,
       value = opt.value,
       wso = btv._wso_mirror[name],
+      -- What `on_change` had seen, so a check a test left pending finds nothing to say
+      -- once the baseline is back.
+      notified = opt.notified,
     }
   end
   return {
@@ -1160,6 +1163,7 @@ local function restore(b)
     local opt = btv._plugin_opts[name]
     if opt then
       opt.default, opt.desc, opt.on_change = want.default, want.desc, want.on_change
+      opt.notified = want.notified
     end
     if opt and opt.value ~= want.value then
       pcall(function()

@@ -1142,6 +1142,9 @@ impl EditHost {
             if let Err(msg) = self.editor.set_workspace_option(&op.name, value) {
                 self.editor.echo(msg);
             }
+            // Lua wrote this op through its mirror already; a refused one moved no
+            // option generation, so force the next push to put the mirror right.
+            self.wso_mirror_gen = None;
         }
         // Treesitter bridges from `btv.treesitter`: the query-override push
         // (`btv.treesitter.set_query`) and the off-buffer snippet highlighter
@@ -3121,21 +3124,32 @@ impl EditHost {
         });
         // The per-workspace option overrides currently in effect, mirrored so `btv.wso`
         // reads the core's overlay (including overrides restored from the workspace shada).
-        // Usually empty, so this is cheap and ungated.
-        let wso: Vec<(String, OptionValue)> = self
-            .editor
-            .workspace_options()
-            .iter()
-            .map(|(name, scalar)| {
-                let v = match scalar {
-                    bemtvi_core::options::OptionScalar::Bool(b) => OptionValue::Bool(*b),
-                    bemtvi_core::options::OptionScalar::Num(n) => OptionValue::Number(*n),
-                    bemtvi_core::options::OptionScalar::Str(s) => OptionValue::String(s.clone()),
-                };
-                (name.clone(), v)
-            })
-            .collect();
-        let _ = self.lua.set_wso_mirror(&wso);
+        //
+        // Gated on the option generation, which every overlay write bumps (through
+        // `recompute_effective_options`): plugin options put values of any size here, and
+        // an ungated push copied them into Rust and then Lua strings on every frame. A
+        // workspace op the core refused bumps nothing, so draining one clears the gate
+        // (see `apply_lua_effects`) — the push is what corrects Lua's optimistic write.
+        let opt_gen = self.editor.options_generation();
+        if self.wso_mirror_gen != Some(opt_gen) {
+            let wso: Vec<(String, OptionValue)> = self
+                .editor
+                .workspace_options()
+                .iter()
+                .map(|(name, scalar)| {
+                    let v = match scalar {
+                        bemtvi_core::options::OptionScalar::Bool(b) => OptionValue::Bool(*b),
+                        bemtvi_core::options::OptionScalar::Num(n) => OptionValue::Number(*n),
+                        bemtvi_core::options::OptionScalar::Str(s) => {
+                            OptionValue::String(s.clone())
+                        }
+                    };
+                    (name.clone(), v)
+                })
+                .collect();
+            let _ = self.lua.set_wso_mirror(&wso);
+            self.wso_mirror_gen = Some(opt_gen);
+        }
         // The register file, mirrored so `vim.fn.getreg` / `getregtype` read the
         // core's current registers (stored cells + the read-only specials).
         //

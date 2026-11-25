@@ -2740,13 +2740,17 @@ pub(crate) fn install_runtime_api(
         "_set_workspace_option",
         lua.create_function(move |_, (name, value): (String, mlua::Value)| {
             // An explicit `nil` clears the override (back to the global value); a
-            // supported scalar sets it; any other type is a no-op (not a clear).
+            // supported scalar sets it; any other type fails loud — no option takes it,
+            // and the caller would otherwise write it through to the mirror.
             let value = if value.is_nil() {
                 None
             } else if let Some(value) = value_to_option(&value)? {
                 Some(value)
             } else {
-                return Ok(());
+                return Err(mlua::Error::runtime(format!(
+                    "btv.wso: {name} takes a boolean, number or string, got a {}",
+                    value.type_name()
+                )));
             };
             sh.borrow_mut()
                 .workspace_option_ops

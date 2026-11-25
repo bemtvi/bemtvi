@@ -29,8 +29,8 @@
 //! The `<git-value>` is a tagged array: `["nil"]` / `["cloned", dir]` / `["pull",
 //! updated, sha]` / `["bytes", <bin>]` / `["discover", root, git_dir, prefix]` /
 //! `["head", branch|nil, detached, sha]` / `["diff", added, changed, removed,
-//! [[o_start,o_count,n_start,n_count], …], ignored]` / `["status", dirty, [[path, index,
-//! worktree, orig_path], …]]`.
+//! [[o_start,o_count,n_start,n_count], …], ignored, notice|nil]` / `["status", dirty,
+//! [[path, index, worktree, orig_path], …], notice|nil]`.
 
 use crate::ops::{GitError, GitHunk, GitJob, GitStatusEntry, GitValue};
 use rmpv::Value;
@@ -342,6 +342,7 @@ fn git_value_to_value(value: &GitValue) -> Value {
             removed,
             hunks,
             ignored,
+            notice,
         } => {
             let rows = hunks
                 .iter()
@@ -361,6 +362,7 @@ fn git_value_to_value(value: &GitValue) -> Value {
                 Value::from(*removed),
                 Value::Array(rows),
                 Value::from(*ignored),
+                notice.as_deref().map_or(Value::Nil, Value::from),
             ])
         }
         GitValue::Status {
@@ -432,6 +434,7 @@ fn git_value_from_value(v: &Value) -> Result<GitValue, GitError> {
             hunks: decode_hunks(arr.get(4)),
             // Absent from an older peer: not known to be ignored.
             ignored: arr.get(5).and_then(Value::as_bool).unwrap_or(false),
+            notice: arr.get(6).and_then(Value::as_str).map(str::to_string),
         },
         "status" => GitValue::Status {
             dirty: arr.get(1).and_then(Value::as_bool).unwrap_or(false),

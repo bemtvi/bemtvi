@@ -1765,6 +1765,10 @@ pub struct EditHost {
     /// all — while the specials resolve from live editor state and so must be compared
     /// by value. See [`EditHost::push_buf_mirror`].
     reg_mirror_gen: Option<u64>,
+    /// The option generation ([`Editor::options_generation`]) the `btv._wso_mirror` push
+    /// last went out at; `None` forces the next push (the start, and after a workspace
+    /// op, which Lua has already written through the mirror and the core may refuse).
+    wso_mirror_gen: Option<u64>,
     reg_mirror_specials: Vec<(char, String, bool)>,
     /// Monotonic base for the editor's time: `start.elapsed()` seconds are stamped
     /// onto undo nodes and handed to `vim.fn.localtime()`. Monotonic so elapsed
@@ -2474,6 +2478,7 @@ impl EditHost {
             undo_mirror_versions: HashMap::new(),
             qf_mirror_version: None,
             reg_mirror_gen: None,
+            wso_mirror_gen: None,
             reg_mirror_specials: Vec::new(),
             start: std::time::Instant::now(),
             mouse_clock: None,

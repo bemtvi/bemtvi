@@ -547,3 +547,225 @@ async fn a_restored_override_of_the_wrong_type_is_dropped_when_define_runs_first
         );
     }
 }
+
+/// An override left behind by a plugin that is no longer installed (or an option since
+/// renamed) can be cleared: clearing is always safe, so it must not need the option to be
+/// defined. Before, `btv.wso[name] = nil` refused the undefined name and the override sat
+/// in the overlay, persisted and mirrored, with no way to remove it.
+#[tokio::test]
+async fn a_stale_plugin_override_of_an_undefined_option_can_be_cleared() {
+    let dir = temp_dir("wso_plugin_stale_store");
+    let config = temp_dir("wso_plugin_stale_config");
+    std::fs::write(
+        config.join("init.lua"),
+        r#"btv.option.define("gone.base", { type = "string", default = "HEAD" })"#,
+    )
+    .unwrap();
+    {
+        let init = ServerInit {
+            config_dir: Some(config.clone()),
+            ..workspace_init(&dir)
+        };
+        let (rpc, mut incoming) = start_attached(init, 80, 25).await;
+        exec_lua(&rpc, r#"btv.wso["gone.base"] = "main""#).await;
+        feed(&rpc, ":qa<CR>");
+        while incoming.recv().await.is_some() {}
+    }
+    {
+        // The plugin is gone: nothing defines `gone.base` any more.
+        let (rpc, mut incoming) = start_attached(workspace_init(&dir), 80, 25).await;
+        assert_eq!(
+            after_a_tick(&rpc, r#"btv._wso_mirror["gone.base"]"#)
+                .await
+                .as_str(),
+            Some("main"),
+            "the stale override was restored"
+        );
+        assert_eq!(
+            lua_error(&rpc, r#"btv.wso["gone.base"] = nil"#).await,
+            "ok",
+            "clearing an undefined option's override is allowed"
+        );
+        assert_eq!(
+            after_a_tick(&rpc, r#"btv._wso_mirror["gone.base"] == nil"#)
+                .await
+                .as_bool(),
+            Some(true),
+            "the core dropped it (the next push no longer carries it)"
+        );
+        // Setting one is still refused: only the clear is unconditional.
+        assert!(lua_error(&rpc, r#"btv.wso["gone.base"] = "x""#)
+            .await
+            .contains("not a defined option"));
+        feed(&rpc, ":qa<CR>");
+        while incoming.recv().await.is_some() {}
+    }
+    {
+        let (rpc, _incoming) = start_attached(workspace_init(&dir), 80, 25).await;
+        assert_eq!(
+            after_a_tick(&rpc, r#"btv._wso_mirror["gone.base"] == nil"#)
+                .await
+                .as_bool(),
+            Some(true),
+            "the cleared override stays gone"
+        );
+    }
+}
+
+/// The workspace mirror is pushed only when the overlay may have moved, not every frame
+/// (the overlay can carry plugin values of any size), and a write the core refused is
+/// still corrected: Lua writes the mirror optimistically, so the push after a refused op
+/// is what puts it back.
+#[tokio::test]
+async fn the_workspace_mirror_is_pushed_on_change_and_corrected_after_a_refusal() {
+    let (rpc, _incoming) = start().await;
+    exec_lua(&rpc, r#"btv.wso["ignorecase"] = true"#).await;
+    after_a_tick(&rpc, "1").await;
+    exec_lua(
+        &rpc,
+        r#"_G.pushes = 0
+           local orig = btv._set_wso_mirror
+           btv._set_wso_mirror = function(t) _G.pushes = _G.pushes + 1 return orig(t) end"#,
+    )
+    .await;
+    for _ in 0..5 {
+        feed(&rpc, "<Esc>");
+        exec_lua(&rpc, "return 1").await;
+    }
+    assert_eq!(
+        exec_lua(&rpc, "return _G.pushes").await.as_i64(),
+        Some(0),
+        "idle frames re-push an unchanged overlay"
+    );
+    // A value of the wrong kind: Lua writes it through, the core refuses it.
+    exec_lua(&rpc, r#"btv.wso.ignorecase = "yes""#).await;
+    assert_eq!(
+        after_a_tick(&rpc, "btv.wso.ignorecase").await.as_bool(),
+        Some(true),
+        "the refused write is corrected back to the core's override"
+    );
+    // A value no option takes fails loud instead of being written through and dropped.
+    assert!(
+        lua_error(&rpc, "btv.wso.ignorecase = {}")
+            .await
+            .contains("table"),
+        "a table override fails loud"
+    );
+    assert_eq!(
+        after_a_tick(&rpc, "btv.wso.ignorecase").await.as_bool(),
+        Some(true)
+    );
+}
+
+/// `btv.option.get/set` on a plugin option: no `opts` (or `scope = "global"`) is the
+/// global value, `get` without a scope the effective one, and an option with no local
+/// tier refuses `scope = "local"`, `buf` and `win` instead of ignoring them. `btv.go`
+/// reads and writes the same global tier rather than storing the name as unknown.
+#[tokio::test]
+async fn option_get_set_scopes_on_a_plugin_option() {
+    let (rpc, _incoming) = start().await;
+    exec_lua(&rpc, DEFINE_BASE).await;
+    exec_lua(&rpc, r#"btv.o["tplug.base"] = "main""#).await;
+    exec_lua(&rpc, r#"btv.wso["tplug.base"] = "origin/main""#).await;
+    let get = |opts: &str| format!(r#"btv.option.get("tplug.base", {opts})"#);
+    assert_eq!(
+        exec_lua(&rpc, &format!("return {}", get("{}")))
+            .await
+            .as_str(),
+        Some("origin/main")
+    );
+    assert_eq!(
+        exec_lua(&rpc, &format!("return {}", get(r#"{ scope = "global" }"#)))
+            .await
+            .as_str(),
+        Some("main"),
+        "scope = global is the global value, not the effective one"
+    );
+    assert_eq!(
+        exec_lua(&rpc, r#"return btv.go["tplug.base"]"#)
+            .await
+            .as_str(),
+        Some("main")
+    );
+    exec_lua(&rpc, r#"btv.go["tplug.base"] = "dev""#).await;
+    assert_eq!(
+        exec_lua(
+            &rpc,
+            r#"return btv.option.get("tplug.base", { scope = "global" })"#
+        )
+        .await
+        .as_str(),
+        Some("dev"),
+        "btv.go writes the global value"
+    );
+    exec_lua(
+        &rpc,
+        r#"btv.option.set("tplug.base", "rel", { scope = "global" })"#,
+    )
+    .await;
+    assert_eq!(
+        exec_lua(&rpc, r#"return btv.go["tplug.base"]"#)
+            .await
+            .as_str(),
+        Some("rel")
+    );
+    for chunk in [
+        r#"btv.option.get("tplug.base", { scope = "local" })"#,
+        r#"btv.option.get("tplug.base", { buf = 0 })"#,
+        r#"btv.option.set("tplug.base", "x", { win = 0 })"#,
+        r#"btv.option.set("tplug.base", "x", { scope = "local" })"#,
+        r#"btv.option.get("tplug.base", { scope = "bogus" })"#,
+    ] {
+        let err = lua_error(&rpc, chunk).await;
+        assert_ne!(err, "ok", "{chunk} must fail loud");
+    }
+    assert!(lua_error(&rpc, r#"local _ = btv.go["tplug.nope"]"#)
+        .await
+        .contains("not a defined option"));
+    assert_eq!(
+        exec_lua(&rpc, r#"return btv.go["tplug.base"]"#)
+            .await
+            .as_str(),
+        Some("rel"),
+        "the refused writes changed nothing"
+    );
+}
+
+/// A second `define` (a plugin's `setup()` running again) neither swallows a write made
+/// just before it nor moves the value silently: `on_change` hears both.
+#[tokio::test]
+async fn a_redefine_keeps_on_change_informed() {
+    let (rpc, _incoming) = start().await;
+    exec_lua(&rpc, DEFINE_BASE).await;
+    exec_lua(
+        &rpc,
+        &format!(r#"btv.o["tplug.base"] = "a"; {DEFINE_BASE}"#),
+    )
+    .await;
+    assert_eq!(
+        after_a_tick(&rpc, "table.concat(_G.changes, ',')")
+            .await
+            .as_str(),
+        Some("a"),
+        "the write before the redefine still reaches on_change"
+    );
+    exec_lua(&rpc, r#"btv.o["tplug.base"] = nil"#).await;
+    after_a_tick(&rpc, "1").await;
+    exec_lua(
+        &rpc,
+        r#"_G.changes = {}
+           btv.option.define("tplug.base", {
+             type = "string",
+             default = "main",
+             on_change = function(v) table.insert(_G.changes, v) end,
+           })"#,
+    )
+    .await;
+    assert_eq!(
+        after_a_tick(&rpc, "table.concat(_G.changes, ',')")
+            .await
+            .as_str(),
+        Some("main"),
+        "a new default that moves the effective value reaches on_change"
+    );
+}

@@ -491,35 +491,190 @@ fn diff_file(
     };
 
     // The new side is worktree content, so it goes through the repository's to-git
-    // conversion (`core.autocrlf`, `eol`/`text` attributes, `ident`, a trusted clean
-    // filter) before it is compared with a blob, as `git diff` does. Without it a CRLF
-    // checkout of an LF blob — Git for Windows' default — reads as every line changed.
-    // One index load serves the conversion and the ignore check.
+    // conversion before it is compared with a blob, as `git diff` does. Without it a CRLF
+    // checkout of an LF blob (Git for Windows' default) reads as every line changed.
+    let index = index_for_diff(&repo)?;
+    let (new, notice) = convert_to_git(&repo, &index, &rel, new, text.is_some())?;
+
+    let mut value = diff_counts(&old, &new);
+    if let GitValue::Diff {
+        ignored,
+        notice: slot,
+        ..
+    } = &mut value
+    {
+        *ignored = is_ignored(&repo, &index, &rel)?;
+        *slot = notice;
+    }
+    Ok(value)
+}
+
+/// `src` (worktree content of `rel`) as git would store it: the built-in conversions
+/// (`core.autocrlf` / `eol` / `text`, `ident`, `working-tree-encoding`) and, unless
+/// `skip_drivers`, the clean side of the external filter driver the path's `filter`
+/// attribute names.
+///
+/// `skip_drivers` is set for caller-supplied text (a buffer, re-diffed on every edit).
+/// Running an external driver there would spawn a process per keystroke, and git-lfs'
+/// clean writes a full copy of the content into `.git/lfs/objects` each time. So the
+/// driver is not run, and the returned notice says so: the diff then compares the
+/// unfiltered text with the stored blob, which for git-lfs is a pointer file.
+///
+/// An untrusted repository (see [`skipped_filters_notice`]) has its own config dropped
+/// by gix, so none of its drivers can run either way; when the path names one of them,
+/// the notice says that instead.
+fn convert_to_git<'a>(
+    repo: &gix::Repository,
+    index: &gix::index::State,
+    rel: &str,
+    src: &'a [u8],
+    skip_drivers: bool,
+) -> Result<(std::borrow::Cow<'a, [u8]>, Option<String>), GitError> {
+    use gix::bstr::{BString, ByteSlice};
+    use gix::objs::Find as _;
     use std::io::Read as _;
-    let (mut pipeline, index) = repo
-        .filter_pipeline(None)
-        .map_err(|e| egit("filter pipeline", e))?;
+
+    let attrs = repo
+        .attributes_only(
+            index,
+            gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
+        )
+        .map_err(|e| egit("attributes", e))?;
+    let (mut pipeline, mut stack) = gix::filter::Pipeline::new(repo, attrs.detach())
+        .map_err(|e| egit("filter pipeline", e))?
+        .into_parts();
+    let configured: Vec<BString> = pipeline
+        .options_mut()
+        .drivers
+        .iter()
+        .map(|d| d.name.clone())
+        .collect();
+    if skip_drivers {
+        pipeline.options_mut().drivers.clear();
+    }
+    let path = Path::new(rel);
+    let entry = stack
+        .at_path(path, None, &repo.objects)
+        .map_err(|e| egit("attributes", e))?;
+    let mut filter: Option<BString> = None;
     let mut converted = pipeline
-        .convert_to_git(new, Path::new(&rel), &index)
+        .convert_to_git(
+            src,
+            path,
+            &mut |_, attrs| {
+                entry.matching_attributes(attrs);
+                filter = attrs
+                    .iter_selected()
+                    .find(|m| m.assignment.name.as_str() == "filter")
+                    .and_then(|m| m.assignment.state.as_bstr().map(ToOwned::to_owned));
+            },
+            // `core.autocrlf` leaves CRLF alone when the indexed blob already holds it.
+            &mut |buf| {
+                let Some(e) = index.entry_by_path(rel.as_bytes().as_bstr()) else {
+                    return Ok(None);
+                };
+                let obj = repo.objects.try_find(&e.id, buf)?;
+                Ok(obj
+                    .filter(|o| o.kind == gix::object::Kind::Blob)
+                    .map(|_| ()))
+            },
+        )
         .map_err(|e| egit("convert to git", e))?;
-    let filtered;
-    let new: &[u8] = if converted.is_changed() {
-        let mut buf = Vec::with_capacity(new.len());
+    let out = if converted.is_changed() {
+        let mut buf = Vec::with_capacity(src.len());
         converted
             .read_to_end(&mut buf)
             .map_err(|e| egit("convert to git", e))?;
-        filtered = buf;
-        &filtered
+        std::borrow::Cow::Owned(buf)
     } else {
-        new
+        std::borrow::Cow::Borrowed(src)
     };
     drop(converted);
 
-    let mut value = diff_counts(&old, new);
-    if let GitValue::Diff { ignored, .. } = &mut value {
-        *ignored = is_ignored(&repo, &index, &rel)?;
+    // Worded per repository / per driver, not per file, so a caller that tells the
+    // user once per message (`btv.git` does) says it once, not for every file.
+    let notice = filter.and_then(|name| {
+        let name = name.to_str_lossy().into_owned();
+        if untrusted_filter_drivers(repo).contains(&name) {
+            skipped_filters_notice(repo)
+        } else if skip_drivers && configured.iter().any(|c| c.as_bstr() == name.as_str()) {
+            Some(format!(
+                "git: the filter driver {name} is not run on unsaved text, so the files \
+                 it filters are compared unfiltered"
+            ))
+        } else {
+            None
+        }
+    });
+    Ok((out, notice))
+}
+
+/// The most recently loaded index of each repository, reused while the file is
+/// unchanged. `diff_file` runs for every shown buffer after each pause in typing, and
+/// reading the index (decode plus checksum) is most of its cost: about 34 ms for a
+/// 5000-file index in a debug build, against about 5 ms for everything else. The diff
+/// itself only needs the index for a few lookups.
+///
+/// Invalidation: git and gix never rewrite an index in place; they write `index.lock`
+/// and rename it over, so every update gives the file a new inode, and with it a new
+/// change time. The stamp holds the size, the modification time and, on Unix, the
+/// device, inode and change time, so a replaced file never matches a cached one. The
+/// stamp is taken before the read, so a replace racing the read leaves a stamp older
+/// than the content, which only costs one more read next time. At most
+/// [`INDEX_CACHE_LEN`] repositories are kept.
+fn index_for_diff(repo: &gix::Repository) -> Result<gix::worktree::Index, GitError> {
+    use std::sync::{Mutex, OnceLock};
+    type Cache = Vec<(PathBuf, IndexStamp, gix::worktree::Index)>;
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let path = repo.index_path();
+    let Some(stamp) = index_stamp(&path) else {
+        // No index file (a fresh repository): the empty index, nothing to cache.
+        return repo.index_or_empty().map_err(|e| egit("open index", e));
+    };
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(hit) = cache
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .find(|(p, s, _)| *p == path && *s == stamp)
+        .map(|(_, _, index)| index.clone())
+    {
+        return Ok(hit);
     }
-    Ok(value)
+    let index = repo.index_or_empty().map_err(|e| egit("open index", e))?;
+    let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
+    cache.retain(|(p, _, _)| *p != path);
+    if cache.len() >= INDEX_CACHE_LEN {
+        cache.remove(0);
+    }
+    cache.push((path, stamp, index.clone()));
+    Ok(index)
+}
+
+/// How many repositories' indexes [`index_for_diff`] keeps.
+const INDEX_CACHE_LEN: usize = 4;
+
+/// What identifies one version of an index file; see [`index_for_diff`].
+#[derive(PartialEq, Eq)]
+struct IndexStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    unix: (u64, u64, i64, i64),
+}
+
+/// The [`IndexStamp`] of the file at `path`, or `None` when it cannot be read.
+fn index_stamp(path: &Path) -> Option<IndexStamp> {
+    let m = std::fs::metadata(path).ok()?;
+    Some(IndexStamp {
+        len: m.len(),
+        modified: m.modified().ok(),
+        #[cfg(unix)]
+        unix: {
+            use std::os::unix::fs::MetadataExt;
+            (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
+        },
+    })
 }
 
 /// Whether `rel` is a git-ignored path: untracked, and excluded by the repository's
@@ -675,15 +830,25 @@ fn status(
     }
     let iter = platform.into_iter(None).map_err(|e| egit("status", e))?;
 
-    // Fold by path, preserving first-seen order (`at[path]` indexes into `entries`).
+    // Fold by path, preserving first-seen order (`at[(path, untracked)]` indexes into
+    // `entries`). An untracked or ignored entry (`??` / `!!`) is keyed apart from the
+    // path's tracked entry and never folds into it: the only tracked state it can meet
+    // is a staged deletion (`git rm --cached`, the file still on disk), which
+    // `git status --porcelain` lists as two lines, `D ` and `??`.
     let mut entries: Vec<GitStatusEntry> = Vec::new();
-    let mut at: HashMap<String, usize> = HashMap::new();
+    let mut at: HashMap<(String, bool), usize> = HashMap::new();
+    let mut conflicted: std::collections::HashSet<String> = Default::default();
     for item in iter {
         let item = item.map_err(|e| egit("status", e))?;
         let Some(entry) = status_entry(&item) else {
             continue;
         };
-        match at.get(&entry.path) {
+        // One item fills both columns only for `??`, `!!` and an unmerged path.
+        if entry.index != " " && entry.worktree != " " && !is_untracked_or_ignored(&entry) {
+            conflicted.insert(entry.path.clone());
+        }
+        let key = (entry.path.clone(), is_untracked_or_ignored(&entry));
+        match at.get(&key) {
             Some(&i) => {
                 // Merge: a field is only meaningful when set, so an unmodified `" "`
                 // column (or an empty `orig_path`) from this item never overwrites
@@ -702,10 +867,16 @@ fn status(
                 }
             }
             None => {
-                at.insert(entry.path.clone(), entries.len());
+                at.insert(key, entries.len());
                 entries.push(entry);
             }
         }
+    }
+    // An unmerged path with no "ours" stage (`DD`, `UA`, `DU`) is a file the dirwalk
+    // finds on disk without a matching index entry, so gix also reports it untracked.
+    // git does not: the path is in the index, unmerged. Drop that duplicate.
+    if !conflicted.is_empty() {
+        entries.retain(|e| !(is_untracked_or_ignored(e) && conflicted.contains(&e.path)));
     }
     Ok(GitValue::Status {
         dirty: !entries.is_empty(),
@@ -723,8 +894,24 @@ fn status(
 /// a repository that relies on them, so it is reported rather than silent: the message
 /// names the repository and the skipped drivers. `None` for a trusted repository.
 fn skipped_filters_notice(repo: &gix::Repository) -> Option<String> {
-    if repo.git_dir_trust() == gix::sec::Trust::Full {
+    let names = untrusted_filter_drivers(repo);
+    if names.is_empty() {
         return None;
+    }
+    let place = repo.workdir().unwrap_or_else(|| repo.git_dir());
+    Some(format!(
+        "git: {} is not trusted (not owned by you, and not in safe.directory), so its \
+         filter driver(s) {} were not run; files are compared unfiltered",
+        place.display(),
+        names.join(", ")
+    ))
+}
+
+/// The names of the filter drivers `repo`'s own config defines that gix will not run,
+/// sorted; empty for a trusted repository. See [`skipped_filters_notice`].
+fn untrusted_filter_drivers(repo: &gix::Repository) -> Vec<String> {
+    if repo.git_dir_trust() == gix::sec::Trust::Full {
+        return Vec::new();
     }
     let config = repo.config_snapshot();
     let mut names: Vec<String> = config
@@ -740,18 +927,9 @@ fn skipped_filters_notice(repo: &gix::Repository) -> Option<String> {
         })
         .filter_map(|s| s.header().subsection_name().map(|n| n.to_string()))
         .collect();
-    if names.is_empty() {
-        return None;
-    }
     names.sort();
     names.dedup();
-    let place = repo.workdir().unwrap_or_else(|| repo.git_dir());
-    Some(format!(
-        "git: {} is not trusted (not owned by you, and not in safe.directory), so its \
-         filter driver(s) {} were not run; status compares the files unfiltered",
-        place.display(),
-        names.join(", ")
-    ))
+    names
 }
 
 // ----- mutation / network verbs ----------------------------------------------
@@ -1255,7 +1433,13 @@ fn diff_counts(old: &[u8], new: &[u8]) -> GitValue {
         removed,
         hunks,
         ignored: false,
+        notice: None,
     }
+}
+
+/// Whether `e` is an untracked (`??`) or ignored (`!!`) entry.
+fn is_untracked_or_ignored(e: &GitStatusEntry) -> bool {
+    (e.index == "?" && e.worktree == "?") || (e.index == "!" && e.worktree == "!")
 }
 
 /// Turn one gix status item into a porcelain-`XY` [`GitStatusEntry`], or `None` for an
@@ -1266,18 +1450,14 @@ fn status_entry(item: &gix::status::Item) -> Option<GitStatusEntry> {
     use gix::status::Item;
     match item {
         // A worktree change (unstaged / untracked): the second (`worktree`) column.
+        // Untracked is porcelain's `??` and ignored is `!!` — BOTH columns, not a lone
+        // worktree letter, which is neither the porcelain code nor a status letter any
+        // consumer can read; an unmerged path fills both columns too.
         Item::IndexWorktree(change) => {
-            let (path, worktree, orig_path) = index_worktree_change(change)?;
+            let (path, index, worktree, orig_path) = index_worktree_change(change)?;
             Some(GitStatusEntry {
                 path,
-                // Untracked is porcelain's `??` and ignored is `!!` — BOTH columns, not
-                // a lone worktree letter, which is neither the porcelain code nor a
-                // status letter any consumer can read.
-                index: if worktree == "?" || worktree == "!" {
-                    worktree.clone()
-                } else {
-                    " ".into()
-                },
+                index,
                 worktree,
                 orig_path,
             })
@@ -1295,11 +1475,13 @@ fn status_entry(item: &gix::status::Item) -> Option<GitStatusEntry> {
     }
 }
 
-/// The `(path, worktree-column letter, orig_path)` for an unstaged / untracked change.
-/// `orig_path` is empty unless the change is a rewrite (rename / copy).
+/// The `(path, index letter, worktree letter, orig_path)` for an unstaged / untracked
+/// change. The index column is `" "` except where porcelain fills both from this one
+/// item: an untracked `??`, an ignored `!!`, and an unmerged path's `XY`. `orig_path`
+/// is empty unless the change is a rewrite (rename / copy).
 fn index_worktree_change(
     change: &gix::status::index_worktree::Item,
-) -> Option<(String, String, String)> {
+) -> Option<(String, String, String, String)> {
     use gix::status::index_worktree::Item;
     use gix::status::plumbing::index_as_worktree::{Change, EntryStatus};
     match change {
@@ -1311,11 +1493,29 @@ fn index_worktree_change(
                 EntryStatus::Change(Change::Modification { .. }) => "M",
                 EntryStatus::Change(Change::Type { .. }) => "T",
                 EntryStatus::Change(Change::SubmoduleModification(_)) => "M",
-                EntryStatus::Conflict { .. } => "U",
+                EntryStatus::Conflict { summary, .. } => {
+                    // Both columns, git's `XY` for each stage combination.
+                    use gix::status::plumbing::index_as_worktree::Conflict;
+                    let (x, y) = match summary {
+                        Conflict::BothDeleted => ("D", "D"),
+                        Conflict::AddedByUs => ("A", "U"),
+                        Conflict::DeletedByThem => ("U", "D"),
+                        Conflict::AddedByThem => ("U", "A"),
+                        Conflict::DeletedByUs => ("D", "U"),
+                        Conflict::BothAdded => ("A", "A"),
+                        Conflict::BothModified => ("U", "U"),
+                    };
+                    return Some((rela_path.to_string(), x.into(), y.into(), String::new()));
+                }
                 EntryStatus::IntentToAdd => "A",
                 EntryStatus::NeedsUpdate(_) => return None,
             };
-            Some((rela_path.to_string(), letter.into(), String::new()))
+            Some((
+                rela_path.to_string(),
+                " ".into(),
+                letter.into(),
+                String::new(),
+            ))
         }
         // A dirwalk hit: untracked by default, and — when `status` asked for it —
         // ignored. Both are spelled by their porcelain letter here and doubled into the
@@ -1327,7 +1527,13 @@ fn index_worktree_change(
                 gix::dir::entry::Status::Ignored(_) => "!",
                 _ => return None,
             };
-            Some((entry.rela_path.to_string(), letter.into(), String::new()))
+            // Porcelain doubles the letter: `??` / `!!`.
+            Some((
+                entry.rela_path.to_string(),
+                letter.into(),
+                letter.into(),
+                String::new(),
+            ))
         }
         // A rewrite is reported against its DESTINATION (`dirwalk_entry.rela_path` is
         // where the content now lives), carrying the source as `orig_path`. Detection
@@ -1341,6 +1547,7 @@ fn index_worktree_change(
             ..
         } => Some((
             dirwalk_entry.rela_path.to_string(),
+            " ".into(),
             if *copy { "C".into() } else { "R".into() },
             source.rela_path().to_string(),
         )),

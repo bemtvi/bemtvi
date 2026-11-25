@@ -2307,3 +2307,176 @@ async fn diff_file_applies_the_repos_eol_conversion_to_the_new_side() {
         "0/1/0 2,1,2,1"
     );
 }
+
+/// Unmerged paths read as git spells them: each of the seven stage combinations gets
+/// its own `XY` (`DD AU UD UA DU AA UU`), and a path whose deletion is staged while the
+/// file stays on disk (`git rm --cached`) is two entries, `D ` and `??`, as
+/// `git status --porcelain` lists it. Checked against git itself on the same repo.
+#[tokio::test]
+async fn status_spells_conflicts_and_a_staged_delete_like_git() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_status_conflicts");
+    let names = ["dd", "au", "ud", "ua", "du", "aa", "uu"];
+    for n in names {
+        std::fs::write(repo.join(format!("{n}.txt")), format!("{n}\n")).unwrap();
+    }
+    std::fs::write(repo.join("keep.txt"), "keep\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "paths"]);
+    let blob = |s: &str| {
+        let out = Command::new("git")
+            .args(["hash-object", "-w", "--stdin"])
+            .current_dir(&repo)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut c| {
+                use std::io::Write as _;
+                c.stdin.take().unwrap().write_all(s.as_bytes())?;
+                c.wait_with_output()
+            })
+            .expect("hash-object");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let (b, o, t) = (blob("base\n"), blob("ours\n"), blob("theirs\n"));
+    let mut rm = vec!["rm", "-q", "--cached"];
+    let files: Vec<String> = names.iter().map(|n| format!("{n}.txt")).collect();
+    rm.extend(files.iter().map(String::as_str));
+    git(&repo, &rm);
+    // Stage 1 = base, 2 = ours, 3 = theirs: one combination per path.
+    let stages: &[(&str, &[(u8, &str)])] = &[
+        ("dd", &[(1, &b)]),
+        ("au", &[(2, &o)]),
+        ("ud", &[(1, &b), (2, &o)]),
+        ("ua", &[(3, &t)]),
+        ("du", &[(1, &b), (3, &t)]),
+        ("aa", &[(2, &o), (3, &t)]),
+        ("uu", &[(1, &b), (2, &o), (3, &t)]),
+    ];
+    let mut info = String::new();
+    for (n, ss) in stages {
+        for (stage, id) in *ss {
+            info.push_str(&format!("100644 {id} {stage}\t{n}.txt\n"));
+        }
+    }
+    let info_file = repo.parent().unwrap().join("index-info");
+    std::fs::write(&info_file, info).unwrap();
+    let status = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "git update-index --index-info < {}",
+            info_file.display()
+        ))
+        .current_dir(&repo)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    git(&repo, &["rm", "-q", "--cached", "keep.txt"]);
+
+    let mut want: Vec<String> = git_out(&repo, &["status", "--porcelain"])
+        .lines()
+        .map(|l| format!("{}={}", &l[3..], &l[..2]))
+        .collect();
+    want.sort();
+    let want = want.join(",");
+    assert_eq!(
+        want,
+        "aa.txt=AA,au.txt=AU,dd.txt=DD,du.txt=DU,keep.txt=??,keep.txt=D ,\
+         ua.txt=UA,ud.txt=UD,uu.txt=UU",
+        "the git oracle itself"
+    );
+    assert_eq!(status_pairs(&rpc, &repo, "{}").await, want);
+}
+
+/// `diff_file` reuses a repository's index between calls (reading it is most of a
+/// call's cost), so it must notice when the index changes: an ignored file reads as
+/// ignored until it is added, and as tracked straight after.
+#[tokio::test]
+async fn diff_file_sees_the_index_change_between_calls() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_diff_index_change");
+    std::fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
+    std::fs::write(repo.join("noise.log"), "x\n").unwrap();
+    let file = repo.join("noise.log");
+    let ignored = |rpc: &Rpc| {
+        let (rpc, repo, file) = (rpc.clone(), repo.clone(), file.clone());
+        async move {
+            exec_lua(
+                &rpc,
+                &format!(
+                    r#"_G.__ig = nil
+                       btv.git.diff_file({repo:?}, {file:?}, {{ text = "x\n" }}):next(
+                         function(r) _G.__ig = tostring(r.ignored) .. " " .. r.added end,
+                         function(e) _G.__ig = "err:" .. tostring(e.code) end)"#,
+                ),
+            )
+            .await;
+            settle(&rpc, &["_G.__ig"]).await;
+            exec_lua(&rpc, "return _G.__ig")
+                .await
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+    assert_eq!(ignored(&rpc).await, "true 1");
+    git(&repo, &["add", "-f", "noise.log"]);
+    assert_eq!(ignored(&rpc).await, "false 1");
+    git(&repo, &["commit", "-q", "-m", "noise"]);
+    assert_eq!(ignored(&rpc).await, "false 0");
+    // Untracked again (the deletion staged); HEAD still holds the same text.
+    git(&repo, &["rm", "-q", "--cached", "noise.log"]);
+    assert_eq!(ignored(&rpc).await, "true 0");
+}
+
+/// A buffer's text is not put through the file's external filter driver (it would
+/// run on every edit), and the user is told once that such files compare unfiltered.
+#[tokio::test]
+async fn diff_file_text_skips_the_filter_driver_and_says_so_once() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (repo, marker) = make_filter_repo("git_diff_text_filter");
+    let (rpc, _incoming) = start().await;
+    let file = repo.join("file.txt");
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__d = nil
+               _G.__notes = {{}}
+               local orig = btv.notify
+               btv.notify = function(m, ...)
+                 table.insert(_G.__notes, m)
+                 return orig(m, ...)
+               end
+               local opts = {{ text = "a\nB\nc\n" }}
+               btv.git.diff_file({repo:?}, {file:?}, opts):next(function()
+                 return btv.git.diff_file({repo:?}, {file:?}, opts)
+               end):next(
+                 function(r) _G.__d = r.changed .. " " .. tostring(r.notice) end,
+                 function(e) _G.__d = "err:" .. tostring(e.code) end)"#,
+        ),
+    )
+    .await;
+    settle(&rpc, &["_G.__d"]).await;
+    let d = exec_lua(&rpc, "return _G.__d").await;
+    let d = d.as_str().unwrap();
+    assert!(!marker.exists(), "the filter driver ran on a buffer's text");
+    assert!(d.starts_with("1 ") && d.contains("evil"), "{d}");
+    assert_eq!(
+        exec_lua(&rpc, "return #_G.__notes").await.as_i64(),
+        Some(1),
+        "told once across two diffs"
+    );
+}

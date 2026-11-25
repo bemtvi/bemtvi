@@ -59,9 +59,18 @@ local function run_git(bridge, job)
   end)
 end
 
--- The `notice` strings already shown this session: an untrusted repository's skipped
--- filters are reported once, not on every statusline refresh.
+-- The `notice` strings already shown this session: a skipped filter driver is reported
+-- once, not on every statusline refresh or every edit.
 local told = {}
+
+-- Show a result's `notice` the first time it is seen, and pass the result on.
+local function tell_notice(r)
+  if r.notice and not told[r.notice] then
+    told[r.notice] = true
+    btv.notify(r.notice, btv.log.levels.WARN)
+  end
+  return r
+end
 
 -- Build the two parallel surfaces (`btv.git` over `btv._git_op`, `btv.git_local` over
 -- `btv._local_git_op`) from one verb table, so the twins never drift.
@@ -106,6 +115,17 @@ local function define(surface, bridge)
   -- A file with no version at `rev` diffs as all additions. A `rev` that does not
   -- resolve rejects (`ENOENT`) naming it, except `HEAD` in a repository with no commits
   -- yet, which is an empty base.
+  --
+  -- The new side is converted the way `git diff` converts a worktree file before
+  -- comparing: `core.autocrlf` and the `eol`/`text` attributes, `ident`, and
+  -- `working-tree-encoding`. A file's external filter driver (`filter=<name>` with a
+  -- `filter.<name>.clean` command, as git-lfs and git-crypt use) runs on the file read
+  -- from disk, but NOT on `opts.text`: that would start the driver on every edit, and
+  -- git-lfs would store a copy of the text in the repository each time. Such a text is
+  -- compared unfiltered, which differs from git, and the result then carries `notice`
+  -- saying so. An untrusted repository's drivers never run (see `status`), and the
+  -- notice says that instead. Each distinct notice is also shown once per session with
+  -- `btv.notify` at `WARN`.
   function surface.diff_file(path, file, opts)
     opts = opts or {}
     if opts.text ~= nil and type(opts.text) ~= "string" then
@@ -118,7 +138,7 @@ local function define(surface, bridge)
       rev = opts.rev,
       merge_base = opts.merge_base == true,
       text = opts.text,
-    })
+    }):next(tell_notice)
   end
 
   -- `status(path, opts)` -> promise of `{ dirty, entries }` in `git status --porcelain`
@@ -131,10 +151,16 @@ local function define(surface, bridge)
   -- orig_path  where the content came from, for a rename/copy; "" otherwise
   -- ```
   --
-  -- A column is `" "` when the file is unmodified in it. There is exactly ONE entry
-  -- per path: a file that is staged and then edited again arrives once with both
-  -- columns set (porcelain's `MM`), never as two entries carrying one column each.
-  -- An untracked file is porcelain's `??` — both columns.
+  -- A column is `" "` when the file is unmodified in it. There is ONE entry per path:
+  -- a file that is staged and then edited again arrives once with both columns set
+  -- (porcelain's `MM`), never as two entries carrying one column each. An untracked
+  -- file is porcelain's `??` — both columns. The one exception is git's own: a staged
+  -- deletion of a file still on disk (`git rm --cached`) is two entries, `D ` and
+  -- `??`, as `git status --porcelain` lists it.
+  --
+  -- An unmerged path (a conflict) carries git's two letters for it: `UU` both
+  -- modified, `AA` both added, `DD` both deleted, `AU`/`UA` added by us/them, `DU`/`UD`
+  -- deleted by us/them.
   --
   -- Unlike `git status`, an unstaged rename IS detected: it reads `R` on the
   -- destination with `orig_path` set, where git prints a deletion plus an untracked
@@ -192,13 +218,7 @@ local function define(surface, bridge)
       untracked_all = untracked == "all",
       rev = opts.rev,
       merge_base = opts.merge_base == true,
-    }):next(function(st)
-      if st.notice and not told[st.notice] then
-        told[st.notice] = true
-        btv.notify(st.notice, btv.log.levels.WARN)
-      end
-      return st
-    end)
+    }):next(tell_notice)
   end
 
   -- ----- mutation / network verbs (plugin-manager backing) -----

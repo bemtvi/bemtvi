@@ -539,6 +539,18 @@ async fn an_empty_remote_file_stays_empty_across_a_write() {
     await_daemon_content(&fake, "/virtual/empty.txt", "").await;
 }
 
+/// A buffer emptied by `ggdG` writes 0 bytes over the wire too, as vim does locally:
+/// the off-tick save snapshots the same document bytes the local write uses.
+#[tokio::test]
+async fn a_remote_buffer_emptied_by_ggdg_writes_nothing() {
+    let fake = DaemonFs::with("/virtual/emptied.txt", "a\nb\n");
+    let (rpc, _incoming) = spawn_with_daemon_fs(fake.clone(), "/virtual/emptied.txt").await;
+    await_lines(&rpc, &["a", "b"]).await;
+
+    feed(&rpc, "ggdG:w<CR>");
+    await_daemon_content(&fake, "/virtual/emptied.txt", "").await;
+}
+
 /// A `:wqa` whose write for a buffer is *queued* behind an earlier in-flight `:w` must
 /// still cancel loudly when that earlier write fails: the failure abandons the queued
 /// write, and the batch quit gate waiting on it is dropped (not left waiting forever).

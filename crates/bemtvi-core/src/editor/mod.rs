@@ -401,6 +401,11 @@ pub(crate) enum HelixRegexOp {
 #[derive(Clone)]
 struct Snapshot {
     text: ropey::Rope,
+    /// The buffer's "no lines" state ([`Buffer::no_lines`]) at this history point. The
+    /// rope of a buffer emptied by `ggdG` and of a file holding one empty line is the
+    /// same, so the state rides with the text: undoing `ggdG` on such a file must
+    /// write its one byte again.
+    no_lines: bool,
     cursor: Cursor,
     /// The buffer's extmarks at this history point. Restored on undo/redo so marks
     /// ride with the text (neovim keeps extmarks across undo) rather than being

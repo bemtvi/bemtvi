@@ -75,6 +75,7 @@ impl UndoTree {
             snap_extmark_gen: buffer.extmarks.generation(),
             snap: Snapshot {
                 text: buffer.text.clone(),
+                no_lines: buffer.no_lines,
                 cursor: Cursor::default(),
                 extmarks: buffer.extmarks.clone(),
                 marks: buffer.marks.clone(),
@@ -711,6 +712,7 @@ impl Editor {
         let cursor_window = (id == self.cur_buffer()).then_some(self.windows.current);
         Snapshot {
             text: ob.buffer.text.clone(),
+            no_lines: ob.buffer.no_lines,
             cursor,
             extmarks: ob.buffer.extmarks.clone(),
             marks: ob.buffer.marks.clone(),
@@ -1378,6 +1380,7 @@ impl Editor {
         }
         let ob = self.cur_mut();
         let old_text = std::mem::replace(&mut ob.buffer.text, snap.text);
+        ob.buffer.no_lines = snap.no_lines;
         // We're back on a previously-seen state: it's clean only if it's the one
         // last written to disk. (`mark_resync` below sets `modified = true`, so
         // decide this first and re-assert it afterwards.)

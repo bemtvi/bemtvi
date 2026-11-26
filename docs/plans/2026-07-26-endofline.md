@@ -81,10 +81,10 @@ Checked against every case vim was probed on:
 The empty-document rule covers vim's `ML_EMPTY` **as read** — a 0-byte file stays 0
 bytes — while still round-tripping a file that genuinely contains one newline, and it
 does so without vim's extra hidden bit, because defining `endofline` *honestly* (an
-empty document has no final newline) already distinguishes those two reads. It does not
-reproduce `ML_EMPTY` for a buffer **emptied by editing**; see divergence 3.
+empty document has no final newline) already distinguishes those two reads. A buffer
+**emptied by editing** is the hidden bit's job (`Buffer::no_lines`); see divergence 3.
 
-### Three deliberate, documented divergences from vim
+### Deliberate, documented divergences from vim (two remain)
 
 1. **`nofixeol` on a buffer that never read a no-eol file.** `:enew`, `:set nofixeol`,
    type `x`, `:w` → bemtvi writes `x`, vim writes `x\n` (vim reports `eol=1` for a
@@ -96,16 +96,15 @@ reproduce `ML_EMPTY` for a buffer **emptied by editing**; see divergence 3.
    Vim leaves `&eol` stale at `0` (probed above). Keeping it accurate matters here
    because the LSP sync path keys off it (below): a stale `false` would keep telling
    every server the file is unterminated when it no longer is.
-3. **A buffer emptied by *editing* keeps the terminator its file had.** `ggdG` on a
-   file read as `a\n`, then `:w` → bemtvi writes `\n`, vim writes 0 bytes (`0L, 0B`).
-   Vim's 0 is `ML_EMPTY`, not `'eol'`: probed, `&eol` is still `1` after the `ggdG`,
-   so this is precisely the second hidden bit — and it is load-bearing for *undo*.
-   With one honest flag, clearing it when the document goes empty would make
-   `ggdG` + `u` + `:w` under `'nofixendofline'` write `a`, silently **dropping** a
-   terminator the file has. Paying one byte on an emptied buffer is the better half
-   of that trade, so the flag is left describing what it honestly still describes.
-   (A file read *without* a terminator and emptied the same way writes 0 bytes, as in
-   vim — its flag was already off.)
+3. ~~**A buffer emptied by *editing* keeps the terminator its file had.**~~ Resolved
+   (2026-11-26): bemtvi now keeps vim's second bit, `Buffer::no_lines` (vim's
+   `ML_EMPTY`). A removal of whole lines that takes the last one (`ggdG`, `dd` on the
+   only line, `:%d`) enters it; any insertion leaves it; it rides in the undo snapshot
+   beside the text. While it holds, the document is empty and `:w` writes 0 bytes, as
+   vim does. `'endofline'` is untouched by it, so the undo concern above does not
+   arise: `ggdG` + `u` + `:w` under `'nofixendofline'` still writes the file's own
+   terminated bytes. Deleting the characters of the only line (`x`, `D`) keeps one
+   empty line, written as one byte, as in vim.
 
 ## Phases
 

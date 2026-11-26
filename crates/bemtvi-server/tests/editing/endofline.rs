@@ -172,32 +172,67 @@ async fn a_file_holding_one_newline_is_not_an_empty_document() {
 }
 
 #[tokio::test]
-async fn a_buffer_emptied_by_editing_keeps_the_terminator_its_file_had() {
-    // The third documented divergence (see `docs/plans/2026-07-26-endofline.md`). vim
-    // writes 0 bytes here — but *not* because `'eol'` changed: probed, `&eol` is still
-    // `1` after `ggdG`, and the 0-byte write comes from `ML_EMPTY`, the second hidden
-    // bit bemtvi deliberately does without. That bit is also why vim can undo back to a
-    // terminated file: with one honest flag, clearing it on `ggdG` would make
-    // `ggdG` + `u` + `:w` under `'nofixendofline'` *drop* a terminator the file has —
-    // strictly worse than writing the one byte the flag still honestly describes.
+async fn a_buffer_emptied_by_editing_writes_nothing_as_in_vim() {
+    // vim writes 0 bytes after `ggdG` (`0L, 0B`): deleting every line puts the buffer in
+    // its "no lines" state (`ML_EMPTY`), which is a bit of its own — `&eol` is still 1.
+    // bemtvi keeps the same separate bit, so `'endofline'` keeps describing the file and
+    // undo still brings back a terminated file.
     assert_eq!(
         round_trip("eol_emptied_by_editing", b"a\n", "ggdG:w<CR>").await,
-        b"\n",
-        "the flag still says the document ends with a newline, so the write does"
+        b"",
+        "a buffer emptied by deleting its lines writes nothing"
     );
-    // A no-eol file emptied the same way *does* reach 0 bytes — its flag was already
-    // off — which is vim's answer too.
     assert_eq!(
         round_trip("eol_emptied_noeol", b"a", "ggdG:w<CR>").await,
         b"",
         "an unterminated file emptied by editing writes nothing"
     );
-    // And the undo the divergence buys: the terminator survives a round trip through
-    // an emptied buffer even with the fixer off.
+    assert_eq!(
+        round_trip("eol_emptied_dd", b"a\n", "dd:w<CR>").await,
+        b"",
+        "deleting the only line with dd is the same"
+    );
+    // Undo leaves the "no lines" state with the content it brings back.
     assert_eq!(
         round_trip("eol_emptied_undone", b"a\n", ":set nofixeol<CR>ggdGu:w<CR>").await,
         b"a\n",
         "undoing back to the file's content writes the file's own bytes"
+    );
+    // A file holding one empty line has the same rope as an emptied buffer; the state
+    // rides with the undo history, so undoing `ggdG` there writes its byte again, and
+    // redoing it empties the buffer again.
+    assert_eq!(
+        round_trip("eol_one_nl_emptied_undone", b"\n", "ggdGu:w<CR>").await,
+        b"\n",
+        "undoing ggdG on a one-newline file keeps its one byte"
+    );
+    assert_eq!(
+        round_trip("eol_one_nl_emptied_redone", b"\n", "ggdGu<C-r>:w<CR>").await,
+        b"",
+        "redoing it empties the buffer again"
+    );
+    // Typing into it leaves the state too: the line it starts is a line.
+    assert_eq!(
+        round_trip("eol_emptied_then_typed", b"a\n", "ggdGihello<Esc>:w<CR>").await,
+        b"hello\n",
+        "text typed into an emptied buffer is written as a terminated line"
+    );
+    // Deleting the characters of the only line keeps one empty line, which vim writes
+    // as one byte: only removing whole lines empties the buffer.
+    assert_eq!(
+        round_trip("eol_x_last_char", b"a\n", "x:w<CR>").await,
+        b"\n",
+        "x on a one-character file leaves one empty line"
+    );
+    assert_eq!(
+        round_trip(
+            "eol_emptied_retyped_cleared",
+            b"a\n",
+            "ggdGihello<Esc>0D:w<CR>"
+        )
+        .await,
+        b"\n",
+        "a line typed and then cleared is still a line"
     );
 }
 

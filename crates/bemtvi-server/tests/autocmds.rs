@@ -4207,3 +4207,137 @@ async fn a_focus_gained_handler_runs_through_the_effects_path() {
         "the handler's edit landed"
     );
 }
+
+/// `OptionSet` fires after an option's value changes, whichever way it was set (`:set`,
+/// `:setlocal`, a Lua write, a plugin option), with the option name as the pattern and
+/// `{ name, old, new, scope, buf / win }` as `args.data`; a write that leaves the value
+/// as it was fires nothing.
+#[tokio::test]
+async fn option_set_fires_on_every_kind_of_option_change() {
+    let dir = temp_dir("au_optionset");
+    let (rpc, mut incoming) = start_with_config(
+        &dir,
+        "_G.seen = {}\n\
+         btv.on('OptionSet', function(a)\n\
+           local d = a.data\n\
+           table.insert(_G.seen, a.match .. ':' .. tostring(d.old) .. '>' .. tostring(d.new) .. ':' .. d.scope)\n\
+         end)\n",
+    )
+    .await;
+    let seen = || async {
+        exec_lua(&rpc, "return table.concat(_G.seen, ',')")
+            .await
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    };
+    let settle = |want: &'static str| {
+        let rpc = &rpc;
+        async move {
+            for _ in 0..200 {
+                let got = exec_lua(rpc, "return table.concat(_G.seen, ',')").await;
+                if got.as_str() == Some(want) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let got = exec_lua(rpc, "return table.concat(_G.seen, ',')").await;
+            panic!("wanted {want:?}, got {got:?}");
+        }
+    };
+
+    command(&rpc, "set ignorecase").await;
+    settle("ignorecase:false>true:global").await;
+
+    exec_lua(&rpc, "btv.o.ignorecase = true").await; // no change
+    command(&rpc, "setlocal tabstop=3").await;
+    settle("ignorecase:false>true:global,tabstop:4>3:local").await;
+
+    exec_lua(&rpc, "_G.seen = {} btv.bo.expandtab = true").await;
+    settle("expandtab:false>true:local").await;
+
+    // Toggle a window option from whatever it is now (the defaults vary by client).
+    let was = exec_lua(&rpc, "return btv.wo.cursorline")
+        .await
+        .as_bool()
+        .unwrap();
+    exec_lua(
+        &rpc,
+        "_G.seen = {} btv.wo.cursorline = not btv.wo.cursorline",
+    )
+    .await;
+    let want: &'static str = if was {
+        "cursorline:true>false:local"
+    } else {
+        "cursorline:false>true:local"
+    };
+    settle(want).await;
+
+    exec_lua(
+        &rpc,
+        "_G.seen = {}\n\
+         btv.option.define('tplug.mode', { type = 'string', default = 'a' })\n\
+         btv.o['tplug.mode'] = 'b'",
+    )
+    .await;
+    settle("tplug.mode:a>b:global").await;
+
+    // The buffer and window ride in the data.
+    exec_lua(
+        &rpc,
+        "_G.where = nil\n\
+         btv.on('OptionSet', { pattern = 'shiftwidth' }, function(a)\n\
+           _G.where = (a.data.buf == btv.buf.current()) and 'buf ok' or 'buf wrong'\n\
+         end)\n\
+         btv.bo.shiftwidth = 2",
+    )
+    .await;
+    assert!(
+        bemtvi_test_harness::poll_true(&rpc, "return _G.where == 'buf ok'").await,
+        "a buffer option's event names its buffer; seen {:?}",
+        seen().await
+    );
+    let _ = &mut incoming;
+}
+
+/// Options a config sets during startup fire no `OptionSet` (as in neovim), and an idle
+/// editor schedules none: the window rows are compared on every push, so a comparison
+/// that queued work without a change would wake the loop forever.
+#[tokio::test]
+async fn option_set_is_quiet_at_startup_and_when_idle() {
+    let dir = temp_dir("au_optionset_quiet");
+    let (rpc, _incoming) = start_with_config(
+        &dir,
+        "_G.seen = {}\n\
+         btv.on('OptionSet', function(a) table.insert(_G.seen, a.match) end)\n\
+         vim.o.ignorecase = true\n\
+         vim.bo.tabstop = 7\n",
+    )
+    .await;
+    for _ in 0..5 {
+        exec_lua(&rpc, "return 1").await;
+    }
+    assert_eq!(
+        exec_lua(&rpc, "return table.concat(_G.seen, ',')")
+            .await
+            .as_str(),
+        Some(""),
+        "startup option writes fire nothing"
+    );
+    exec_lua(
+        &rpc,
+        "_G.ticks = 0\n\
+         local orig = btv.on_next_tick\n\
+         btv.on_next_tick = function(f) _G.ticks = _G.ticks + 1 return orig(f) end",
+    )
+    .await;
+    for _ in 0..5 {
+        feed(&rpc, "<Esc>");
+        exec_lua(&rpc, "return 1").await;
+    }
+    assert_eq!(
+        exec_lua(&rpc, "return _G.ticks").await.as_i64(),
+        Some(0),
+        "frames with no option change schedule nothing"
+    );
+}

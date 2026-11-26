@@ -637,6 +637,7 @@ local AUTOCMD_EVENTS = {
   -- Files & environment
   "ColorScheme",
   "DirChanged",
+  "OptionSet",
   "EncodingChanged",
   "FileChangedShell",
   "FileChangedShellPost",

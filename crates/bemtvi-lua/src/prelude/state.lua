@@ -241,6 +241,106 @@ local O_GLOBAL_DEFAULT = {
   lines = 24,
 }
 
+-- ----- OptionSet ------------------------------------------------------------------
+--
+-- `OptionSet` fires after an option's value changes, whichever way it changed: `:set`,
+-- `:setlocal`, a Lua write, a workspace override, the core itself. The option mirrors
+-- below are where every change lands, so each setter compares what the server pushes
+-- with what it pushed last, for the names the core's option catalog lists under that
+-- scope, and queues an event per real change; a write of the value already held fires
+-- nothing. The comparison is against a shadow of the last push, not the mirror itself:
+-- a Lua write updates the mirror at once (write-through), so by the time the server's
+-- push arrives the mirror already holds the new value.
+-- The events fire on the next loop turn, never inside the server's push (plugin code
+-- must not run there), and not before startup is over (`vim_did_enter`), as in neovim.
+-- Plugin options (`btv.option.define`) queue theirs from their own change path.
+--
+-- Each fires with the option name as its pattern (`btv.on("OptionSet", { pattern =
+-- "tabstop" }, fn)`) and `args.data = { name, old, new, scope, buf?, win? }`: `scope` is
+-- `"global"` for a global option or the global tier of a local one, `"local"` for one
+-- buffer's or window's value, which `buf` / `win` name.
+-- `shadow[key]` = the option fields of the last push for one mirror row (`"go"`,
+-- `"bo_global"`, `"wo_global"`, `"bo:<bufnr>"`, `"win:<winid>"`).
+local optset = { queue = {}, pending = false, names = nil, shadow = {} }
+
+-- The catalog's option names for a mirror scope (`"global"`, `"buffer"`, `"window"`),
+-- built once the catalog is there.
+local function optset_names(scope)
+  local cat = btv._options_catalog
+  if not cat then
+    return {}
+  end
+  if not optset.names then
+    optset.names = { global = {}, buffer = {}, window = {} }
+    for _, row in ipairs(cat) do
+      local list = optset.names[row.scope]
+      if list then
+        list[#list + 1] = row.name
+      end
+    end
+  end
+  return optset.names[scope] or {}
+end
+
+local function optset_flush()
+  optset.pending = false
+  local q = optset.queue
+  optset.queue = {}
+  for _, ev in ipairs(q) do
+    btv.autocmd.exec("OptionSet", { pattern = ev.name, buffer = ev.buf, data = ev })
+  end
+end
+
+-- Queue one `OptionSet` (deferred to the next turn; see above).
+function btv._optset_queue(ev)
+  if (btv._v_mirror or {}).vim_did_enter ~= 1 then
+    return
+  end
+  optset.queue[#optset.queue + 1] = ev
+  if not optset.pending then
+    optset.pending = true
+    btv.on_next_tick(optset_flush)
+  end
+end
+
+-- Compare the pushed row `new` with the shadow of the last push under `key`, queue an
+-- event for each catalog option of `catalog_scope` whose value moved, and keep `new`'s
+-- option fields as the next shadow. A row with no shadow yet (the first push, a buffer
+-- or window that just appeared) changed nothing. `scope`, `buf`, `win` go into the
+-- event as they are.
+local function optset_diff(key, new, catalog_scope, scope, buf, win)
+  if not new then
+    return
+  end
+  local names = optset_names(catalog_scope)
+  local prev = optset.shadow[key]
+  local armed = (btv._v_mirror or {}).vim_did_enter == 1
+  local next_shadow = {}
+  for _, name in ipairs(names) do
+    local cur = new[name]
+    if type(cur) ~= "table" then
+      next_shadow[name] = cur
+      local old = prev and prev[name]
+      if prev and armed and cur ~= nil and old ~= cur then
+        btv._optset_queue({
+          name = name,
+          old = old,
+          new = cur,
+          scope = scope,
+          buf = buf,
+          win = win,
+        })
+      end
+    end
+  end
+  optset.shadow[key] = next_shadow
+end
+
+-- Drop the shadow of a row that is gone (a deleted buffer, a closed window).
+local function optset_forget(key)
+  optset.shadow[key] = nil
+end
+
 -- Rust→Lua mirror of the core's global option values, refreshed by the server
 -- (`btv._set_go_mirror`) before any Lua that can read options. Authoritative for
 -- the wired global options, so a read reflects the core default until set and a
@@ -248,6 +348,7 @@ local O_GLOBAL_DEFAULT = {
 btv._go_mirror = btv._go_mirror or {}
 function btv._set_go_mirror(t)
   btv._go_mirror = t or {}
+  optset_diff("go", btv._go_mirror, "global", "global")
 end
 
 -- Rust→Lua mirror of the keyboard-macro state, refreshed by the server each tick:
@@ -477,8 +578,34 @@ end
 -- server's mirror push, where plugin code must not run; coalesced, so a burst of writes
 -- calls it once, with the value in effect when it runs, and not at all when the value
 -- came back to what `on_change` last saw.
+-- The `OptionSet` half of a plugin option's change check: on the next turn, an event if
+-- the value in effect moved since the last one reported (`optset_seen`), on its own
+-- baseline because an option without an `on_change` still fires `OptionSet`.
+local function plugin_opt_optset(name, opt)
+  if opt.optset_pending then
+    return
+  end
+  opt.optset_pending = true
+  btv.on_next_tick(function()
+    opt.optset_pending = false
+    if btv._plugin_opts[name] ~= opt then
+      return
+    end
+    local now = plugin_opt_effective(name, opt)
+    if now == opt.optset_seen then
+      return
+    end
+    local old = opt.optset_seen
+    opt.optset_seen = now
+    btv._optset_queue({ name = name, old = old, new = now, scope = "global" })
+  end)
+end
+
 local function plugin_opt_touch(name)
   local opt = btv._plugin_opts[name]
+  if opt then
+    plugin_opt_optset(name, opt)
+  end
   if not opt or not opt.on_change or opt.pending then
     return
   end
@@ -680,6 +807,7 @@ function btv.option.define(name, spec)
   opt.on_change = spec.on_change
   if not redefined then
     opt.notified = plugin_opt_effective(name, opt)
+    opt.optset_seen = opt.notified
   end
   btv._plugin_opts[name] = opt
   -- A new `default` can move the effective value; the check calls `on_change` only if
@@ -2117,10 +2245,12 @@ btv._bo_mirror = btv._bo_mirror or {}
 
 function btv._set_bo_mirror(entries, removed)
   for bufnr, row in pairs(entries or {}) do
+    optset_diff("bo:" .. bufnr, row, "buffer", "local", bufnr)
     btv._bo_mirror[bufnr] = row
   end
   for _, bufnr in ipairs(removed or {}) do
     btv._bo_mirror[bufnr] = nil
+    optset_forget("bo:" .. bufnr)
   end
 end
 
@@ -2132,6 +2262,7 @@ btv._bo_global = btv._bo_global or {}
 
 function btv._set_bo_global(entry)
   btv._bo_global = entry or {}
+  optset_diff("bo_global", btv._bo_global, "buffer", "global")
 end
 
 -- The window twin of `btv._bo_global`: the GLOBAL values of the window-local options,
@@ -2140,6 +2271,7 @@ btv._wo_global = btv._wo_global or {}
 
 function btv._set_wo_global(entry)
   btv._wo_global = entry or {}
+  optset_diff("wo_global", btv._wo_global, "window", "global")
 end
 
 btv._wins = btv._wins or {}
@@ -2430,8 +2562,14 @@ function btv._set_buf_mirror(entries, row, col, win, wins, cur_wins, next_win, m
     if prev and w.jump_gen == prev.jump_gen then
       w.jumps = prev.jumps
     end
+    optset_diff("win:" .. w.id, w, "window", "local", w.buffer, w.id)
     by_id[w.id] = w
     order[#order + 1] = w.id
+  end
+  for id in pairs(btv._wins) do
+    if not by_id[id] then
+      optset_forget("win:" .. id)
+    end
   end
   btv._wins = by_id
   btv._win_all = order

@@ -221,6 +221,7 @@ no autocmd listens for them they cost nothing.
 | `ColorScheme` | A colorscheme finishes loading. | `match` is the colorscheme name. This is what colorscheme plugins hook. |
 | `FocusGained` | The client's window gains the focus. | Fires on a change only: a client that repeats a report runs no handler twice. A terminal reports focus when it supports focus reporting (most do; the client turns it on), a GUI or browser window as it is activated. Hook it to pick up what changed while the editor was in the background: a commit made in another terminal, a file edited elsewhere. |
 | `FocusLost` | The client's window loses the focus. | Fires on a change only, like `FocusGained`. |
+| `OptionSet` | An option's value changed, however it was set: `:set` / `:setlocal` / `:setglobal`, a Lua write (`btv.o`, `btv.bo`, `btv.wo`, `btv.opt*`, `btv.option.set`), a workspace override, or the editor itself; plugin options (`btv.option.define`) too. | `match` (the pattern) is the option's full name: `btv.on("OptionSet", { pattern = "fileformat" }, fn)`. `args.data` is `{ name, old, new, scope, buf, win }`: `scope` is `"global"` for a global option or the global tier of a local one, `"local"` for one buffer's or window's value, which `buf` / `win` name. Fires on the next loop turn after the change, only when the value really moved (writing the value an option already has fires nothing), and not for options set during startup, as in neovim. |
 
 ## Startup
 

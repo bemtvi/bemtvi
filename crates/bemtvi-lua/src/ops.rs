@@ -1220,7 +1220,17 @@ pub enum LoopOp {
     /// (`btv._local_git_op` → `btv.git_local.*`), the git twin of the [`Fs`](LoopOp::Fs)
     /// `local` flag: the plugin manager operates on the client's on-disk plugin repos
     /// (which load into the local Lua VM), so it must see local disk, not the remote's.
-    Git { id: u64, job: GitJob, local: bool },
+    ///
+    /// `buf` (only on a `diff_file` job, from `btv.git.diff_file`'s `opts.buf`) names a
+    /// buffer whose content is the new side: the server fills the job's `text` with the
+    /// bytes a write of that buffer would save, before the job leaves for the actor or the
+    /// daemon, so it never crosses a wire and the Lua caller never copies the buffer.
+    Git {
+        id: u64,
+        job: GitJob,
+        local: bool,
+        buf: Option<u64>,
+    },
     /// An `btv.http.fetch` request (`btv._http_fetch`) — run the round-trip off the editor
     /// tick and resolve / reject the promise registered under `id` when it settles.
     /// `local` forces it onto the **local** network (the actor's `ureq`, or the browser's

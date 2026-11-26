@@ -2082,10 +2082,12 @@ pub(crate) fn install_runtime_api(
         "_git_op",
         lua.create_function(move |_, (job, cb_id): (Table, u64)| {
             let git_job = git_job_from_table(&job)?;
+            let buf = job.get::<Option<u64>>("buf")?;
             sh.borrow_mut().loop_ops.push(LoopOp::Git {
                 id: cb_id,
                 job: git_job,
                 local: false,
+                buf,
             });
             Ok(())
         })?,
@@ -2099,10 +2101,12 @@ pub(crate) fn install_runtime_api(
         "_local_git_op",
         lua.create_function(move |_, (job, cb_id): (Table, u64)| {
             let git_job = git_job_from_table(&job)?;
+            let buf = job.get::<Option<u64>>("buf")?;
             sh.borrow_mut().loop_ops.push(LoopOp::Git {
                 id: cb_id,
                 job: git_job,
                 local: true,
+                buf,
             });
             Ok(())
         })?,

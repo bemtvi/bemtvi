@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use bemtvi_rpc::{Incoming, Rpc};
 use bemtvi_server::{RemoteGitJobs, ServerInit};
-use bemtvi_test_harness::{attach, exec_lua, spawn, temp_dir};
+use bemtvi_test_harness::{attach, command, exec_lua, feed, spawn, temp_dir};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 fn have_git() -> bool {
@@ -754,5 +754,38 @@ async fn btv_git_status_mtime_crosses_the_wire() {
         .await,
         "no fields unless asked; got {:?}",
         exec_lua(&rpc, "return tostring(_G.__st)").await.as_str(),
+    );
+}
+
+/// `diff_file { buf }` in a daemon session: the client builds the buffer's bytes and the
+/// job crosses the wire with them, so the daemon diffs the unsaved buffer.
+#[tokio::test]
+async fn btv_git_diff_file_buf_crosses_the_wire() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let repo = make_repo("daemon_git_diff_buf");
+    let file = repo.join("file.txt");
+    let (rpc, _incoming) = spawn_with_daemon_git().await;
+    command(&rpc, &format!("edit {}", file.display())).await;
+    feed(&rpc, "jcwB<Esc>");
+    let repo_str = repo.to_string_lossy().replace('\\', "\\\\");
+    let file_str = file.to_string_lossy().replace('\\', "\\\\");
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__db = nil
+               btv.git.diff_file("{repo_str}", "{file_str}", {{ buf = 0 }}):next(
+                 function(r) _G.__db = r.added .. "/" .. r.changed .. "/" .. r.removed end,
+                 function(e) _G.__db = "err:" .. tostring(e.code) end)
+               return 1"#,
+        ),
+    )
+    .await;
+    assert!(
+        await_lua_eq(&rpc, "_G.__db", "0/1/0").await,
+        "the unsaved buffer was diffed over the wire; got {:?}",
+        exec_lua(&rpc, "return tostring(_G.__db)").await.as_str(),
     );
 }

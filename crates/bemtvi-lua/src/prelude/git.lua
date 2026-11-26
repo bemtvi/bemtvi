@@ -106,7 +106,15 @@ local function define(surface, bridge)
   -- opts.rev          the base revision, default "HEAD" (a branch, tag, sha, "origin/main")
   -- opts.merge_base   compare against the merge base of rev and HEAD instead of rev
   -- opts.text         the new side, instead of the file on disk (a buffer's unsaved text)
+  -- opts.buf          the new side is this buffer (0 = the current one), as a write of it
+  --                   would save it: unsaved edits, its line endings, its file encoding
   -- ```
+  --
+  -- `opts.buf` is the way to diff a buffer: the editor builds the bytes from the buffer
+  -- itself, so the caller does not copy the whole text into Lua on every edit, and a
+  -- buffer in another encoding (latin1, a BOM) compares in that encoding. It rejects
+  -- (`EINVAL`) for a buffer that does not exist. Give `opts.buf` or `opts.text`, not
+  -- both.
   --
   -- The result also carries `ignored`: true when the file is git-ignored (untracked
   -- and excluded by the ignore rules, itself or through a directory), so a caller can
@@ -131,6 +139,18 @@ local function define(surface, bridge)
     if opts.text ~= nil and type(opts.text) ~= "string" then
       error("btv.git.diff_file: opts.text must be a string", 2)
     end
+    local buf = opts.buf
+    if buf ~= nil then
+      if type(buf) ~= "number" then
+        error("btv.git.diff_file: opts.buf must be a buffer number", 2)
+      end
+      if opts.text ~= nil then
+        error("btv.git.diff_file: give opts.buf or text, not both", 2)
+      end
+      if buf == 0 then
+        buf = btv.buf.current()
+      end
+    end
     return run_git(bridge, {
       op = "diff_file",
       path = path,
@@ -138,6 +158,7 @@ local function define(surface, bridge)
       rev = opts.rev,
       merge_base = opts.merge_base == true,
       text = opts.text,
+      buf = buf,
     }):next(tell_notice)
   end
 

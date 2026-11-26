@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use bemtvi_rpc::{Incoming, Rpc};
 use bemtvi_server::ServerInit;
-use bemtvi_test_harness::{exec_lua, start_attached, temp_dir};
+use bemtvi_test_harness::{exec_lua, feed, start_attached, temp_dir};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 async fn start() -> (Rpc, UnboundedReceiver<Incoming>) {
@@ -2555,4 +2555,111 @@ async fn status_mtime_dates_and_types_untracked_entries() {
     let collapsed = exec_lua(&rpc, collect).await;
     let collapsed = collapsed.as_str().unwrap_or_default().to_string();
     assert!(collapsed.contains("newdir=??:directory:"), "{collapsed}");
+}
+
+/// `diff_file(..., { buf = n })` diffs the buffer's content as a write would save it,
+/// built by the server from the buffer itself: unsaved edits, its line endings, and
+/// its file encoding. A caller no longer copies the whole buffer into Lua to send it.
+#[tokio::test]
+async fn diff_file_buf_diffs_the_buffers_unsaved_content() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_diff_buf");
+    let file = repo.join("file.txt");
+    bemtvi_test_harness::command(&rpc, &format!("edit {}", file.display())).await;
+    feed(&rpc, "jcwB<Esc>Gox<Esc>");
+    let buf_diff = |opts: &'static str| {
+        let rpc = &rpc;
+        let repo = repo.clone();
+        let file = file.clone();
+        async move {
+            exec_lua(
+                rpc,
+                &format!(
+                    r#"_G.__b = nil
+                       btv.git.diff_file({repo:?}, {file:?}, {opts}):next(
+                         function(r) _G.__b = r.added .. "/" .. r.changed .. "/" .. r.removed end,
+                         function(e) _G.__b = "err:" .. tostring(e.code) .. ":" .. tostring(e.message) end)"#,
+                ),
+            )
+            .await;
+            settle(rpc, &["_G.__b"]).await;
+            exec_lua(rpc, "return _G.__b")
+                .await
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+    // The file on disk still matches HEAD; the buffer has one changed and one added line.
+    assert_eq!(buf_diff("{ buf = 0 }").await, "1/1/0");
+    assert_eq!(
+        buf_diff("{}").await,
+        "0/0/0",
+        "without buf the disk is diffed"
+    );
+
+    // A dos buffer of an LF-committed file reads as all changed, exactly as its write would.
+    bemtvi_test_harness::command(&rpc, "setlocal fileformat=dos").await;
+    exec_lua(&rpc, "return 1").await;
+    assert_eq!(buf_diff("{ buf = 0 }").await, "0/4/0");
+
+    let bad = buf_diff("{ buf = 9999 }").await;
+    assert!(
+        bad.starts_with("err:EINVAL"),
+        "an unknown buffer rejects: {bad}"
+    );
+    let r = exec_lua(
+        &rpc,
+        r#"local ok, e = pcall(btv.git.diff_file, ".", "x", { buf = 0, text = "y" })
+           return tostring(ok) .. ":" .. tostring(e)"#,
+    )
+    .await;
+    let r = r.as_str().unwrap();
+    assert!(
+        r.starts_with("false:") && r.contains("opts.buf or text"),
+        "got {r}"
+    );
+}
+
+/// A latin1 file's buffer is diffed through its own encoding: an edit to one line is one
+/// changed line, where comparing its UTF-8 text would also count every other accented
+/// line.
+#[tokio::test]
+async fn diff_file_buf_compares_a_latin1_buffer_in_its_encoding() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_diff_buf_latin1");
+    let file = repo.join("l1.txt");
+    std::fs::write(&file, b"caf\xe9\nna\xefve\n").unwrap();
+    git(&repo, &["add", "l1.txt"]);
+    git(&repo, &["commit", "-q", "-m", "latin1"]);
+    bemtvi_test_harness::command(&rpc, &format!("edit ++enc=latin1 {}", file.display())).await;
+    // Edit the first line only: in latin1 bytes the accented second line is untouched,
+    // where comparing its UTF-8 text would count it as changed too.
+    feed(&rpc, "ggA!<Esc>");
+    exec_lua(&rpc, "return 1").await;
+    let file_s = file.to_string_lossy().into_owned();
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__l = nil
+               btv.git.diff_file({repo:?}, {file_s:?}, {{ buf = 0 }}):next(
+                 function(r) _G.__l = r.added .. "/" .. r.changed .. "/" .. r.removed end,
+                 function(e) _G.__l = "err:" .. tostring(e.code) end)"#,
+        ),
+    )
+    .await;
+    settle(&rpc, &["_G.__l"]).await;
+    assert_eq!(
+        exec_lua(&rpc, "return _G.__l").await.as_str(),
+        Some("0/1/0"),
+        "only the edited line differs, compared in the file's own encoding"
+    );
 }

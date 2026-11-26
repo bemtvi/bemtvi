@@ -569,22 +569,21 @@ end
 
 -- `btv.option.get/set`'s `opts` for a plugin option, which has one global value (and a
 -- workspace override): `scope = "global"` is that value, no scope is `btv.o`'s meaning.
--- It has no local tier, so `scope = "local"`, `buf` and `win` fail loud rather than
--- being ignored. Returns the scope (`"global"` or nil).
+-- A plugin option is a global option, and a global option has one value, so
+-- `scope = "local"` reaches the same place no scope does, as `:setlocal` and
+-- `btv.opt_local` do for any global option. `buf` and `win` name an instance it does
+-- not have, so they fail loud rather than being ignored. Returns `"global"` or nil.
 local function plugin_opt_scope_check(opts, where, level)
-  if opts.buf ~= nil or opts.win ~= nil or opts.scope == "local" then
+  if opts.buf ~= nil or opts.win ~= nil then
+    error(where .. ": a plugin option has no buffer or window value (no buf or win)", level + 1)
+  end
+  if opts.scope ~= nil and opts.scope ~= "global" and opts.scope ~= "local" then
     error(
-      where .. ": a plugin option has no buffer or window value (no buf, win or local scope)",
+      where .. ": invalid scope '" .. tostring(opts.scope) .. "' (expected 'local' or 'global')",
       level + 1
     )
   end
-  if opts.scope ~= nil and opts.scope ~= "global" then
-    error(
-      where .. ": invalid scope '" .. tostring(opts.scope) .. "' (expected 'global')",
-      level + 1
-    )
-  end
-  return opts.scope
+  return opts.scope == "global" and "global" or nil
 end
 
 -- `btv.option.define(name, spec)`: register an option a plugin owns, so users set it the
@@ -608,8 +607,9 @@ end
 -- value (`nil` resets it to `default`); `btv.wso[name]` sets or clears (`nil`) the
 -- workspace override, which persists in the workspace shada like any other.
 -- `btv.go[name]` and `btv.option.get(name, { scope = "global" })` read the global value
--- alone. `btv.option.get` / `btv.option.set` take the name too; a plugin option has no
--- buffer or window value, so their `buf`, `win` and `scope = "local"` fail loud. Every
+-- alone. `btv.option.get` / `btv.option.set` take the name too. A plugin option is a
+-- global option, so `scope = "local"` reaches its one value, as `btv.opt_local` and
+-- `:setlocal` do; it has no buffer or window value, so `buf` and `win` fail loud. Every
 -- write is type-checked and fails loud, as does any use of a dotted name that was never
 -- defined, except clearing its workspace override (`btv.wso[name] = nil`), which removes
 -- one a since-uninstalled plugin left behind. `:set` does not take plugin options.

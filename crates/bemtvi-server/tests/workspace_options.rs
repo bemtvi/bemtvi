@@ -722,10 +722,8 @@ async fn option_get_set_scopes_on_a_plugin_option() {
         Some("rel")
     );
     for chunk in [
-        r#"btv.option.get("tplug.base", { scope = "local" })"#,
         r#"btv.option.get("tplug.base", { buf = 0 })"#,
         r#"btv.option.set("tplug.base", "x", { win = 0 })"#,
-        r#"btv.option.set("tplug.base", "x", { scope = "local" })"#,
         r#"btv.option.get("tplug.base", { scope = "bogus" })"#,
     ] {
         let err = lua_error(&rpc, chunk).await;
@@ -740,6 +738,40 @@ async fn option_get_set_scopes_on_a_plugin_option() {
             .as_str(),
         Some("rel"),
         "the refused writes changed nothing"
+    );
+    // A plugin option is a global option, and a global option has one value: a local
+    // scope reaches it, as `:setlocal` and `btv.opt_local` do (vim sets the global
+    // value of a global option from `:setlocal`).
+    exec_lua(
+        &rpc,
+        r#"btv.option.set("tplug.base", "loc", { scope = "local" })"#,
+    )
+    .await;
+    assert_eq!(
+        exec_lua(&rpc, r#"return btv.go["tplug.base"]"#)
+            .await
+            .as_str(),
+        Some("loc"),
+        "scope = local writes the global value"
+    );
+    exec_lua(&rpc, r#"btv.opt_local["tplug.base"] = "optloc""#).await;
+    assert_eq!(
+        exec_lua(&rpc, r#"return btv.go["tplug.base"]"#)
+            .await
+            .as_str(),
+        Some("optloc"),
+        "btv.opt_local writes the same global value"
+    );
+    // A local-scope read gives what `btv.o` gives: the value in effect (here the
+    // workspace override set above).
+    assert_eq!(
+        exec_lua(
+            &rpc,
+            r#"return btv.option.get("tplug.base", { scope = "local" }) == btv.o["tplug.base"]"#
+        )
+        .await
+        .as_bool(),
+        Some(true)
     );
 }
 

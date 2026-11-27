@@ -1,6 +1,6 @@
 # A side-by-side diff while editing: `:GitDiffSplit`
 
-Status: phase 1 done (2026-11-27)
+Status: done (2026-11-27)
 
 ## Goal
 

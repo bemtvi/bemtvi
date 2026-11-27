@@ -837,3 +837,38 @@ async fn btv_git_blame_and_commit_run_on_the_daemon_over_the_wire() {
         exec_lua(&rpc, "return tostring(_G.__b)").await.as_str(),
     );
 }
+
+/// `show`'s `merge_base` flag crosses the wire: the daemon reads the fork point's
+/// version, not the branch tip's.
+#[tokio::test]
+async fn btv_git_show_merge_base_crosses_the_wire() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let repo = make_repo("daemon_git_show_mb");
+    git(&repo, &["checkout", "-q", "-b", "feature"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    std::fs::write(repo.join("file.txt"), "a\nLATER\nc\n").unwrap();
+    git(&repo, &["commit", "-q", "-am", "main moves on"]);
+    git(&repo, &["checkout", "-q", "feature"]);
+    let file = repo.join("file.txt");
+    let file_str = file.to_string_lossy().replace('\\', "\\\\");
+    let (rpc, _incoming) = spawn_with_daemon_git().await;
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__m = nil
+               btv.git.show("{file_str}", "main", {{ merge_base = true }}):next(
+                 function(bytes) _G.__m = bytes end,
+                 function(e) _G.__m = "err:" .. tostring(e.code) end)
+               return 1"#,
+        ),
+    )
+    .await;
+    assert!(
+        await_lua_eq(&rpc, "_G.__m", "a\nb\nc\n").await,
+        "show {{ merge_base }} should read the fork point over the wire; got {:?}",
+        exec_lua(&rpc, "return tostring(_G.__m)").await.as_str(),
+    );
+}

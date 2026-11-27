@@ -2565,10 +2565,17 @@ fn git_job_to_json(id: u64, job: &bemtvi_lua::GitJob, local: bool) -> serde_json
             put("op", "head".into());
             put("path", path.clone().into());
         }
-        GitJob::Show { file, rev } => {
+        GitJob::Show {
+            file,
+            rev,
+            merge_base,
+        } => {
             put("op", "show".into());
             put("file", file.clone().into());
             put("rev", rev.clone().into());
+            if *merge_base {
+                put("merge_base", serde_json::json!(true));
+            }
         }
         GitJob::DiffFile {
             path,

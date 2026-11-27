@@ -66,6 +66,7 @@ for _, name in ipairs({
   "confirm_tab",
   "confirm_split",
   "confirm_vsplit",
+  "confirm_alt",
   "cancel",
   "preview_half_down",
   "preview_half_up",
@@ -103,6 +104,7 @@ for _, m in ipairs({
   { "<C-t>", "confirm_tab", "Open in a new tab" },
   { "<C-x>", "confirm_split", "Open in a horizontal split" },
   { "<C-v>", "confirm_vsplit", "Open in a vertical split" },
+  { "<C-o>", "confirm_alt", "The picker's alternate action" },
   { "<Esc>", "cancel", "Cancel" },
   { "<C-d>", "preview_half_down", "Preview half-page down" },
   { "<C-u>", "preview_half_up", "Preview half-page up" },
@@ -612,6 +614,11 @@ end
 -- still gets its low rows listed last; it just searches them in whatever order it
 -- finds them.
 --
+-- `alt(item, layer)` is the source's alternate action on the chosen item, run by
+-- `confirm_alt` (`<C-o>` by default) instead of `confirm`: bemtvi-git's changed-files
+-- picker opens the file's diff with it. `alt_desc` says what it does, for the help
+-- line. Confirming with `<C-o>` in a picker whose source has no `alt` says so.
+--
 -- `resumable = false` opts the source out of `btv.picker.resume()` (`<leader>fr`):
 -- opening it never overwrites the resume slot, so a transient internal picker (the
 -- cmdline file completer) can't shadow the last user-facing one. Defaults to true.
@@ -630,6 +637,9 @@ function btv.picker.source(spec)
   end
   if spec.filter ~= nil and type(spec.filter) ~= "boolean" then
     error("btv.picker.source('" .. spec.name .. "'): filter must be a boolean", 2)
+  end
+  if spec.alt ~= nil and type(spec.alt) ~= "function" then
+    error("btv.picker.source('" .. spec.name .. "'): alt must be a function", 2)
   end
   btv.picker._sources[spec.name] = spec
 end
@@ -1302,6 +1312,22 @@ function btv._picker_result(key, mode, resume_keys)
     return -- cancelled
   end
   local item = p.items[key]
+  if mode == "alt" then
+    if not p.source.alt then
+      btv.notify(
+        "btv.picker: the " .. p.source.name .. " picker has no alternate action",
+        btv.log.levels.WARN
+      )
+      return
+    end
+    if item then
+      local ok, err = pcall(p.source.alt, item, p.layer)
+      if not ok then
+        btv.notify("btv.picker: alt error: " .. tostring(err), "error")
+      end
+    end
+    return
+  end
   if item and p.source.confirm then
     local ok, err = pcall(p.source.confirm, item, mode, p.layer)
     if not ok then

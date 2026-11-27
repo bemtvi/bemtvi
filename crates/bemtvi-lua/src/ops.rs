@@ -691,8 +691,13 @@ pub enum GitJob {
     /// file path: the executor discovers the repo and computes the repo-relative path
     /// itself (the canonical-layer fix — plugins no longer do `--show-prefix` math,
     /// which broke on symlinked dirs). Rejects if the file has no version at `rev`
-    /// (new / untracked file, empty repo).
-    Show { file: String, rev: String },
+    /// (new / untracked file, empty repo). With `merge_base`, the file is read at the
+    /// merge base of `rev` and `HEAD` instead, as `diff_file` compares against.
+    Show {
+        file: String,
+        rev: String,
+        merge_base: bool,
+    },
     /// `btv.git.diff_file(path, file, opts)` — `file`'s working tree vs its blob at
     /// `rev` (`None` ⇒ `HEAD`): `{ added, changed, removed, hunks }`. Replaces `git diff
     /// -U0 -- <file>` plus the plugins' hunk-count parsing. `file` is any path form the

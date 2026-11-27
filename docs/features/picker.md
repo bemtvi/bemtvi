@@ -86,6 +86,7 @@ In the open picker (all of these are rebindable — see [Keys](#keys)):
 | `<C-t>` | Confirm in a **new tab** — open the highlighted item in a fresh tab |
 | `<C-x>` | Confirm in a **horizontal split** |
 | `<C-v>` | Confirm in a **vertical split** |
+| `<C-o>` | The source's **alternate action** (bemtvi-git: open the diff); says so when the source has none |
 | `<Esc>` | Cancel |
 | `<Tab>` / `<S-Tab>` | Multi-select — mark/unmark this row and advance (see [Sending results to a list](#sending-results-to-a-list)) |
 | `<C-q>` | Send the results (marked, else all filtered) to a named list `<picker>:<query>` |

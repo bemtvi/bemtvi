@@ -5149,6 +5149,7 @@ fn git_job_from_table(job: &Table) -> mlua::Result<GitJob> {
         "show" => GitJob::Show {
             file: job.get("file")?,
             rev: job.get("rev")?,
+            merge_base: job.get::<Option<bool>>("merge_base")?.unwrap_or(false),
         },
         "diff_file" => GitJob::DiffFile {
             path: job.get("path")?,

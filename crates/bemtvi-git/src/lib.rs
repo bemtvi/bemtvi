@@ -40,7 +40,11 @@ pub fn run_git_job(job: &GitJob) -> Result<GitValue, GitError> {
     match job {
         GitJob::Discover { path } => discover(path),
         GitJob::Head { path } => head(path),
-        GitJob::Show { file, rev } => show(file, rev),
+        GitJob::Show {
+            file,
+            rev,
+            merge_base,
+        } => show(file, rev, *merge_base),
         GitJob::DiffFile {
             path,
             file,
@@ -447,10 +451,22 @@ fn head(path: &str) -> Result<GitValue, GitError> {
     })
 }
 
-fn show(file: &str, rev: &str) -> Result<GitValue, GitError> {
+fn show(file: &str, rev: &str, merge_base: bool) -> Result<GitValue, GitError> {
     let repo = open(file)?;
     let root = workdir(&repo)?;
     let rel = repo_relative(&root, file)?;
+    // The merge base of `rev` and HEAD, as a sha rev-parse reads back; it rejects
+    // ENOENT itself when there is none.
+    let base;
+    let rev = if merge_base {
+        base = match base_commit(&repo, rev, true)? {
+            Some(id) => id.to_string(),
+            None => return Err(err("ENOENT", format!("no merge base of {rev} and HEAD"))),
+        };
+        base.as_str()
+    } else {
+        rev
+    };
     // Resolve `<rev>:<rel>` to a single object and read its bytes. rev_parse handles
     // the `HEAD:path` navigation syntax; a missing path/rev is the common "no version
     // at HEAD" case (new / untracked file) — a distinct ENOENT so the caller can tell

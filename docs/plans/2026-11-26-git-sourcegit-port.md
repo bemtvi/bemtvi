@@ -1,6 +1,6 @@
 # Git views from the SourceGit code view, in bemtvi-git
 
-Status: phase 1 done (2026-11-26)
+Status: phases 1-2 done (2026-11-27)
 
 ## Goal
 
@@ -90,7 +90,15 @@ view needs no second `show`.
   Blame cases: a file edited over several commits, a rename, an uncommitted change (the
   "not committed yet" lines), and a rev that doesn't resolve (fails loud).
 
-### Phase 2: the diff view, `:GitDiff`
+### Phase 2: the diff view, `:GitDiff` (done)
+
+Done, with three changes to the plan. The core gained `btv.git.show(file, rev, {
+merge_base })`, because a diff against the merge base needs that version's text. The
+picker gained a generic alternate action, `confirm_alt` on `<C-o>`, calling a source's
+`alt(item, layer)`: a source had no way to add its own confirm, and that is a core gap,
+not a plugin's. The position (`change 2/5`) goes to the message line, as there is no
+toolbar. The panes open in a new tab, so `q` puts the layout back.
+
 
 Port sourcegit-diff's model and view into `lua/bemtvi-git/diff/`.
 

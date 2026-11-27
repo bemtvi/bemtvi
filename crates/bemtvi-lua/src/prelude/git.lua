@@ -93,8 +93,20 @@ local function define(surface, bridge)
   -- was at `rev` (e.g. `"HEAD"`). Replaces `git show HEAD:<rel>`, but you pass the
   -- plain file path — the repo-relative path is computed for you (symlink-safe).
   -- Rejects (`ENOENT`) when the file has no version at `rev` (new / untracked file).
-  function surface.show(file, rev)
-    return run_git(bridge, { op = "show", file = file, rev = rev or "HEAD" })
+  --
+  -- `rev` can name the index too: `":2"` reads `:2:<file>`, so a conflicted file's base,
+  -- ours and theirs are `":1"`, `":2"` and `":3"`, and `""` is a clean file's staged
+  -- version. `opts.merge_base = true` reads the file at the merge base of `rev` and
+  -- `HEAD` instead, the base `diff_file` and `status` compare against with the same
+  -- option.
+  function surface.show(file, rev, opts)
+    opts = opts or {}
+    return run_git(bridge, {
+      op = "show",
+      file = file,
+      rev = rev or "HEAD",
+      merge_base = opts.merge_base == true,
+    })
   end
 
   -- `diff_file(path, file, opts)` -> promise of { added, changed, removed, hunks, ignored } for

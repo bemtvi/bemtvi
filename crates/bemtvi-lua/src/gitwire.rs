@@ -18,7 +18,7 @@
 //! ### Wire shapes
 //!
 //! **Request (read)** — `{ op = "discover", path }`, `{ op = "head", path }`, `{ op =
-//! "show", file, rev }`, `{ op = "diff_file", path, file, rev?, merge_base, text? }`,
+//! "show", file, rev, merge_base? }`, `{ op = "diff_file", path, file, rev?, merge_base, text? }`,
 //! `{ op = "status", path, ignored, untracked_all, rev?, merge_base }`, `{ op = "blame",
 //! file, rev? }`, `{ op = "commit", path, rev }`.
 //! **Request (mutation)** — `{ op = "clone", url, dir, depth?, branch? }`, `{ op =
@@ -85,6 +85,7 @@ pub fn git_job_from_value(v: &Value) -> Result<GitJob, String> {
         "show" => GitJob::Show {
             file: str_field("file")?,
             rev: str_field("rev")?,
+            merge_base: bool_field("merge_base", "show")?,
         },
         "diff_file" => GitJob::DiffFile {
             path: str_field("path")?,
@@ -181,11 +182,22 @@ pub fn git_job_to_value(job: &GitJob) -> Value {
             ("path", path.as_str().into()),
         ]),
         GitJob::Head { path } => m(vec![("op", "head".into()), ("path", path.as_str().into())]),
-        GitJob::Show { file, rev } => m(vec![
-            ("op", "show".into()),
-            ("file", file.as_str().into()),
-            ("rev", rev.as_str().into()),
-        ]),
+        GitJob::Show {
+            file,
+            rev,
+            merge_base,
+        } => {
+            let mut pairs = vec![
+                ("op", "show".into()),
+                ("file", file.as_str().into()),
+                ("rev", rev.as_str().into()),
+            ];
+            // Only when set: an older daemon then still decodes the request.
+            if *merge_base {
+                pairs.push(("merge_base", true.into()));
+            }
+            m(pairs)
+        }
         GitJob::DiffFile {
             path,
             file,

@@ -15,7 +15,8 @@
 //       verbs ride the same git_op leg as the reads;
 //   (5) btv.git.status carries its `ignored` OPT-IN over the wire — off, no `!!` entries; on, the
 //       ignored file and the collapsed ignored directory both arrive;
-//   (9) btv.git.blame and btv.git.commit return the daemon's history over the wire.
+//   (9) btv.git.blame and btv.git.commit return the daemon's history over the wire;
+//  (10) btv.git.show's merge_base flag reaches the daemon.
 //
 // Prereqs: ./build.sh (dist/eh.mjs + eh.wasm + vendor/msgpack), `cargo build -p bemtvi`
 // (target/debug/bemtvi), a Chromium for Playwright, and `git` on PATH. Run: node verify-git-op.mjs
@@ -88,6 +89,12 @@ const trackedFile = join(root, "file.txt");
 writeFileSync(trackedFile, "a\nb\nc\n");
 git(root, ["add", "-A"]);
 git(root, ["commit", "-q", "-m", "initial"]);
+// A branch that forks at "initial" and changes file.txt, for `show { merge_base }`: its
+// merge base with main is "initial" (a b c), its own version "SIDE".
+git(root, ["checkout", "-q", "-b", "side"]);
+writeFileSync(trackedFile, "SIDE\n");
+git(root, ["commit", "-q", "-am", "side"]);
+git(root, ["checkout", "-q", "main"]);
 // Diverge the working tree from HEAD so `show` proving it read the object store is meaningful.
 writeFileSync(trackedFile, "EDITED-IN-WORKTREE\n");
 // A committed .gitignore plus an ignored file + a wholly-ignored directory, for the
@@ -306,6 +313,20 @@ try {
     (v) => /\|ignore\||err:/.test(String(v)));
   check("btv.git.blame + btv.git.commit cross the wire",
     String(blamed).includes("a/b/c/|1+3:initial:file.txt|ignore|1"), `blame=${JSON.stringify(blamed)}`);
+
+  // ── 10. show { merge_base }: the flag crosses the wire ──────────────────────────────────
+  await luaResult(page, `_G.__mb = nil
+     btv.async(function()
+       local mb = btv.await(btv.git.show("${trackedFile}", "side", { merge_base = true }))
+       local tip = btv.await(btv.git.show("${trackedFile}", "side"))
+       _G.__mb = mb:gsub("\\n", "/") .. "|" .. tip:gsub("\\n", "/")
+     end)():catch(function(e) _G.__mb = "err:" .. tostring(e.code or e) end)
+     return 1`);
+  const mb = await until(page,
+    () => window.__bemtvi.execLua("return tostring(_G.__mb)").then((r) => r.result),
+    (v) => /\||err:/.test(String(v)));
+  check("btv.git.show { merge_base } reads the fork point over the wire",
+    String(mb).includes("a/b/c/|SIDE/"), `show=${JSON.stringify(mb)}`);
 
   await browser.close();
 } catch (e) {

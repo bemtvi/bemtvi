@@ -2964,3 +2964,37 @@ async fn show_reads_index_stages_of_a_conflict() {
         Some("a\nb\nc\n|a\nOURS\nc\n|a\nTHEIRS\nc\n|staged\n")
     );
 }
+
+/// `show(file, rev, { merge_base = true })` reads the file where the current branch
+/// forked from `rev`, not `rev`'s own later version.
+#[tokio::test]
+async fn show_reads_the_merge_base() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_show_merge_base");
+    git(&repo, &["checkout", "-q", "-b", "feature"]);
+    commit_file(&repo, "other.txt", "feature work\n", "feature");
+    git(&repo, &["checkout", "-q", "main"]);
+    commit_file(&repo, "file.txt", "a\nLANDED LATER\nc\n", "main moves on");
+    git(&repo, &["checkout", "-q", "feature"]);
+    let file = repo.join("file.txt");
+    exec_lua(
+        &rpc,
+        &format!(
+            "_G.mb, _G.tip = nil, nil\n\
+             btv.git.show({file:?}, 'main', {{ merge_base = true }}):next(function(r) _G.mb = r end, function(e) _G.mb = 'ERR ' .. e.message end)\n\
+             btv.git.show({file:?}, 'main'):next(function(r) _G.tip = r end, function(e) _G.tip = 'ERR ' .. e.message end)",
+        ),
+    )
+    .await;
+    settle(&rpc, &["_G.mb and _G.tip"]).await;
+    assert_eq!(
+        exec_lua(&rpc, "return _G.mb .. '|' .. _G.tip")
+            .await
+            .as_str(),
+        Some("a\nb\nc\n|a\nLANDED LATER\nc\n")
+    );
+}

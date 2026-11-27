@@ -32,7 +32,11 @@ btv._decor = btv._decor or { providers = {} }
 -- change of a matching window, with a snapshot
 --   `ctx = { win, buf, top, bot, lines, filetype, buftype, gen }`
 -- (`top`/`bot` are 0-based inclusive buffer rows; `lines` is exactly that slice;
--- `gen` is the viewport generation a publish carries back). `bufs` scopes the
+-- `gen` is the viewport generation a publish carries back). While a smooth scroll is
+-- about to play, `top`/`bot` span the whole slide, from the viewport it leaves to the
+-- one it lands on (a few screens at most), so the rows sliding past keep their marks;
+-- the next run, once it has landed, is the viewport alone. Paint every row in
+-- `top`..`bot`, not just a window height of them. `bufs` scopes the
 -- provider: `bufs.filetype = { "lua", "rust" }` runs it only in those filetypes,
 -- `bufs.buftype = { "quickfix" }` only in those buffer kinds, `bufs.buf = id` only in a
 -- specific buffer (constraints AND together); omitted ⇒ every buffer (the engine skips

@@ -1556,3 +1556,66 @@ btv.decor.provider {
     }
     assert!(ran, "the provider ran on the lua buffer");
 }
+
+/// A provider's marks ride the scroll animation's whole band, not just the viewport the
+/// slide lands on. A publish replaces the provider's namespace, so a provider handed
+/// only the destination viewport took the marks off the rows sliding out, and they
+/// slid by bare: a line background (bemtvi-git's change marks) vanished for the
+/// length of every smooth scroll. Every row of the band, from the departing viewport
+/// to the arriving one, carries the provider's line background.
+#[tokio::test]
+async fn a_providers_marks_cover_the_scroll_animations_band() {
+    let dir = temp_dir("decor_band");
+    let init = r##"
+btv.hl.define(0, "BandTint", { bg = "#203040" })
+btv.decor.provider {
+  name = "tint",
+  bufs = { filetype = { "lua" } },
+  on_range = function(ctx, publish)
+    local marks = {}
+    for row = ctx.top, ctx.bot do
+      marks[#marks + 1] = { row, 0, line_hl_group = "BandTint" }
+    end
+    publish(marks)
+  end,
+}
+"##;
+    let (rpc, mut incoming) = start(&dir, init).await;
+    let path = write_big_lua(&dir, 200);
+    feed(&rpc, &format!(":e {}<CR>", path.display()));
+    wait_redraw(&mut incoming, |m| {
+        window0_field(m, "line_bg")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty())
+    })
+    .await;
+
+    let frame = bemtvi_test_harness::redraw_after_matching(&rpc, &mut incoming, "<C-f>", |m| {
+        matches!(window0_field(m, "scroll"), Some(Value::Map(_)))
+    })
+    .await;
+    let Some(Value::Map(band)) = window0_field(&frame, "scroll") else {
+        panic!("<C-f> should animate");
+    };
+    let band_get = |key: &str| {
+        band.iter()
+            .find(|(k, _)| k.as_str() == Some(key))
+            .map(|(_, v)| v)
+    };
+    let rows = band_get("lines")
+        .and_then(Value::as_array)
+        .map_or(0, |a| a.len());
+    assert!(rows > 30, "the band spans both viewports, got {rows} rows");
+    let tinted: std::collections::HashSet<u64> = match band_get("line_bg") {
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|e| e.as_array()?.first()?.as_u64())
+            .collect(),
+        _ => Default::default(),
+    };
+    let bare: Vec<u64> = (0..rows as u64).filter(|r| !tinted.contains(r)).collect();
+    assert!(
+        bare.is_empty(),
+        "band rows {bare:?} of {rows} slide without the provider's line background"
+    );
+}

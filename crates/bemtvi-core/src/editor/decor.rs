@@ -62,13 +62,36 @@ impl Editor {
     /// (held `<C-e>` between two drains collapses to one provider run — Decision 2).
     pub fn recompute_decor_dirty(&mut self) {
         let mut seen: HashSet<WindowId> = HashSet::new();
+        // The focused window's scroll animation, if one is about to play: its band runs
+        // from the higher of the two viewports to a window height past the lower one.
+        let focused = self.current_window_id();
+        let slide = self.pending_scroll();
         for win in self.window_ids() {
             seen.insert(win);
             let Some(buf) = self.window_buffer(win) else {
                 continue;
             };
-            let top = self.window_top(win);
             let height = self.window_text_area(win).map_or(0, |(_, h)| h);
+            // While the slide plays, the provider is handed the band's rows, not only
+            // the viewport it lands on. A publish replaces the provider's namespace, so
+            // marks for the destination alone would take them off the rows sliding out,
+            // which would cross the screen bare (a line background vanishing for the
+            // length of every smooth scroll). The band is bounded (at most a couple of
+            // screens of travel plus one), so the provider's cost still follows the
+            // window. The frame after the slide drops `pending_scroll`, and the next
+            // recompute narrows the range back to the viewport.
+            let (top, span_bot) = match slide.filter(|_| win == focused) {
+                Some(ps) => (
+                    ps.from_top.min(ps.to_top),
+                    ps.from_top
+                        .max(ps.to_top)
+                        .saturating_add(height.saturating_sub(1)),
+                ),
+                None => {
+                    let top = self.window_top(win);
+                    (top, top.saturating_add(height.saturating_sub(1)))
+                }
+            };
             let (last_line, tick, tabstop) = self.buffer_of(buf).map_or((0, 0, 0), |b| {
                 (
                     b.line_count().saturating_sub(1),
@@ -76,7 +99,7 @@ impl Editor {
                     b.options.effective_tabstop(),
                 )
             });
-            let bot = top.saturating_add(height.saturating_sub(1)).min(last_line);
+            let bot = span_bot.min(last_line);
             // `changedtick` is in the key so an on-screen edit that leaves top/bot
             // unchanged (typing within the viewport) still re-dispatches the provider.
             // (A change of filetype or treesitter language with no edit re-dispatches

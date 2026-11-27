@@ -826,7 +826,11 @@ local EXTMARK_OPT_OK = {
 -- `line_hl_group` (a full-width line background, neovim's `line_hl_group`) also
 -- RENDERS — projected as the per-window `line_bg` layer painted under the text, the
 -- `'cursorline'` model — so a plugin can back a whole line (e.g. a markdown code block
--- with `@markup.raw.block`) end to end. So does the gutter sign pair `sign_text` +
+-- with `@markup.raw.block`) end to end. Its background also wins over the background of
+-- a highlight span below its `priority` on that line (the span keeps its colours), as a
+-- diff's background covers the syntax's in vim: at the default priority it shows
+-- through syntax with a background of its own (markdown's inline code), and a span a
+-- plugin gives a higher priority keeps its own. So does the gutter sign pair `sign_text` +
 -- `sign_hl_group`: the sign is merged with the LSP diagnostic signs into the row's single
 -- sign cell (`extmarks.rs::merged_sign_cells`, highest `priority` wins) and its
 -- highlight is resolved through the window's `winhighlight` into the cell's style, so a

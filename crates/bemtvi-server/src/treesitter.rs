@@ -626,6 +626,8 @@ impl EditHost {
                     ),
                     None => Vec::new(),
                 };
+                // A line background above a span's priority shows through its cells.
+                let line_bg = self.line_bg_priority(b, winhl, line_idx);
                 if ext.is_empty() && sem.is_empty() && control.is_empty() && list.is_empty() {
                     let Some(spans) = ts_spans else {
                         return Value::Array(eol.into_iter().collect());
@@ -639,7 +641,12 @@ impl EditHost {
                             // rebase to row-local columns (so a wrapped continuation
                             // row paints only its slice, at the right column).
                             let (start, end) = seg.clip(vc.at(s.start), vc.at(s.end))?;
-                            let style_id = match self.resolve_capture_winhl(winhl, &s.group) {
+                            let resolved = crate::extmarks::under_line_bg(
+                                self.resolve_capture_winhl(winhl, &s.group),
+                                bemtvi_core::TS_HL_PRIORITY,
+                                line_bg,
+                            );
+                            let style_id = match resolved {
                                 Some(style) => Value::from(styles.intern(style) as u64),
                                 None => Value::Nil,
                             };
@@ -692,7 +699,7 @@ impl EditHost {
                 let mut vc = unicode::LineVirtcol::new(&text, tab);
                 let mut row: Vec<Value> = crate::extmarks::merge_intervals(&intervals)
                     .into_iter()
-                    .filter_map(|(sb, eb, group, capture)| {
+                    .filter_map(|(sb, eb, group, capture, priority)| {
                         // Clip the merged span to this row's wrap segment, rebased.
                         let (start, end) = seg.clip(vc.at(sb), vc.at(eb))?;
                         let resolved = if capture {
@@ -700,6 +707,7 @@ impl EditHost {
                         } else {
                             self.resolve_winhl(winhl, group)
                         };
+                        let resolved = crate::extmarks::under_line_bg(resolved, priority, line_bg);
                         let style_id = match resolved {
                             Some(style) => Value::from(styles.intern(style) as u64),
                             None => Value::Nil,

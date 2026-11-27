@@ -1,6 +1,6 @@
 # Git views from the SourceGit code view, in bemtvi-git
 
-Status: phases 1-2 done (2026-11-27)
+Status: phases 1-3 done (2026-11-27)
 
 ## Goal
 
@@ -124,7 +124,16 @@ Port sourcegit-diff's model and view into `lua/bemtvi-git/diff/`.
 - From `:GitChanges`: a key that opens the diff instead of the file. This needs a
   source-level picker action, or the gap is closed in the core picker.
 
-### Phase 3: the conflict view, `:GitConflict`
+### Phase 3: the conflict view, `:GitConflict` (done)
+
+Done, with one change: the sides come from the markers alone, not the index stages. The
+markers give every line of both sides with the common lines between them, which is what
+three aligned panes need; stage 2 and 3 are whole files that git has already merged the
+clean hunks into, so they wouldn't line up with the result. It also works in a file git
+didn't write (a patch's `.rej` turned into markers, a non-git merge tool). The pane sync
+moved to `sync.lua`, shared with the diff view, and `<C-o>` on a conflicted file in
+`:GitChanges` opens this view.
+
 
 - Opens on a buffer with conflict markers: ours | theirs over the result, aligned row for
   row. Regions come from the markers in the buffer (bemtvi-diff's parser, diff3 style

@@ -259,7 +259,7 @@ async fn status_reports_a_modified_file() {
 /// `show` of a file that is *inside* a repo but has no HEAD version — including a path
 /// that doesn't exist on disk yet (a buffer `:edit`ed for a not-yet-created file) —
 /// rejects with `ENOENT` ("no HEAD version"), NOT `ENOREPO`. This is the canonical
-/// behavior bemtvi-diff relies on: `open()` discovers from the parent dir when the path
+/// behavior bemtvi-git's diff view relies on: `open()` discovers from the parent dir when the path
 /// isn't a directory, so a non-existent file still resolves its repo.
 #[tokio::test]
 async fn show_uncommitted_file_rejects_enoent_not_enorepo() {

@@ -87,8 +87,8 @@ async fn start() -> (Rpc, UnboundedReceiver<Incoming>) {
 
 /// A BUFFER-LOCAL mapped prefix on a focused `btv.view` buffer surfaces through the
 /// pending oracle — the keys-helper / which-key path for a plugin view (e.g.
-/// bemtvi-diff's panes, which bind `co`/`ct`/`cb`/`cp`/… buffer-local on each read-only
-/// pane). The invariant: a view's buffer-local maps reach the oracle so a which-key
+/// bemtvi-git's conflict panes, which bind `co`/`ct`/`cb`/`cu`/… buffer-local on each
+/// read-only pane). The invariant: a view's buffer-local maps reach the oracle so a which-key
 /// popup can list them. `c` is also the built-in change operator, so the event MERGES
 /// the operator's motion grammar with the buffer-local `c…` maps — the maps must be in
 /// there (as their second key `o`/`t`, kind `map`, carrying the mapping's `desc`).

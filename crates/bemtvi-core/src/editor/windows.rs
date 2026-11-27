@@ -2665,7 +2665,7 @@ impl Editor {
         // Closing a plugin-view window (`:q`/`:close`/`<C-w>c` on an `btv.view` buffer) is
         // the user-initiated close path: record the view id so the server fires its Lua
         // `on_close`, letting the owning plugin tear down a group of related views (e.g.
-        // bemtvi-diff closing all three diff panes when one is `:q`'d). The window itself
+        // bemtvi-git closing all three conflict panes when one is `:q`'d). The window itself
         // still closes here; the plugin's teardown — which goes through `destroy_view`,
         // not this path — closes the siblings without re-firing the event.
         if let Some(vid) = self.buffer().view_id() {

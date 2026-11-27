@@ -1029,8 +1029,8 @@ pub struct Editor {
     pub view_selects: Vec<(u64, usize)>,
     /// `btv.view` ids whose window the user just closed (`:q` / `:close` / `<C-w>c` on a
     /// view buffer). Drained by the server to fire the view's Lua `on_close()` handler,
-    /// which lets a plugin tear down a *group* of related views (e.g. bemtvi-diff closing
-    /// all three panes when one is `:q`'d). Recorded only on the user close path
+    /// which lets a plugin tear down a *group* of related views (e.g. bemtvi-git closing
+    /// all three conflict panes when one is `:q`'d). Recorded only on the user close path
     /// ([`Editor::close_window`]), never on a programmatic `unmount`/`destroy_view`, so a
     /// plugin's own teardown doesn't re-fire it.
     pub view_closes: Vec<u64>,

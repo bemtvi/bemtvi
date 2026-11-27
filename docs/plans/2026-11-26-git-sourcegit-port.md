@@ -1,6 +1,6 @@
 # Git views from the SourceGit code view, in bemtvi-git
 
-Status: phases 1-4 done (2026-11-27)
+Status: phases 1-5 done; release pending (2026-11-27)
 
 ## Goal
 
@@ -161,7 +161,15 @@ failing to blame a path that didn't exist.
 - `:GitShow [rev:]path`: a file at a revision, read-only, with its filetype; the place is
   kept per revision.
 
-### Phase 5: deprecate bemtvi-diff
+### Phase 5: deprecate bemtvi-diff (done)
+
+Done, with one leftover: the web demo (`crates/bemtvi-edithost/build-plugins.sh`,
+`web/demo-seed/init.lua` and its `shapes.py` conflict sample) still bundles bemtvi-diff
+at its pinned commit. It runs serverless, where `btv.git` has no engine, and it pins
+plugins by commit, so moving it to bemtvi-git waits for bemtvi-git's release; the pinned
+bemtvi-diff keeps working until then. In the first-party catalogue bemtvi-git takes
+bemtvi-diff's row.
+
 
 - Remove it from `_default_recommended` (`prelude/plugins.lua`),
   `docs/recommended-plugins.md`, `book/src/guide/recommended-plugins.md`,

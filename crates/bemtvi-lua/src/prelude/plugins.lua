@@ -2347,13 +2347,6 @@ M._default_recommended = {
     desc = "Apply a project's .editorconfig to its buffers",
   },
   {
-    "bemtvi/bemtvi-diff",
-    tag = "v1.0.0",
-    desc = "Diff & merge-conflict visualizer (:DiffGit)",
-    cmd = { "DiffGit", "DiffConflict" },
-    config = [[ require("bemtvi-diff").setup({}) ]],
-  },
-  {
     "bemtvi/bemtvi-markdown-preview",
     tag = "v1.0.1",
     desc = "Live markdown preview in your browser (:MarkdownPreview)",

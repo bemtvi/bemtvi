@@ -5011,7 +5011,7 @@ impl EditHost {
             }
             // A user-closed `btv.view` window (`:q`/`:close` on a view buffer): fire the
             // view's Lua `on_close()` so the owning plugin can tear down a group of
-            // related views (e.g. bemtvi-diff closing all panes when one is `:q`'d). Like
+            // related views (e.g. bemtvi-git closing all panes when one is `:q`'d). Like
             // the selects above, the handler may queue lua / view ops, so it drains
             // inside the fixpoint.
             for id in std::mem::take(&mut self.editor.view_closes) {

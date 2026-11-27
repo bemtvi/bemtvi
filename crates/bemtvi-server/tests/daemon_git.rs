@@ -789,3 +789,51 @@ async fn btv_git_diff_file_buf_crosses_the_wire() {
         exec_lua(&rpc, "return tostring(_G.__db)").await.as_str(),
     );
 }
+
+/// `btv.git.blame` and `btv.git.commit` cross the wire: the blamed text, the runs and
+/// the keyed commit metadata all decode on the edit-host side, and a commit's parent
+/// list survives. The actor has no local git, so all of it came from the daemon.
+#[tokio::test]
+async fn btv_git_blame_and_commit_run_on_the_daemon_over_the_wire() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let repo = make_repo("daemon_git_blame");
+    std::fs::write(repo.join("file.txt"), "a\nB\nc\n").unwrap();
+    git(&repo, &["commit", "-q", "-am", "second\n\nbody"]);
+    let file = repo.join("file.txt");
+    let file_str = file.to_string_lossy().replace('\\', "\\\\");
+    let repo_str = repo.to_string_lossy().replace('\\', "\\\\");
+    let (rpc, _incoming) = spawn_with_daemon_git().await;
+
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__b = nil
+               btv.async(function()
+                 local b = btv.await(btv.git.blame("{file_str}"))
+                 local c = btv.await(btv.git.commit("{repo_str}", "HEAD"))
+                 local runs = {{}}
+                 for _, e in ipairs(b.entries) do
+                   runs[#runs + 1] = e.start .. "+" .. e.count .. ":" .. b.commits[e.sha].summary
+                 end
+                 _G.__b = b.text .. "|" .. table.concat(runs, ",") .. "|" .. c.summary
+                   .. "|" .. #c.parents .. "|" .. c.message
+               end)():catch(function(e) _G.__b = "err:" .. tostring(e.code or e) end)
+               return 1"#,
+        ),
+    )
+    .await;
+
+    assert!(
+        await_lua_eq(
+            &rpc,
+            "_G.__b",
+            "a\nB\nc\n|1+1:initial,2+1:second,3+1:initial|second|1|second\n\nbody\n"
+        )
+        .await,
+        "blame/commit should resolve over the wire; got {:?}",
+        exec_lua(&rpc, "return tostring(_G.__b)").await.as_str(),
+    );
+}

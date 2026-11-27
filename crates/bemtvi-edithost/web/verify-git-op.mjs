@@ -14,7 +14,8 @@
 //       worktree on the daemon's disk with the committed HEAD content — proving the mutation
 //       verbs ride the same git_op leg as the reads;
 //   (5) btv.git.status carries its `ignored` OPT-IN over the wire — off, no `!!` entries; on, the
-//       ignored file and the collapsed ignored directory both arrive.
+//       ignored file and the collapsed ignored directory both arrive;
+//   (9) btv.git.blame and btv.git.commit return the daemon's history over the wire.
 //
 // Prereqs: ./build.sh (dist/eh.mjs + eh.wasm + vendor/msgpack), `cargo build -p bemtvi`
 // (target/debug/bemtvi), a Chromium for Playwright, and `git` on PATH. Run: node verify-git-op.mjs
@@ -287,6 +288,25 @@ try {
       /file\.txt=nil:nil/.test(dated),
     `status=${JSON.stringify(dated)}`);
 
+  // ── 9. blame + commit: the runs, the blamed text and the keyed commit metadata ─────────
+  // HEAD's file.txt was written by "initial"; HEAD itself is "ignore", one parent.
+  await luaResult(page, `_G.__bl = nil
+     btv.async(function()
+       local b = btv.await(btv.git.blame("${trackedFile}"))
+       local c = btv.await(btv.git.commit("${root}", "HEAD"))
+       local runs = {}
+       for _, e in ipairs(b.entries) do
+         runs[#runs + 1] = e.start .. "+" .. e.count .. ":" .. b.commits[e.sha].summary .. ":" .. e.file
+       end
+       _G.__bl = b.text:gsub("\\n", "/") .. "|" .. table.concat(runs, ",") .. "|" .. c.summary .. "|" .. #c.parents
+     end)():catch(function(e) _G.__bl = "err:" .. tostring(e.code or e) end)
+     return 1`);
+  const blamed = await until(page,
+    () => window.__bemtvi.execLua("return tostring(_G.__bl)").then((r) => r.result),
+    (v) => /\|ignore\||err:/.test(String(v)));
+  check("btv.git.blame + btv.git.commit cross the wire",
+    String(blamed).includes("a/b/c/|1+3:initial:file.txt|ignore|1"), `blame=${JSON.stringify(blamed)}`);
+
   await browser.close();
 } catch (e) {
   console.error("verify-git-op error:", e);
@@ -297,6 +317,6 @@ try {
 }
 
 console.log(failures === 0
-  ? "\nALL PASS — browser btv.git runs on a real bemtvi --daemon over WebTransport (head, show-from-object-store, ENOREPO reject, clone, status+ignored)"
+  ? "\nALL PASS — browser btv.git runs on a real bemtvi --daemon over WebTransport (head, show-from-object-store, ENOREPO reject, clone, status+ignored, blame, commit)"
   : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

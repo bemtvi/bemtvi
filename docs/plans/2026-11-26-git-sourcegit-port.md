@@ -1,6 +1,6 @@
 # Git views from the SourceGit code view, in bemtvi-git
 
-Status: planned (2026-11-26)
+Status: phase 1 done (2026-11-26)
 
 ## Goal
 
@@ -71,7 +71,12 @@ What comes over:
 
 ## Phases
 
-### Phase 1: core reads
+### Phase 1: core reads (done)
+
+Done as planned. `show` reads the index as it was: `rev = ":2"` is `:2:<rel>`, so no
+`opts.stage` was needed. Blame returns `text` too (gix hands back the blamed blob), so the
+view needs no second `show`.
+
 
 - `btv.git.blame(file, { rev })` returns a promise of `{ lines = { { sha, line, orig_line,
   author, time, summary, file } } }`, one entry per line, with `file` the path at that

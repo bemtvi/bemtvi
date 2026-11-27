@@ -732,6 +732,14 @@ pub enum GitJob {
         merge_base: bool,
         mtime: bool,
     },
+    /// `btv.git.blame(file, opts)` — who last changed each line of `file` as it is at
+    /// `rev` (`None` ⇒ `HEAD`): the blamed text, the runs of lines from one commit, and
+    /// each of those commits' metadata. Follows renames. Committed content only: the
+    /// worktree and a buffer's unsaved text are not blamed.
+    Blame { file: String, rev: Option<String> },
+    /// `btv.git.commit(path, rev)` — one commit's metadata: sha, parents, author, time,
+    /// summary and message. `path` locates the repository.
+    Commit { path: String, rev: String },
 
     // --- Phase 2: mutation / network verbs (plugin-manager backing) ---
     /// `btv.git_local.clone(url, dir, opts)` — clone `url` into `dir` and check out its
@@ -822,6 +830,33 @@ pub struct GitHunk {
     pub new_count: u32,
 }
 
+/// One run of a [`GitValue::Blame`]: `count` consecutive lines of the blamed file,
+/// starting at line `start` (1-based), last changed by commit `sha`, where they started
+/// at line `orig_start` of `file` (the repo-relative path in that commit, which differs
+/// from the blamed path across a rename).
+#[derive(Clone, Debug)]
+pub struct GitBlameEntry {
+    pub start: u32,
+    pub count: u32,
+    pub orig_start: u32,
+    pub sha: String,
+    pub file: String,
+}
+
+/// A commit's metadata, as [`GitValue::Commit`] and the `commits` of a
+/// [`GitValue::Blame`] carry it. `time` is the author time in seconds since the Unix
+/// epoch, `summary` the message's first line, `parents` the full parent oids in order.
+#[derive(Clone, Debug)]
+pub struct GitCommitInfo {
+    pub sha: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub email: String,
+    pub time: i64,
+    pub summary: String,
+    pub message: String,
+}
+
 /// The typed value a [`GitJob`] resolves with — the union of every `btv.git` read
 /// verb's success payload, marshalled into the Lua value the promise resolves with by
 /// [`run_callback`](crate::LuaRuntime), so the per-verb conversion happens once
@@ -877,6 +912,15 @@ pub enum GitValue {
         entries: Vec<GitStatusEntry>,
         notice: Option<String>,
     },
+    /// `btv.git.blame` — the blamed file's bytes at the revision, its runs in order (they
+    /// cover every line once), and the metadata of each commit the runs name, once each.
+    Blame {
+        text: Vec<u8>,
+        entries: Vec<GitBlameEntry>,
+        commits: Vec<GitCommitInfo>,
+    },
+    /// `btv.git.commit` — the commit's metadata.
+    Commit(GitCommitInfo),
 }
 
 /// The error a [`GitJob`] rejects with — the `{ code, message }` table the `btv.git`

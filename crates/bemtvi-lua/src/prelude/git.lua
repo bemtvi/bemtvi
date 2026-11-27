@@ -251,6 +251,45 @@ local function define(surface, bridge)
     }):next(tell_notice)
   end
 
+  -- `blame(file, opts)` -> promise of `{ text, entries, commits }`: who last changed
+  -- each line of `file` (an absolute path) as it is at `opts.rev` (default `"HEAD"`).
+  --
+  -- ```
+  -- text      the file's bytes at the revision (the lines the entries number)
+  -- entries   runs of lines from one commit, in order, covering every line once:
+  --           { start, count, orig_start, sha, file }
+  -- commits   each named commit's metadata, keyed by sha (see `commit`)
+  -- ```
+  --
+  -- `start` is the run's first line (1-based) in `text`, `orig_start` where those lines
+  -- started in the commit that wrote them, and `file` the repo-relative path there,
+  -- which differs from the blamed one across a rename (renames are followed). Only
+  -- committed content is blamed: the worktree and a buffer's unsaved edits are not.
+  -- Rejects (`ENOENT`) when the file has no version at the revision or the revision
+  -- does not resolve.
+  function surface.blame(file, opts)
+    opts = opts or {}
+    return run_git(bridge, { op = "blame", file = file, rev = opts.rev })
+  end
+
+  -- `commit(path, rev)` -> promise of a commit's metadata. `path` is any path inside the
+  -- repo, and `rev` anything that resolves to a commit (a sha, a branch, `"HEAD~2"`).
+  --
+  -- ```
+  -- sha       the full oid
+  -- parents   the parents' full oids, in order (empty for a root commit)
+  -- author    the author's name
+  -- email     the author's email
+  -- time      the author time, in seconds since the Unix epoch
+  -- summary   the message's first line
+  -- message   the whole message
+  -- ```
+  --
+  -- Rejects (`ENOENT`) when `rev` does not resolve to a commit.
+  function surface.commit(path, rev)
+    return run_git(bridge, { op = "commit", path = path, rev = rev or "HEAD" })
+  end
+
   -- ----- mutation / network verbs (plugin-manager backing) -----
 
   -- `clone(url, dir, opts)` -> promise of the created `dir`. `opts.depth` makes it a

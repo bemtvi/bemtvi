@@ -19,7 +19,8 @@
 //!
 //! **Request (read)** — `{ op = "discover", path }`, `{ op = "head", path }`, `{ op =
 //! "show", file, rev }`, `{ op = "diff_file", path, file, rev?, merge_base, text? }`,
-//! `{ op = "status", path, ignored, untracked_all, rev?, merge_base }`.
+//! `{ op = "status", path, ignored, untracked_all, rev?, merge_base }`, `{ op = "blame",
+//! file, rev? }`, `{ op = "commit", path, rev }`.
 //! **Request (mutation)** — `{ op = "clone", url, dir, depth?, branch? }`, `{ op =
 //! "checkout", dir, rev, detach }`, `{ op = "fetch", dir, unshallow }`, `{ op = "pull",
 //! dir }`, `{ op = "submodule_update",
@@ -30,9 +31,13 @@
 //! updated, sha]` / `["bytes", <bin>]` / `["discover", root, git_dir, prefix]` /
 //! `["head", branch|nil, detached, sha]` / `["diff", added, changed, removed,
 //! [[o_start,o_count,n_start,n_count], …], ignored, notice|nil]` / `["status", dirty,
-//! [[path, index, worktree, orig_path], …], notice|nil]`.
+//! [[path, index, worktree, orig_path], …], notice|nil]` / `["blame", <bin>, [[start,
+//! count, orig_start, sha, file], …], [<commit>, …]]` / `["commit", <commit>]`, a
+//! `<commit>` being `[sha, [parent, …], author, email, time, summary, message]`.
 
-use crate::ops::{GitError, GitHunk, GitJob, GitStatusEntry, GitValue};
+use crate::ops::{
+    GitBlameEntry, GitCommitInfo, GitError, GitHunk, GitJob, GitStatusEntry, GitValue,
+};
 use rmpv::Value;
 
 /// Decode a [`GitJob`] request map (the daemon side). The op name rides in the error so a
@@ -129,6 +134,14 @@ pub fn git_job_from_value(v: &Value) -> Result<GitJob, String> {
                 },
             }
         }
+        "blame" => GitJob::Blame {
+            file: str_field("file")?,
+            rev: opt_str_field("rev")?,
+        },
+        "commit" => GitJob::Commit {
+            path: str_field("path")?,
+            rev: str_field("rev")?,
+        },
         "checkout" => GitJob::Checkout {
             dir: str_field("dir")?,
             rev: str_field("rev")?,
@@ -250,6 +263,18 @@ pub fn git_job_to_value(job: &GitJob) -> Value {
             ("op", "fetch".into()),
             ("dir", dir.as_str().into()),
             ("unshallow", Value::from(*unshallow)),
+        ]),
+        GitJob::Blame { file, rev } => {
+            let mut pairs = vec![("op", "blame".into()), ("file", file.as_str().into())];
+            if let Some(r) = rev {
+                pairs.push(("rev", r.as_str().into()));
+            }
+            m(pairs)
+        }
+        GitJob::Commit { path, rev } => m(vec![
+            ("op", "commit".into()),
+            ("path", path.as_str().into()),
+            ("rev", rev.as_str().into()),
         ]),
         GitJob::Pull { dir } => m(vec![("op", "pull".into()), ("dir", dir.as_str().into())]),
         GitJob::SubmoduleUpdate {
@@ -400,7 +425,116 @@ fn git_value_to_value(value: &GitValue) -> Value {
                 notice.as_deref().map_or(Value::Nil, Value::from),
             ])
         }
+        GitValue::Blame {
+            text,
+            entries,
+            commits,
+        } => {
+            let rows = entries
+                .iter()
+                .map(|e| {
+                    Value::Array(vec![
+                        Value::from(e.start),
+                        Value::from(e.count),
+                        Value::from(e.orig_start),
+                        Value::from(e.sha.as_str()),
+                        Value::from(e.file.as_str()),
+                    ])
+                })
+                .collect();
+            Value::Array(vec![
+                Value::from("blame"),
+                Value::Binary(text.clone()),
+                Value::Array(rows),
+                Value::Array(commits.iter().map(commit_to_value).collect()),
+            ])
+        }
+        GitValue::Commit(c) => Value::Array(vec![Value::from("commit"), commit_to_value(c)]),
     }
+}
+
+/// A [`GitCommitInfo`] as `[sha, [parent, …], author, email, time, summary, message]`.
+fn commit_to_value(c: &GitCommitInfo) -> Value {
+    Value::Array(vec![
+        Value::from(c.sha.as_str()),
+        Value::Array(c.parents.iter().map(|p| Value::from(p.as_str())).collect()),
+        Value::from(c.author.as_str()),
+        Value::from(c.email.as_str()),
+        Value::from(c.time),
+        Value::from(c.summary.as_str()),
+        Value::from(c.message.as_str()),
+    ])
+}
+
+/// Decode a `<commit>` array. A malformed one is a loud wire error: blame and commit
+/// have nothing to show without it.
+fn commit_from_value(v: &Value) -> Result<GitCommitInfo, GitError> {
+    let a = v
+        .as_array()
+        .ok_or_else(|| wire_error("commit is not an array"))?;
+    let str_at = |i: usize| -> Result<String, GitError> {
+        a.get(i)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| wire_error(&format!("commit field {i} is not a string")))
+    };
+    let parents = a
+        .get(1)
+        .and_then(Value::as_array)
+        .ok_or_else(|| wire_error("commit parents are not an array"))?
+        .iter()
+        .map(|p| {
+            p.as_str()
+                .map(str::to_string)
+                .ok_or_else(|| wire_error("commit parent is not a string"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(GitCommitInfo {
+        sha: str_at(0)?,
+        parents,
+        author: str_at(2)?,
+        email: str_at(3)?,
+        time: a
+            .get(4)
+            .and_then(Value::as_i64)
+            .ok_or_else(|| wire_error("commit time is not an integer"))?,
+        summary: str_at(5)?,
+        message: str_at(6)?,
+    })
+}
+
+/// Decode the `[[start, count, orig_start, sha, file], …]` blame runs. Unlike a status
+/// row, a malformed run fails loud: dropping one would leave lines unattributed.
+fn decode_blame_entries(v: Option<&Value>) -> Result<Vec<GitBlameEntry>, GitError> {
+    let rows = v
+        .and_then(Value::as_array)
+        .ok_or_else(|| wire_error("blame runs are not an array"))?;
+    rows.iter()
+        .map(|row| {
+            let a = row
+                .as_array()
+                .ok_or_else(|| wire_error("blame run is not an array"))?;
+            let u32_at = |i: usize| -> Result<u32, GitError> {
+                a.get(i)
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| wire_error(&format!("blame run field {i} is not a u32")))
+            };
+            let str_at = |i: usize| -> Result<String, GitError> {
+                a.get(i)
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .ok_or_else(|| wire_error(&format!("blame run field {i} is not a string")))
+            };
+            Ok(GitBlameEntry {
+                start: u32_at(0)?,
+                count: u32_at(1)?,
+                orig_start: u32_at(2)?,
+                sha: str_at(3)?,
+                file: str_at(4)?,
+            })
+        })
+        .collect()
 }
 
 /// Decode a tagged-array [`GitValue`]. An unknown / malformed tag is a loud [`GitError`].
@@ -453,6 +587,26 @@ fn git_value_from_value(v: &Value) -> Result<GitValue, GitError> {
             entries: decode_status_entries(arr.get(2)),
             notice: arr.get(3).and_then(Value::as_str).map(str::to_string),
         },
+        "blame" => GitValue::Blame {
+            text: arr
+                .get(1)
+                .map(value_to_bytes)
+                .transpose()
+                .map_err(|e| wire_error(&format!("blame reply: {e}")))?
+                .ok_or_else(|| wire_error("blame reply has no text"))?,
+            entries: decode_blame_entries(arr.get(2))?,
+            commits: arr
+                .get(3)
+                .and_then(Value::as_array)
+                .ok_or_else(|| wire_error("blame commits are not an array"))?
+                .iter()
+                .map(commit_from_value)
+                .collect::<Result<Vec<_>, _>>()?,
+        },
+        "commit" => GitValue::Commit(commit_from_value(
+            arr.get(1)
+                .ok_or_else(|| wire_error("commit reply has no commit"))?,
+        )?),
         other => return Err(wire_error(&format!("unknown git value tag '{other}'"))),
     })
 }

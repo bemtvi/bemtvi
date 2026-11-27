@@ -766,7 +766,8 @@ impl SyntaxEngine for WasmSyntax {
         let lines = rope.len_lines(bemtvi_core::buffer::LINE_TYPE);
         let to_byte = |r: i32, c: i32| {
             let r = (r.max(0) as usize).min(lines.saturating_sub(1));
-            (rope.line_to_byte_idx(r, bemtvi_core::buffer::LINE_TYPE) + c.max(0) as usize).min(rope.len())
+            (rope.line_to_byte_idx(r, bemtvi_core::buffer::LINE_TYPE) + c.max(0) as usize)
+                .min(rope.len())
         };
         buf.chunks_exact(4)
             .map(|q| (to_byte(q[0], q[1]), to_byte(q[2], q[3])))
@@ -1952,7 +1953,11 @@ pub unsafe extern "C" fn eh_ts_seed_installed(h: *mut WasmEditHost, json: *const
     let seed: serde_json::Value = serde_json::from_str(as_str(json)).unwrap_or_default();
     let langs = seed["langs"]
         .as_array()
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     let follows = seed["follows"]
         .as_object()
@@ -2612,6 +2617,18 @@ fn git_job_to_json(id: u64, job: &bemtvi_lua::GitJob, local: bool) -> serde_json
             if let Some(r) = rev {
                 put("rev", r.clone().into());
             }
+        }
+        GitJob::Blame { file, rev } => {
+            put("op", "blame".into());
+            put("file", file.clone().into());
+            if let Some(r) = rev {
+                put("rev", r.clone().into());
+            }
+        }
+        GitJob::Commit { path, rev } => {
+            put("op", "commit".into());
+            put("path", path.clone().into());
+            put("rev", rev.clone().into());
         }
         // Phase-2 mutation / network verbs. Optional `depth`/`branch` are included only
         // when set, so the daemon decoder reads them back as `None` (matching the rmpv

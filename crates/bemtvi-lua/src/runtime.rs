@@ -1623,7 +1623,49 @@ fn git_value_to_lua(lua: &Lua, value: GitValue) -> mlua::Result<mlua::Value> {
             t.set("entries", list)?;
             mlua::Value::Table(t)
         }
+        GitValue::Blame {
+            text,
+            entries,
+            commits,
+        } => {
+            let t = lua.create_table()?;
+            t.set("text", lua.create_string(text)?)?;
+            let list = lua.create_table()?;
+            for e in entries {
+                let et = lua.create_table()?;
+                et.set("start", e.start)?;
+                et.set("count", e.count)?;
+                et.set("orig_start", e.orig_start)?;
+                et.set("sha", e.sha)?;
+                et.set("file", e.file)?;
+                list.push(et)?;
+            }
+            t.set("entries", list)?;
+            // Keyed by sha: a run looks its commit up as `commits[entry.sha]`.
+            let by_sha = lua.create_table()?;
+            for c in commits {
+                let sha = c.sha.clone();
+                by_sha.set(sha, git_commit_to_lua(lua, c)?)?;
+            }
+            t.set("commits", by_sha)?;
+            mlua::Value::Table(t)
+        }
+        GitValue::Commit(c) => mlua::Value::Table(git_commit_to_lua(lua, c)?),
     })
+}
+
+/// A [`GitCommitInfo`](crate::ops::GitCommitInfo) as the `{ sha, parents, author, email,
+/// time, summary, message }` table `btv.git.commit` and blame's `commits` hold.
+fn git_commit_to_lua(lua: &Lua, c: crate::ops::GitCommitInfo) -> mlua::Result<mlua::Table> {
+    let t = lua.create_table()?;
+    t.set("sha", c.sha)?;
+    t.set("parents", lua.create_sequence_from(c.parents)?)?;
+    t.set("author", c.author)?;
+    t.set("email", c.email)?;
+    t.set("time", c.time)?;
+    t.set("summary", c.summary)?;
+    t.set("message", c.message)?;
+    Ok(t)
 }
 
 /// One option's documented metadata, as plain strings for

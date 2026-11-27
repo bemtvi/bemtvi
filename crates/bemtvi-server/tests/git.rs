@@ -2663,3 +2663,304 @@ async fn diff_file_buf_compares_a_latin1_buffer_in_its_encoding() {
         "only the edited line differs, compared in the file's own encoding"
     );
 }
+
+/// Run `git` in `cwd` as `git()` does, but with a fixed author date too, so commits made
+/// a second apart still get distinct, known times. Returns HEAD's sha.
+fn commit_at(repo: &Path, msg: &str, date: &str) -> String {
+    let status = Command::new("git")
+        .args(["commit", "-q", "-m", msg])
+        .current_dir(repo)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "Ana Autora")
+        .env("GIT_AUTHOR_EMAIL", "ana@bemtvi")
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_NAME", "bemtvi test")
+        .env("GIT_COMMITTER_EMAIL", "test@bemtvi")
+        .env("GIT_COMMITTER_DATE", date)
+        .status()
+        .expect("spawn git");
+    assert!(status.success(), "git commit failed in {repo:?}");
+    git_out(repo, &["rev-parse", "HEAD"])
+}
+
+/// A history to blame: three commits touching different lines of `old.txt`, then a
+/// rename to `new.txt` with one more edit. Returns the repo.
+fn make_blame_repo(tag: &str) -> PathBuf {
+    let repo = temp_dir(tag).join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("old.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    commit_at(&repo, "first", "2026-01-01T10:00:00Z");
+    std::fs::write(repo.join("old.txt"), "one\nTWO\nthree\nfour\nfive\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    commit_at(&repo, "second\n\nwith a body", "2026-01-02T10:00:00Z");
+    std::fs::write(repo.join("old.txt"), "one\nTWO\nthree\nFOUR\nfive\nsix\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    commit_at(&repo, "third", "2026-01-03T10:00:00Z");
+    git(&repo, &["mv", "old.txt", "new.txt"]);
+    git(&repo, &["add", "-A"]);
+    commit_at(&repo, "rename", "2026-01-04T10:00:00Z");
+    std::fs::write(repo.join("new.txt"), "ONE\nTWO\nthree\nFOUR\nfive\nsix\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    commit_at(&repo, "fifth", "2026-01-05T10:00:00Z");
+    repo
+}
+
+/// Each line's full sha, as `git blame --line-porcelain` names it: the oracle
+/// `btv.git.blame` must match line for line. (The plain format shortens a boundary
+/// commit's sha by one character to fit its `^`.)
+fn git_blame_shas(repo: &Path, file: &str, rev: &str) -> Vec<String> {
+    git_out(repo, &["blame", "--line-porcelain", rev, "--", file])
+        .lines()
+        .filter_map(|l| {
+            let sha = l.split(' ').next()?;
+            (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()) && l.contains(' '))
+                .then(|| sha.to_string())
+        })
+        .collect()
+}
+
+/// `btv.git.blame` names, for every line, the commit `git blame` names, across a rename;
+/// the runs cover every line once, in order; and each commit's metadata rides along.
+#[tokio::test]
+async fn blame_matches_git_oracle_across_a_rename() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_blame_repo("git_blame_oracle");
+    let file = repo.join("new.txt");
+    exec_lua(
+        &rpc,
+        &format!(
+            "_G.b = nil\n\
+             btv.git.blame({file:?}):next(function(r) _G.b = r end, function(e) _G.berr = e end)",
+        ),
+    )
+    .await;
+    settle(&rpc, &["_G.b", "_G.berr"]).await;
+    let got = exec_lua(
+        &rpc,
+        "if _G.berr then return 'ERR ' .. _G.berr.message end\n\
+         local out, next_line = {}, 1\n\
+         for _, e in ipairs(_G.b.entries) do\n\
+           assert(e.start == next_line, 'runs leave a gap at ' .. next_line)\n\
+           for i = 1, e.count do out[#out + 1] = e.sha end\n\
+           next_line = e.start + e.count\n\
+         end\n\
+         return table.concat(out, ' ')",
+    )
+    .await;
+    let want = git_blame_shas(&repo, "new.txt", "HEAD").join(" ");
+    assert_eq!(got.as_str(), Some(want.as_str()));
+    assert_eq!(
+        exec_lua(&rpc, "return _G.b.text").await.as_str(),
+        Some("ONE\nTWO\nthree\nFOUR\nfive\nsix\n")
+    );
+    // The lines written before the rename name the old path in their commit.
+    assert_eq!(
+        exec_lua(
+            &rpc,
+            "for _, e in ipairs(_G.b.entries) do if e.start == 2 then return e.file end end",
+        )
+        .await
+        .as_str(),
+        Some("old.txt")
+    );
+    assert_eq!(
+        exec_lua(&rpc, "return _G.b.entries[1].file").await.as_str(),
+        Some("new.txt")
+    );
+    // Metadata for the commit of line 2 ("second"), keyed by sha.
+    let meta = exec_lua(
+        &rpc,
+        "local sha\n\
+         for _, e in ipairs(_G.b.entries) do if e.start == 2 then sha = e.sha end end\n\
+         local c = _G.b.commits[sha]\n\
+         return table.concat({ c.author, c.email, c.summary, tostring(c.time), #c.parents }, '|')",
+    )
+    .await;
+    assert_eq!(
+        meta.as_str(),
+        Some("Ana Autora|ana@bemtvi|second|1767348000|1")
+    );
+}
+
+/// `opts.rev` blames the file as it was at that revision, and its text is that version.
+#[tokio::test]
+async fn blame_at_an_older_revision() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_blame_repo("git_blame_rev");
+    let file = repo.join("new.txt");
+    exec_lua(
+        &rpc,
+        &format!(
+            "_G.b = nil\n\
+             btv.git.blame({file:?}, {{ rev = 'HEAD~1' }}):next(function(r) _G.b = r end, function(e) _G.berr = e end)",
+        ),
+    )
+    .await;
+    settle(&rpc, &["_G.b", "_G.berr"]).await;
+    assert_eq!(
+        exec_lua(&rpc, "return _G.b and _G.b.text").await.as_str(),
+        Some("one\nTWO\nthree\nFOUR\nfive\nsix\n")
+    );
+    let got = exec_lua(
+        &rpc,
+        "local out = {}\n\
+         for _, e in ipairs(_G.b.entries) do for i = 1, e.count do out[#out + 1] = e.sha end end\n\
+         return table.concat(out, ' ')",
+    )
+    .await;
+    let want = git_blame_shas(&repo, "new.txt", "HEAD~1").join(" ");
+    assert_eq!(got.as_str(), Some(want.as_str()));
+}
+
+/// A file with no version at the revision, and a revision that doesn't resolve, both
+/// reject `ENOENT` naming what's missing.
+#[tokio::test]
+async fn blame_rejects_a_missing_file_or_revision() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_blame_repo("git_blame_missing");
+    let untracked = repo.join("untracked.txt");
+    std::fs::write(&untracked, "x\n").unwrap();
+    let file = repo.join("new.txt");
+    exec_lua(
+        &rpc,
+        &format!(
+            "_G.e1, _G.e2 = nil, nil\n\
+             btv.git.blame({untracked:?}):next(nil, function(e) _G.e1 = e end)\n\
+             btv.git.blame({file:?}, {{ rev = 'no-such-branch' }}):next(nil, function(e) _G.e2 = e end)",
+        ),
+    )
+    .await;
+    settle(&rpc, &["_G.e1 and _G.e2"]).await;
+    assert_eq!(
+        exec_lua(&rpc, "return _G.e1.code .. ' ' .. tostring(_G.e1.message:find('untracked.txt', 1, true) ~= nil)")
+            .await
+            .as_str(),
+        Some("ENOENT true")
+    );
+    assert_eq!(
+        exec_lua(&rpc, "return _G.e2.code .. ' ' .. tostring(_G.e2.message:find('no-such-branch', 1, true) ~= nil)")
+            .await
+            .as_str(),
+        Some("ENOENT true")
+    );
+}
+
+/// `btv.git.commit` reads a commit's metadata: the parent chain, the summary and whole
+/// message, and the author time `git log` reports.
+#[tokio::test]
+async fn commit_reads_metadata() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_blame_repo("git_commit_meta");
+    let first = git_out(&repo, &["rev-parse", "HEAD~4"]);
+    let second = git_out(&repo, &["rev-parse", "HEAD~3"]);
+    let time = git_out(&repo, &["log", "-1", "--format=%at", "HEAD~3"]);
+    exec_lua(
+        &rpc,
+        &format!(
+            "_G.c1, _G.c2, _G.cerr = nil, nil, nil\n\
+             btv.git.commit({repo:?}, 'HEAD~3'):next(function(r) _G.c2 = r end, function(e) _G.cerr = e end)\n\
+             btv.git.commit({repo:?}, {first:?}):next(function(r) _G.c1 = r end, function(e) _G.cerr = e end)",
+        ),
+    )
+    .await;
+    settle(&rpc, &["_G.c1 and _G.c2", "_G.cerr"]).await;
+    assert_eq!(
+        exec_lua(
+            &rpc,
+            "local c = _G.c2\n\
+             return table.concat({ c.sha, c.parents[1], #c.parents, c.summary, c.message, c.time, c.author }, '|')",
+        )
+        .await
+        .as_str(),
+        Some(format!("{second}|{first}|1|second|second\n\nwith a body\n|{time}|Ana Autora").as_str())
+    );
+    assert_eq!(
+        exec_lua(&rpc, "return #_G.c1.parents").await.as_u64(),
+        Some(0)
+    );
+    exec_lua(
+        &rpc,
+        &format!("btv.git.commit({repo:?}, 'nope'):next(nil, function(e) _G.cerr2 = e end)"),
+    )
+    .await;
+    settle(&rpc, &["_G.cerr2"]).await;
+    assert_eq!(
+        exec_lua(&rpc, "return _G.cerr2.code").await.as_str(),
+        Some("ENOENT")
+    );
+}
+
+/// `btv.git.show` reads the index too: `":2"` / `":3"` / `":1"` are a conflicted file's
+/// ours / theirs / base stages, and `""` a clean file's staged version (stage 0).
+#[tokio::test]
+async fn show_reads_index_stages_of_a_conflict() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_show_stages");
+    git(&repo, &["checkout", "-q", "-b", "theirs"]);
+    commit_file(&repo, "file.txt", "a\nTHEIRS\nc\n", "theirs");
+    git(&repo, &["checkout", "-q", "main"]);
+    commit_file(&repo, "file.txt", "a\nOURS\nc\n", "ours");
+    // The merge stops on the conflict; that's the state under test.
+    let _ = Command::new("git")
+        .args(["merge", "-q", "theirs"])
+        .current_dir(&repo)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_COMMITTER_NAME", "bemtvi test")
+        .env("GIT_COMMITTER_EMAIL", "test@bemtvi")
+        .output()
+        .expect("spawn git");
+    std::fs::write(repo.join("clean.txt"), "staged\n").unwrap();
+    git(&repo, &["add", "clean.txt"]);
+    std::fs::write(repo.join("clean.txt"), "worktree\n").unwrap();
+    let file = repo.join("file.txt");
+    let clean = repo.join("clean.txt");
+    exec_lua(
+        &rpc,
+        &format!(
+            "_G.st = {{}}\n\
+             for _, rev in ipairs({{ ':1', ':2', ':3' }}) do\n\
+               btv.git.show({file:?}, rev):next(function(r) _G.st[rev] = r end, function(e) _G.st[rev] = 'ERR ' .. e.message end)\n\
+             end\n\
+             btv.git.show({clean:?}, ''):next(function(r) _G.st.zero = r end, function(e) _G.st.zero = 'ERR ' .. e.message end)",
+        ),
+    )
+    .await;
+    settle(
+        &rpc,
+        &["_G.st[':1'] and _G.st[':2'] and _G.st[':3'] and _G.st.zero"],
+    )
+    .await;
+    let got = exec_lua(
+        &rpc,
+        "return table.concat({ _G.st[':1'], _G.st[':2'], _G.st[':3'], _G.st.zero }, '|')",
+    )
+    .await;
+    assert_eq!(
+        got.as_str(),
+        Some("a\nb\nc\n|a\nOURS\nc\n|a\nTHEIRS\nc\n|staged\n")
+    );
+}

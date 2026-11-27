@@ -11,7 +11,7 @@
 //! this crate is the native-only engine that turns a job into gix calls. It never
 //! runs in a serverless-web session — that rejects loud upstream (no in-browser git).
 //!
-//! The read verbs are `discover`/`head`/`show`/`diff_file`/`status`; the mutation /
+//! The read verbs are `discover`/`head`/`show`/`diff_file`/`status`/`blame`/`commit`; the mutation /
 //! network verbs are `clone`/`checkout`/`fetch`/`pull`/`submodule_update` — the
 //! plugin-manager backing. gix has no one-call `clone --filter` (partial clone — shallow
 //! `depth` substitutes), `submodule update`, or `reset --hard`, so those are hand-rolled
@@ -29,7 +29,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use bemtvi_lua::{GitError, GitHunk, GitJob, GitStatusEntry, GitValue};
+use bemtvi_lua::{
+    GitBlameEntry, GitCommitInfo, GitError, GitHunk, GitJob, GitStatusEntry, GitValue,
+};
 
 /// Run one [`GitJob`] against the on-disk repository discovered from its path.
 /// Pure and synchronous; every error is shaped into a `{ code, message }`
@@ -61,6 +63,8 @@ pub fn run_git_job(job: &GitJob) -> Result<GitValue, GitError> {
             *merge_base,
             *mtime,
         ),
+        GitJob::Blame { file, rev } => blame(file, rev.as_deref().unwrap_or("HEAD")),
+        GitJob::Commit { path, rev } => commit(path, rev),
         GitJob::Clone {
             url,
             dir,
@@ -460,6 +464,86 @@ fn show(file: &str, rev: &str) -> Result<GitValue, GitError> {
         .peel_to_kind(gix::object::Kind::Blob)
         .map_err(|e| err("ENOENT", format!("{rel} at {rev} is not a file: {e}")))?;
     Ok(GitValue::Bytes(blob.data.clone()))
+}
+
+/// `btv.git.blame` — who last changed each line of `file` as it is at `rev`. Follows
+/// renames (gix's default rewrite detection), so lines older than a `git mv` name the
+/// commit that wrote them, under their old path. A file with no version at `rev`
+/// rejects `ENOENT`, as `show` does.
+fn blame(file: &str, rev: &str) -> Result<GitValue, GitError> {
+    use gix::bstr::ByteSlice;
+    let repo = open(file)?;
+    let root = workdir(&repo)?;
+    let rel = repo_relative(&root, file)?;
+    let commit = resolve_commit(&repo, rev)?;
+    // The same "no such file at rev" answer `show` gives, before gix's own error (which
+    // doesn't tell a missing path from a real failure).
+    let spec = format!("{rev}:{rel}");
+    repo.rev_parse_single(spec.as_str())
+        .map_err(|e| err("ENOENT", format!("no {rev} version of {rel}: {e}")))?;
+    let options = gix::repository::blame_file::Options {
+        rewrites: Some(gix::diff::Rewrites::default()),
+        ..Default::default()
+    };
+    let outcome = repo
+        .blame_file(rel.as_bytes().as_bstr(), commit, options)
+        .map_err(|e| egit(&format!("blame {rel} at {rev}"), e))?;
+    let mut commits = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut entries = Vec::with_capacity(outcome.entries.len());
+    for e in &outcome.entries {
+        if seen.insert(e.commit_id) {
+            commits.push(commit_info(&repo, e.commit_id)?);
+        }
+        entries.push(GitBlameEntry {
+            start: e.start_in_blamed_file + 1,
+            count: e.len.get(),
+            orig_start: e.start_in_source_file + 1,
+            sha: e.commit_id.to_string(),
+            file: e
+                .source_file_name
+                .as_ref()
+                .map_or_else(|| rel.clone(), |n| n.to_str_lossy().into_owned()),
+        });
+    }
+    Ok(GitValue::Blame {
+        text: outcome.blob,
+        entries,
+        commits,
+    })
+}
+
+/// `btv.git.commit` — `rev`'s commit metadata. `rev` is anything rev-parse takes that
+/// peels to a commit (a sha, a branch, `HEAD~2`); one that doesn't rejects `ENOENT`.
+fn commit(path: &str, rev: &str) -> Result<GitValue, GitError> {
+    let repo = open(path)?;
+    let id = resolve_commit(&repo, rev)?;
+    Ok(GitValue::Commit(commit_info(&repo, id)?))
+}
+
+/// A commit's metadata as [`GitCommitInfo`]. Names and messages are decoded lossily: a
+/// commit in a legacy encoding still shows, with replacement characters.
+fn commit_info(repo: &gix::Repository, id: gix::ObjectId) -> Result<GitCommitInfo, GitError> {
+    let c = repo.find_commit(id).map_err(|e| egit("read commit", e))?;
+    let author = c.author().map_err(|e| egit("read commit author", e))?;
+    let time = author
+        .time()
+        .map_err(|e| egit("read commit time", e))?
+        .seconds;
+    let message = c.message_raw_sloppy().to_string();
+    let summary = c
+        .message()
+        .map(|m| m.summary().to_string())
+        .unwrap_or_else(|_| message.lines().next().unwrap_or("").to_string());
+    Ok(GitCommitInfo {
+        sha: id.to_string(),
+        parents: c.parent_ids().map(|p| p.to_string()).collect(),
+        author: author.name.to_string().trim().to_string(),
+        email: author.email.to_string().trim().to_string(),
+        time,
+        summary,
+        message,
+    })
 }
 
 /// `btv.git.diff_file` — `file` against its blob at `rev` (default `HEAD`), or at the

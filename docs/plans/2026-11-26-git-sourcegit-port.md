@@ -1,6 +1,6 @@
 # Git views from the SourceGit code view, in bemtvi-git
 
-Status: phases 1-3 done (2026-11-27)
+Status: phases 1-4 done (2026-11-27)
 
 ## Goal
 
@@ -144,7 +144,13 @@ moved to `sync.lua`, shared with the diff view, and `<C-o>` on a conflicted file
   right-click menu group holds the choices.
 - When the last conflict is resolved, say so. Saving and `git add` stay the user's job.
 
-### Phase 4: blame and show, `:GitBlame` and `:GitShow`
+### Phase 4: blame and show, `:GitBlame` and `:GitShow` (done)
+
+Done as planned, with no core change: blame's `commits` carry each commit's parents,
+so `btv.git.commit` wasn't needed by the view after all (it stays, as a general read).
+`gb` on the commit that created the file says there is nothing before it, rather than
+failing to blame a path that didn't exist.
+
 
 - `:GitBlame [file]`: the file at `HEAD` (or a rev) in a read-only view, with
   `gutter_text` headings (sha, author fitted by display width, time) on each run of a

@@ -1058,10 +1058,12 @@ pub(crate) fn install_vim(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Resu
     let sh = shared.clone();
     view.set(
         "_mount_split",
-        lua.create_function(move |_, (id, vertical): (u64, bool)| {
-            sh.borrow_mut()
-                .view_ops
-                .push(ViewOp::MountSplit { id, vertical });
+        lua.create_function(move |_, (id, vertical, after): (u64, bool, Option<bool>)| {
+            sh.borrow_mut().view_ops.push(ViewOp::MountSplit {
+                id,
+                vertical,
+                after: after.unwrap_or(false),
+            });
             Ok(())
         })?,
     )?;

@@ -294,6 +294,14 @@ pub struct ExtmarkMirror {
     /// optional group so an absent group reads back `nil`, not a `null` sentinel.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gutter_text: Option<Vec<Vec<String>>>,
+    /// The virtual lines (`virt_lines`), each a list of `[text]` / `[text, hl_group]`
+    /// chunks, and whether they sit above the line (`virt_lines_above`) — round-tripped
+    /// like the signs, so a details read after the tick still sees what the mark draws
+    /// (a plugin reading back its own alignment fillers found them gone).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub virt_lines: Option<Vec<Vec<Vec<String>>>>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub virt_lines_above: bool,
     /// Anchor gravity — round-tripped so a `get_extmarks(details=true)` after the tick
     /// surfaces the same flags the write-through stored. Only the *non-default* value
     /// rides the wire (start defaults right-gravity `true`, end defaults left-gravity,

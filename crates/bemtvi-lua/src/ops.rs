@@ -115,9 +115,15 @@ pub enum ViewOp {
         side: String,
         size: Option<u64>,
     },
-    /// `v:mount{ split = "vsplit" | "split" }` — show view `id` in a new split of the
-    /// main editor area and focus it (`vertical` for `vsplit`).
-    MountSplit { id: u64, vertical: bool },
+    /// `v:mount{ split = "vsplit" | "split" | "left" | "right" | "above" | "below" }` —
+    /// show view `id` in a new split of the main editor area and focus it (`vertical` for
+    /// a side-by-side split; `after` puts the view right of / below the current window
+    /// instead of vim's default left of / above).
+    MountSplit {
+        id: u64,
+        vertical: bool,
+        after: bool,
+    },
     /// `v:mount{ tab = true }` — show view `id` as the sole window of a fresh tab page
     /// and focus it (no split, no leftover empty window). Closing it closes the tab.
     MountTab { id: u64 },

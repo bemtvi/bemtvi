@@ -2326,6 +2326,11 @@ local function extmark_row(m)
     decoration = decoration or {}
     decoration.gutter_text = m.gutter_text
   end
+  if m.virt_lines ~= nil then
+    decoration = decoration or {}
+    decoration.virt_lines = m.virt_lines
+    decoration.virt_lines_above = m.virt_lines_above == true or nil
+  end
   return {
     row = m.row,
     col = m.col,

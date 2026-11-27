@@ -2138,3 +2138,61 @@ async fn mount_here_after_closing_in_the_same_chunk() {
     assert_eq!(shown.as_str(), Some("c"));
     assert_eq!(win_count(&rpc).await, 1);
 }
+
+/// The `x` of the window whose first painted line is `first`, from a redraw.
+fn window_x(map: &[(Value, Value)], first: &str) -> Option<u64> {
+    map_get(map, "windows")?.as_array()?.iter().find_map(|w| {
+        let Value::Map(w) = w else { return None };
+        let lines = map_get(w, "lines")?.as_array()?;
+        if lines.first()?.as_str()? != first {
+            return None;
+        }
+        let Value::Map(rect) = map_get(w, "rect")? else {
+            return None;
+        };
+        map_get(rect, "x")?.as_u64()
+    })
+}
+
+/// `split = "right"` puts the view right of the current window (vim's `:vsplit` opens
+/// on the left, as `"vsplit"` and `"left"` still do), and the view takes the focus. A
+/// plugin showing something beside the user's buffer keeps that buffer where it was.
+/// An unknown keyword is refused.
+#[tokio::test]
+async fn view_mounts_right_of_the_current_window() {
+    let (rpc, mut incoming) = start().await;
+    feed_sync(&rpc, "imain<Esc>").await;
+    exec_lua(
+        &rpc,
+        r#"vw = btv.view.create{}
+           vw:set_lines{ "one", "two" }
+           vw:mount{ split = "right" }"#,
+    )
+    .await;
+    assert_eq!(win_count(&rpc).await, 2, "the split added a window");
+    assert_eq!(
+        lines(&rpc).await,
+        vec!["one", "two"],
+        "the view has the focus"
+    );
+    let map = latest(&mut incoming);
+    let (main, view) = (window_x(&map, "main"), window_x(&map, "one"));
+    assert!(
+        matches!((main, view), (Some(m), Some(v)) if v > m),
+        "the view is right of the buffer: main x {main:?}, view x {view:?}"
+    );
+    let refused = exec_lua(
+        &rpc,
+        r#"local said
+           local notify = btv.notify
+           btv.notify = function(m) said = m end
+           btv.view.create{}:mount{ split = "sideways" }
+           btv.notify = notify
+           return said"#,
+    )
+    .await;
+    assert!(
+        refused.as_str().is_some_and(|s| s.contains("sideways")),
+        "{refused:?}"
+    );
+}

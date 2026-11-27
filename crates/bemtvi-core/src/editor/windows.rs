@@ -1056,12 +1056,23 @@ fn layout_node(
 /// window first (the top/left, which takes focus) and the old window second.
 /// Returns `false` if `target` is not in the tree. The sizes start equal, so the
 /// split is even (vim's default); manual resize is a later phase.
-fn split_leaf(node: &mut Node, target: WindowId, dir: SplitDir, new_id: WindowId) -> bool {
+fn split_leaf(
+    node: &mut Node,
+    target: WindowId,
+    dir: SplitDir,
+    new_id: WindowId,
+    after: bool,
+) -> bool {
     match node {
         Node::Leaf(id) if *id == target => {
+            let children = if after {
+                vec![Node::Leaf(target), Node::Leaf(new_id)]
+            } else {
+                vec![Node::Leaf(new_id), Node::Leaf(target)]
+            };
             *node = Node::Split {
                 dir,
-                children: vec![Node::Leaf(new_id), Node::Leaf(target)],
+                children,
                 sizes: vec![1, 1],
             };
             true
@@ -1069,7 +1080,7 @@ fn split_leaf(node: &mut Node, target: WindowId, dir: SplitDir, new_id: WindowId
         Node::Leaf(_) => false,
         Node::Split { children, .. } => children
             .iter_mut()
-            .any(|c| split_leaf(c, target, dir, new_id)),
+            .any(|c| split_leaf(c, target, dir, new_id, after)),
     }
 }
 
@@ -2465,7 +2476,13 @@ impl Editor {
         } else {
             self.windows.current
         };
-        split_leaf(&mut self.windows.root, target, SplitDir::Horizontal, id);
+        split_leaf(
+            &mut self.windows.root,
+            target,
+            SplitDir::Horizontal,
+            id,
+            false,
+        );
         self.relayout();
         self.ensure_visible();
     }
@@ -2547,6 +2564,12 @@ impl Editor {
     /// the new top/left window as vim's `:split` / `:vsplit` do. Both windows
     /// then show the same view position; the old one keeps it via its stash.
     pub(crate) fn split(&mut self, dir: SplitDir) {
+        self.split_placed(dir, false);
+    }
+
+    /// [`split`](Self::split), with the new window placed `after` the current one (right
+    /// of it, or below) instead of vim's left / above. The new window still takes focus.
+    pub(crate) fn split_placed(&mut self, dir: SplitDir, after: bool) {
         let (stash, sel) = self.caret_to_stash();
         let cursor = self.cursor;
         let top = self.top;
@@ -2594,7 +2617,7 @@ impl Editor {
                 ..WindowTree::tiled_window(buffer, cursor, top, leftcol)
             },
         );
-        split_leaf(&mut self.windows.root, cur, dir, new_id);
+        split_leaf(&mut self.windows.root, cur, dir, new_id, after);
         self.windows.current = new_id;
         // The new window *inherited* `buffer` rather than being assigned it — the fact
         // the server's `BufWinEnter` diff needs to tell a bare `:split` (displays nothing

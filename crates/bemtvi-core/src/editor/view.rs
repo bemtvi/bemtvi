@@ -208,10 +208,13 @@ impl Editor {
         }
     }
 
-    /// `v:mount{ split = "vsplit" | "split" }` — show view `id` in a new split of
-    /// the main editor area (vertical for `vsplit`, horizontal otherwise) and focus
-    /// it. A no-op for an unknown id.
-    pub fn mount_view_split(&mut self, id: u64, vertical: bool) {
+    /// `v:mount{ split = … }` — show view `id` in a new split of the main editor area
+    /// (vertical for a side-by-side split, horizontal otherwise) and focus it. The new
+    /// window opens left of / above the current one, as vim's `:vsplit` / `:split`, or,
+    /// with `after`, right of / below it: a plugin keeping the user's window where it is
+    /// (bemtvi-git's `:GitDiffSplit` puts the base on the right of the buffer). A no-op
+    /// for an unknown id.
+    pub fn mount_view_split(&mut self, id: u64, vertical: bool, after: bool) {
         let Some(buf) = self.view_buffer(id) else {
             return;
         };
@@ -223,7 +226,7 @@ impl Editor {
         } else {
             SplitDir::Horizontal
         };
-        self.split(dir);
+        self.split_placed(dir, after);
         let win = self.current_window_id();
         self.set_window_buffer(win, buf);
         if let Some(v) = self.views.get_mut(&id) {

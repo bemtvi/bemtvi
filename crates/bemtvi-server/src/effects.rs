@@ -322,6 +322,19 @@ fn extmark_mirror_row(
             })
             .collect()
     });
+    let chunks = |line: &Vec<bemtvi_core::VirtChunk>| -> Vec<Vec<String>> {
+        line.iter()
+            .map(|c| {
+                std::iter::once(c.text.clone())
+                    .chain(c.hl_group.clone())
+                    .collect()
+            })
+            .collect()
+    };
+    let virt_lines = d
+        .filter(|d| !d.virt_lines.is_empty())
+        .map(|d| d.virt_lines.iter().map(chunks).collect());
+    let virt_lines_above = d.is_some_and(|d| d.virt_lines_above);
     ExtmarkMirror {
         ns,
         id: m.id,
@@ -337,6 +350,8 @@ fn extmark_mirror_row(
         line_fill_hl,
         line_hl_group,
         gutter_text,
+        virt_lines,
+        virt_lines_above,
         right_gravity: m.right_gravity,
         end_right_gravity: m.end_right_gravity,
     }
@@ -946,7 +961,11 @@ impl EditHost {
                     self.editor
                         .mount_view_dock(id, &side, size.map(|s| s as usize))
                 }
-                ViewOp::MountSplit { id, vertical } => self.editor.mount_view_split(id, vertical),
+                ViewOp::MountSplit {
+                    id,
+                    vertical,
+                    after,
+                } => self.editor.mount_view_split(id, vertical, after),
                 ViewOp::MountTab { id } => self.editor.mount_view_tab(id),
                 ViewOp::MountFloat {
                     id,

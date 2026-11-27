@@ -351,6 +351,17 @@ function View:set_decor(ns, marks)
   return self
 end
 
+-- The split-mount keywords: which way the window splits, and whether the view lands
+-- after the current window (right of / below it) rather than vim's left / above.
+local SPLITS = {
+  vsplit = { vertical = true, after = false },
+  left = { vertical = true, after = false },
+  right = { vertical = true, after = true },
+  split = { vertical = false, after = false },
+  above = { vertical = false, after = false },
+  below = { vertical = false, after = true },
+}
+
 -- The float-mount config keywords, validated here so the native bridge can trust the
 -- strings (the same closed sets `btv._open_win` enforces). `relative` is what the float
 -- positions against; `anchor` is its pinned corner; `border` is the frame style.
@@ -362,7 +373,9 @@ local FLOAT_BORDER =
 -- `:mount(opts)` — show the view. `opts.dock = "left"|"right"|"top"|"bottom"` mounts it in
 -- that dock (`opts.size` columns/rows); `opts.tab = true` mounts it as the sole window of
 -- a fresh tab page (no split — the view fills the tab; closing it closes the tab);
--- `opts.split = "vsplit"|"split"` mounts it in a split of the main editor area;
+-- `opts.split = "vsplit"|"split"` mounts it in a split of the main editor area, left of
+-- / above the current window as vim splits; `"left"`/`"right"`/`"above"`/`"below"` say
+-- which side (`"right"` keeps the current window on the left);
 -- `opts.here = true` mounts it in the current window, in place of what that shows (no new
 -- window or tab: `:q` of a sole window quits the editor);
 -- `opts.float = { … }` mounts it in a floating window. Mounting focuses the view.
@@ -392,7 +405,15 @@ function View:mount(opts)
   elseif opts.here then
     btv.view._mount_here(self.id)
   elseif opts.split then
-    btv.view._mount_split(self.id, opts.split ~= "split")
+    local split = SPLITS[opts.split]
+    if not split then
+      return btv.notify(
+        "btv.view:mount{ split }: expected vsplit, split, left, right, above or below, got "
+          .. tostring(opts.split),
+        4
+      )
+    end
+    btv.view._mount_split(self.id, split.vertical, split.after)
   elseif opts.float then
     local f = opts.float
     local relative = f.relative or "editor"

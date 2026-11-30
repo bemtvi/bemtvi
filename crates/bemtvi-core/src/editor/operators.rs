@@ -413,6 +413,10 @@ impl Editor {
         self.delete_range(lo, hi);
         self.buffer_mut().normalize();
         if whole_buffer {
+            // The removal took every line, which enters the "no lines" state; but a
+            // change keeps the line it reopens (vim writes it as one byte), so leave
+            // that state as the insert below would have.
+            self.buffer_mut().no_lines = false;
             self.cursor.line = 0;
             self.cursor.col = 0;
             return;

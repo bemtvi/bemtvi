@@ -92,3 +92,55 @@ fn submodule_update_refuses_a_path_through_a_symlink() {
         let _ = std::fs::remove_dir_all(&base);
     }
 }
+
+/// The path check refuses only what could escape the worktree. A name that is a
+/// device only on Windows (`aux`, `con`, `nul`) is an ordinary directory elsewhere, and
+/// git clones a submodule there; so must this, nested submodules included.
+#[cfg(not(windows))]
+#[test]
+fn submodule_update_accepts_a_windows_device_name_off_windows() {
+    let base = std::env::temp_dir().join(format!("bemtvi-gitsmaux-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (leaf, mid, top) = (base.join("leaf"), base.join("mid"), base.join("top"));
+    for d in [&leaf, &mid, &top] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    if !git(&leaf, &["init", "-q", "-b", "main"]) {
+        eprintln!("skip: the `git` CLI is not available");
+        return;
+    }
+    std::fs::write(leaf.join("payload.txt"), "leaf\n").unwrap();
+    assert!(git(&leaf, &["add", "-A"]) && git(&leaf, &["commit", "-qm", "leaf"]));
+    let add = |dir: &Path, url: &Path, at: &str| {
+        assert!(git(dir, &["init", "-q", "-b", "main"]));
+        let url = url.to_string_lossy().into_owned();
+        assert!(git(
+            dir,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                &url,
+                at
+            ]
+        ));
+        assert!(git(dir, &["commit", "-qm", "add"]));
+    };
+    add(&mid, &leaf, "deps/aux");
+    add(&top, &mid, "lib/con");
+    for pass in ["first", "second"] {
+        bemtvi_git::run_git_job(&GitJob::SubmoduleUpdate {
+            dir: top.to_string_lossy().into_owned(),
+            init: true,
+            recursive: true,
+        })
+        .unwrap_or_else(|e| panic!("{pass} update: {e:?}"));
+    }
+    assert_eq!(
+        std::fs::read_to_string(top.join("lib/con/deps/aux/payload.txt")).unwrap(),
+        "leaf\n"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}

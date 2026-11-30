@@ -303,15 +303,27 @@ impl EditHost {
                 // filename expansion `:edit` does (`-complete=file` implies it in vim):
                 // `%`/`#` (with modifiers), `\%` literal, and E499 — the command not run
                 // — for a `%` with no name to substitute.
+                // `opts.fargs` splits the typed words first and expands each, so a
+                // name that expands to (or was typed with an escaped) space stays one
+                // argument.
                 let expanded;
+                let mut fargs = None;
                 let args = match self.lua.user_command_expands_files(base, cur_buf) {
-                    Ok(true) => match self.editor.expand_file_arg_or_echo(args) {
-                        Some(a) => {
-                            expanded = a;
-                            expanded.as_str()
+                    Ok(true) => {
+                        let Some(a) = self.editor.expand_file_arg_or_echo(args) else {
+                            return;
+                        };
+                        let mut words = Vec::new();
+                        for word in split_unescaped_words(args) {
+                            let Some(w) = self.editor.expand_file_arg_or_echo(word) else {
+                                return;
+                            };
+                            words.push(w);
                         }
-                        None => return,
-                    },
+                        fargs = Some(words);
+                        expanded = a;
+                        expanded.as_str()
+                    }
                     Ok(false) => args,
                     Err(e) => {
                         self.editor
@@ -319,10 +331,15 @@ impl EditHost {
                         return;
                     }
                 };
-                if let Err(e) =
-                    self.lua
-                        .run_user_command_bang(base, args, cur_buf, bang, range, cursor_line)
-                {
+                if let Err(e) = self.lua.run_user_command_bang(
+                    base,
+                    args,
+                    fargs.as_deref(),
+                    cur_buf,
+                    bang,
+                    range,
+                    cursor_line,
+                ) {
                     self.editor
                         .echo(format!("E5108: Error executing command {base}: {e}"));
                 }
@@ -1051,4 +1068,27 @@ pub(crate) fn expand_cd_arg(arg: &str) -> PathBuf {
         }
     }
     PathBuf::from(arg)
+}
+
+/// Split a command argument into its words at whitespace a backslash doesn't escape
+/// (`a\ b c` is `a\ b` and `c`), keeping each word's escapes for the filename
+/// expansion that follows to resolve. The word boundaries vim's `<f-args>` draws.
+fn split_unescaped_words(arg: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    let mut start = None;
+    let mut escaped = false;
+    for (i, c) in arg.char_indices() {
+        if c.is_whitespace() && !escaped {
+            if let Some(s) = start.take() {
+                words.push(&arg[s..i]);
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    if let Some(s) = start {
+        words.push(&arg[s..]);
+    }
+    words
 }

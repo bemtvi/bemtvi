@@ -16,7 +16,9 @@
 //   (5) btv.git.status carries its `ignored` OPT-IN over the wire — off, no `!!` entries; on, the
 //       ignored file and the collapsed ignored directory both arrive;
 //   (9) btv.git.blame and btv.git.commit return the daemon's history over the wire;
-//  (10) btv.git.show's merge_base flag reaches the daemon.
+//  (10) btv.git.show's merge_base flag reaches the daemon;
+//  (11) btv.git.diff_file's `binary` flag (from disk and from sent text) and btv.git.blame's
+//       `previous_file` (a rename's source; nil for the adding commit) cross the wire.
 //
 // Prereqs: ./build.sh (dist/eh.mjs + eh.wasm + vendor/msgpack), `cargo build -p bemtvi`
 // (target/debug/bemtvi), a Chromium for Playwright, and `git` on PATH. Run: node verify-git-op.mjs
@@ -107,6 +109,20 @@ writeFileSync(join(root, "noise.log"), "noise\n");
 mkdirSync(join(root, "build"), { recursive: true });
 writeFileSync(join(root, "build", "a.o"), "x");
 writeFileSync(join(root, "build", "b.o"), "x");
+// A second repo for (11): a binary file changed in the worktree, and a file renamed (with an
+// edit) in its second commit, so blame has a run whose `previous_file` is the old name.
+const repo2 = mkdtempSync(join(tmpdir(), "bemtvi-gitop2-"));
+git(repo2, ["init", "-q", "-b", "main"]);
+const longLines = Array.from({ length: 10 }, (_, i) => `line number ${i + 1} of the file`);
+writeFileSync(join(repo2, "a.txt"), longLines.join("\n") + "\n");
+writeFileSync(join(repo2, "bin.dat"), Buffer.from("head\0one\n"));
+git(repo2, ["add", "-A"]);
+git(repo2, ["commit", "-q", "-m", "one"]);
+git(repo2, ["mv", "a.txt", "b.txt"]);
+writeFileSync(join(repo2, "b.txt"), longLines.map((l, i) => (i === 1 ? "renamed here" : l)).join("\n") + "\n");
+git(repo2, ["add", "-A"]);
+git(repo2, ["commit", "-q", "-m", "two"]);
+writeFileSync(join(repo2, "bin.dat"), Buffer.from("head\0two\nthree\n"));
 // A non-repo directory (outside the repo) for the ENOREPO reject.
 const noRepo = mkdtempSync(join(tmpdir(), "bemtvi-norepo-"));
 // A fresh (non-existent) destination the browser will clone the daemon repo INTO, over the
@@ -328,6 +344,31 @@ try {
   check("btv.git.show { merge_base } reads the fork point over the wire",
     String(mb).includes("a/b/c/|SIDE/"), `show=${JSON.stringify(mb)}`);
 
+  // ── 11. diff_file's `binary` and blame's `previous_file` cross the wire ─────────────────
+  // Without the 8th diff element a browser session reads a changed binary file as "no
+  // change"; without the 6th blame element it cannot follow a rename to the parent.
+  await luaResult(page, `_G.__bp = nil
+     btv.async(function()
+       local disk = btv.await(btv.git.diff_file("${repo2}", "${join(repo2, "bin.dat")}"))
+       local sent = btv.await(btv.git.diff_file("${repo2}", "${join(repo2, "b.txt")}", { text = "x\\0y\\n" }))
+       local plain = btv.await(btv.git.diff_file("${repo2}", "${join(repo2, "b.txt")}", { text = "x\\n" }))
+       local b = btv.await(btv.git.blame("${join(repo2, "b.txt")}"))
+       local runs = {}
+       for _, e in ipairs(b.entries) do
+         runs[#runs + 1] = e.start .. ":" .. b.commits[e.sha].summary .. ":" .. e.file .. "<" .. tostring(e.previous_file)
+       end
+       _G.__bp = tostring(disk.binary) .. "/" .. #disk.hunks .. "|" .. tostring(sent.binary) .. "|"
+         .. tostring(plain.binary) .. "/" .. #plain.hunks .. "|" .. table.concat(runs, ",")
+     end)():catch(function(e) _G.__bp = "err:" .. tostring(e.code or e) .. ":" .. tostring(e.message) end)
+     return 1`);
+  const bp = String(await until(page,
+    () => window.__bemtvi.execLua("return tostring(_G.__bp)").then((r) => r.result),
+    (v) => /\|.*\||err:/.test(String(v)), 15000));
+  check("btv.git.diff_file's `binary` crosses the wire (disk and sent text; false for text)",
+    bp.includes("true/0|true|false/1|"), `got=${JSON.stringify(bp)}`);
+  check("btv.git.blame's `previous_file` crosses the wire (rename source; nil for the adder)",
+    bp.includes("1:one:a.txt<nil") && bp.includes("2:two:b.txt<a.txt"), `got=${JSON.stringify(bp)}`);
+
   await browser.close();
 } catch (e) {
   console.error("verify-git-op error:", e);
@@ -338,6 +379,6 @@ try {
 }
 
 console.log(failures === 0
-  ? "\nALL PASS — browser btv.git runs on a real bemtvi --daemon over WebTransport (head, show-from-object-store, ENOREPO reject, clone, status+ignored, blame, commit)"
+  ? "\nALL PASS — browser btv.git runs on a real bemtvi --daemon over WebTransport (head, show-from-object-store, ENOREPO reject, clone, status+ignored, blame, commit, binary, previous_file)"
   : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

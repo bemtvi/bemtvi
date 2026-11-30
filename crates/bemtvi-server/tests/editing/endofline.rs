@@ -495,3 +495,23 @@ async fn the_noeol_flag_stays_off_buffers_it_would_say_nothing_about() {
         "editor chrome is never an unterminated file, got {status:?}"
     );
 }
+
+#[tokio::test]
+async fn a_linewise_change_of_every_line_leaves_a_line() {
+    // `cc`/`S`/`cG`/`Vc` delete lines and reopen one empty line for the insert: unlike
+    // `dd`/`dG`, the buffer keeps that line, so vim (`nvim -u NONE`) writes it as one
+    // byte even when the change took every line and nothing was typed.
+    for (tag, bytes, keys) in [
+        ("eol_cc_only_line", &b"a\n"[..], "cc<Esc>:w<CR>"),
+        ("eol_S_only_line", &b"a\n"[..], "S<Esc>:w<CR>"),
+        ("eol_cG_every_line", &b"a\nb\n"[..], "ggcG<Esc>:w<CR>"),
+        ("eol_Vc_every_line", &b"a\nb\n"[..], "ggVGc<Esc>:w<CR>"),
+        ("eol_cG_undo_redo", &b"a\nb\n"[..], "ggcG<Esc>u<C-r>:w<CR>"),
+    ] {
+        assert_eq!(
+            round_trip(tag, bytes, keys).await,
+            b"\n",
+            "{keys}: the reopened line is written"
+        );
+    }
+}

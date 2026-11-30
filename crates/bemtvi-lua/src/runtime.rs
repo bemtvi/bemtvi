@@ -5102,10 +5102,16 @@ impl LuaRuntime {
     /// carried no address) and `cursor_line` the 0-based cursor line; the callback's
     /// `opts` gets neovim's 1-based `line1`/`line2` and the address count `range`
     /// (`0` without one, when both lines are the cursor's).
+    ///
+    /// `fargs` is `opts.fargs` when the caller split the words itself (a file-completing
+    /// command expands each word on its own, so an expanded name holding a space stays
+    /// one argument); `None` splits `args` on whitespace.
+    #[allow(clippy::too_many_arguments)]
     pub fn run_user_command_bang(
         &self,
         name: &str,
         args: &str,
+        fargs: Option<&[String]>,
         bufnr: u64,
         bang: bool,
         range: Option<(usize, usize)>,
@@ -5116,10 +5122,12 @@ impl LuaRuntime {
                 let opts = self.lua.create_table()?;
                 opts.set("name", name)?;
                 opts.set("args", args)?;
-                let fargs = self.lua.create_table()?;
-                for (i, a) in args.split_whitespace().enumerate() {
-                    fargs.set(i + 1, a)?;
-                }
+                let fargs = match fargs {
+                    Some(words) => self
+                        .lua
+                        .create_sequence_from(words.iter().map(String::as_str))?,
+                    None => self.lua.create_sequence_from(args.split_whitespace())?,
+                };
                 opts.set("fargs", fargs)?;
                 opts.set("bang", bang)?;
                 let (line1, line2, count) = match range {

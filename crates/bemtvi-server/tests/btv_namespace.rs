@@ -1535,3 +1535,34 @@ async fn a_file_completing_user_command_expands_percent_and_hash() {
         "…and the command does not run"
     );
 }
+
+/// The expansion keeps a file name one argument: `opts.fargs` splits the typed words,
+/// then expands each, so a `%` naming a file with a space in it (or a typed `a\ b`)
+/// is one `farg`, not two halves of a path that doesn't exist.
+#[tokio::test]
+async fn a_file_completing_user_command_keeps_a_spaced_name_one_farg() {
+    let (rpc, _incoming) = start().await;
+    let dir = bemtvi_test_harness::temp_dir("ucmd_space");
+    let file = dir.join("my file.txt");
+    std::fs::write(&file, "a\n").unwrap();
+    exec_lua(
+        &rpc,
+        "_G.got = {}\n\
+         btv.command('UFile', function(o) _G.got[#_G.got + 1] = table.concat(o.fargs, '|') end, \
+           { complete = 'file' })",
+    )
+    .await;
+    let escaped = file.display().to_string().replace(' ', "\\ ");
+    bemtvi_test_harness::command(&rpc, &format!("e {escaped}")).await;
+    for cmd in ["UFile %", "UFile %:t other", "UFile a\\ b c"] {
+        bemtvi_test_harness::command(&rpc, cmd).await;
+    }
+    let got = exec_lua(&rpc, "return table.concat(_G.got, '\\n')").await;
+    let want = [
+        file.display().to_string(),
+        "my file.txt|other".to_string(),
+        "a b|c".to_string(),
+    ]
+    .join("\n");
+    assert_eq!(got.as_str().unwrap_or_default(), want);
+}

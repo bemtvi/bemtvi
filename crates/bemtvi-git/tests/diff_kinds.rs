@@ -176,3 +176,31 @@ fn a_fifo_in_place_of_a_tracked_file_rejects_instead_of_hanging() {
     assert_eq!(e.code, "EIO", "{e:?}");
     let _ = std::fs::remove_dir_all(&repo);
 }
+
+/// A file the `diff` attribute marks binary (`binary`, `-diff`) over
+/// `core.bigFileThreshold` is decided on size and hash like any other big file, not
+/// read whole: the case the threshold exists for (`*.psd binary`). Unreadable here, a
+/// read would reject; the sizes differ, so nothing needs to be read.
+#[cfg(unix)]
+#[test]
+fn a_big_file_marked_binary_is_not_read_whole() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(repo) = repo("bigbinattr") else {
+        return;
+    };
+    std::fs::write(repo.join(".gitattributes"), "*.psd binary\n").unwrap();
+    std::fs::write(repo.join("a.psd"), "x".repeat(100)).unwrap();
+    commit_all(&repo);
+    assert!(git(&repo, &["config", "core.bigFileThreshold", "32"]));
+    std::fs::write(repo.join("a.psd"), "y".repeat(200)).unwrap();
+    std::fs::set_permissions(repo.join("a.psd"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads anything: the probe proves nothing there.
+    if std::fs::read(repo.join("a.psd")).is_ok() {
+        eprintln!("skip: running with permission to read a mode-000 file");
+        let _ = std::fs::remove_dir_all(&repo);
+        return;
+    }
+    assert_eq!(summary(diff_file(&repo, "a.psd", None)), (true, 0, 0, 0, 0));
+    std::fs::set_permissions(repo.join("a.psd"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    let _ = std::fs::remove_dir_all(&repo);
+}

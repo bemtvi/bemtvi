@@ -506,19 +506,49 @@ fn show(file: &str, rev: &str, merge_base: bool) -> Result<GitValue, GitError> {
     } else {
         rev
     };
-    // Resolve `<rev>:<rel>` to a single object and read its bytes. rev_parse handles
-    // the `HEAD:path` navigation syntax; a missing path/rev is the common "no version
-    // at HEAD" case (new / untracked file) — a distinct ENOENT so the caller can tell
-    // it apart from a real git error.
-    let spec = format!("{rev}:{rel}");
-    let id = repo
-        .rev_parse_single(spec.as_str())
-        .map_err(|e| err("ENOENT", format!("no {rev} version of {rel}: {e}")))?;
-    let obj = id.object().map_err(|e| egit("read object", e))?;
-    let blob = obj
-        .peel_to_kind(gix::object::Kind::Blob)
-        .map_err(|e| err("ENOENT", format!("{rel} at {rev} is not a file: {e}")))?;
+    let id = blob_at_rev(&repo, rev, &rel)?;
+    let blob = repo.find_object(id).map_err(|e| egit("read blob", e))?;
     Ok(GitValue::Bytes(blob.detach().data))
+}
+
+/// The blob of `rel` at `rev`, for [`show`]. The revision is resolved on its own and
+/// the path looked up in the tree it names, never joined into one `<rev>:<rel>` spec:
+/// a revision with a `:` of its own (`:/message`, `HEAD^{/fix: it}`) would swallow the
+/// path into its search text. The index forms are the exception, being specs of their
+/// own: `""` is `:<rel>` (stage 0) and `":N"` is `:N:<rel>` (a conflict stage). A
+/// revision that does not resolve, or has no file at `rel`, rejects `ENOENT`.
+fn blob_at_rev(repo: &gix::Repository, rev: &str, rel: &str) -> Result<gix::ObjectId, GitError> {
+    let no_version =
+        |e: &dyn std::fmt::Display| err("ENOENT", format!("no {rev} version of {rel}: {e}"));
+    let index_stage = rev.is_empty()
+        || (rev.len() == 2 && rev.starts_with(':') && matches!(rev.as_bytes()[1], b'0'..=b'3'));
+    if index_stage {
+        let spec = format!("{rev}:{rel}");
+        let id = repo
+            .rev_parse_single(spec.as_str())
+            .map_err(|e| no_version(&e))?;
+        let obj = id.object().map_err(|e| egit("read object", e))?;
+        if obj.kind != gix::object::Kind::Blob {
+            return Err(err("ENOENT", format!("{rel} at {rev} is not a file")));
+        }
+        return Ok(obj.id);
+    }
+    let tree = repo
+        .rev_parse_single(rev)
+        .map_err(|e| err("ENOENT", format!("unknown revision {rev}: {e}")))?
+        .object()
+        .map_err(|e| egit("read object", e))?
+        .peel_to_kind(gix::object::Kind::Tree)
+        .map_err(|e| err("ENOENT", format!("{rev} does not name a tree: {e}")))?
+        .into_tree();
+    let entry = tree
+        .lookup_entry_by_path(rel)
+        .map_err(|e| egit("read tree", e))?
+        .ok_or_else(|| no_version(&"not in that tree"))?;
+    if !entry.mode().is_blob_or_symlink() {
+        return Err(err("ENOENT", format!("{rel} at {rev} is not a file")));
+    }
+    Ok(entry.object_id())
 }
 
 /// `btv.git.blame` — who last changed each line of `file` as it is at `rev`. Follows
@@ -533,9 +563,9 @@ fn blame(file: &str, rev: &str) -> Result<GitValue, GitError> {
     let commit = resolve_commit(&repo, rev)?;
     // The same "no such file at rev" answer `show` gives, before gix's own error (which
     // doesn't tell a missing path from a real failure).
-    let spec = format!("{rev}:{rel}");
-    repo.rev_parse_single(spec.as_str())
-        .map_err(|e| err("ENOENT", format!("no {rev} version of {rel}: {e}")))?;
+    if blob_id_at(&repo, commit, &rel)?.is_none() {
+        return Err(err("ENOENT", format!("no {rev} version of {rel}")));
+    }
     let options = gix::repository::blame_file::Options {
         rewrites: Some(gix::diff::Rewrites::default()),
         ..Default::default()
@@ -666,9 +696,9 @@ fn commit_info(repo: &gix::Repository, id: gix::ObjectId) -> Result<GitCommitInf
 ///
 /// Binary content is not line-diffed, as `git diff` does not: see [`GitValue::Diff`]'s
 /// `binary`. A side over `core.bigFileThreshold` is decided on its size and hash alone,
-/// so neither is loaded whole, unless the path has a filter driver (git-lfs stores a
-/// small pointer for a big file, and only running the clean filter on the worktree file
-/// shows the two are the same).
+/// so neither is loaded whole, unless the `diff` attribute forces a text diff or the
+/// path has a filter driver (git-lfs stores a small pointer for a big file, and only
+/// running the clean filter on the worktree file shows the two are the same).
 fn diff_file(
     path: &str,
     file: &str,
@@ -713,7 +743,10 @@ fn diff_file(
         },
     };
 
-    if attrs.diff.is_none() && !attrs.filter && old_size.max(new_size) > threshold {
+    // Over the threshold a side is binary whether the attribute says so (`binary`,
+    // `-diff`: the `*.psd` case the threshold is for) or the content is left to decide;
+    // only `diff` set forces the text diff that needs the bytes.
+    if attrs.diff != Some(true) && !attrs.filter && old_size.max(new_size) > threshold {
         let differs = match old_id {
             None => true,
             Some(_) if old_size != new_size => true,
@@ -1781,7 +1814,9 @@ fn submodule_dir(repo: &gix::Repository, name: &str, rel: &str) -> Result<PathBu
     let root = workdir(repo)?;
     let refuse = |why: &str| err("EGIT", format!("submodule '{name}': path '{rel}' {why}"));
     let strict = Options {
-        protect_windows: true,
+        // A Windows device name (`aux`, `con`) is an ordinary directory elsewhere, and
+        // git checks it only on Windows.
+        protect_windows: cfg!(windows),
         protect_hfs: true,
         protect_ntfs: true,
     };

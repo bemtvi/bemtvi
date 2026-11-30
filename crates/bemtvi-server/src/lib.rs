@@ -306,7 +306,7 @@ impl EditHost {
         nlines: usize,
         cb_id: u64,
     ) {
-        let (spans, _bg) = self.resolved_preview_highlights(&lang, &text, 0, nlines);
+        let (spans, line_bg) = self.resolved_preview_highlights(&lang, &text, 0, nlines);
         let spans = spans
             .into_iter()
             .map(|s| (s.line, s.start_byte, s.end_byte, s.group))
@@ -314,7 +314,7 @@ impl EditHost {
         if let Err(e) = self.lua.run_callback(
             cb_id,
             false,
-            bemtvi_lua::CallbackArgs::TsHighlight { spans },
+            bemtvi_lua::CallbackArgs::TsHighlight { spans, line_bg },
         ) {
             self.editor
                 .echo(format!("E: btv.treesitter.highlight callback: {e}"));

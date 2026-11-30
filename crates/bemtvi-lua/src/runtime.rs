@@ -3514,7 +3514,7 @@ impl LuaRuntime {
                     }
                 }
             }
-            CallbackArgs::TsHighlight { spans } => {
+            CallbackArgs::TsHighlight { spans, line_bg } => {
                 // `btv.treesitter.highlight` settle: fire `btv._run_cb(id, false, nil,
                 // spans)` with an array of `{ line, col_start, col_end, group }` tables
                 // (0-based line, byte columns). Resolve-only — an ungrammar'd snippet
@@ -3528,6 +3528,9 @@ impl LuaRuntime {
                     t.set("group", self.lua.create_string(&group)?)?;
                     arr.set(i + 1, t)?;
                 }
+                // The full-line backgrounds ride as a field beside the array part, so a
+                // caller iterating the spans with `ipairs` reads them as before.
+                arr.set("line_bg", self.lua.create_sequence_from(line_bg)?)?;
                 run.call::<()>((id, keep, mlua::Value::Nil, mlua::Value::Table(arr)))
             }
             CallbackArgs::TsInstalled { result } => match result {

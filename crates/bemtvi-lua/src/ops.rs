@@ -2083,6 +2083,10 @@ pub enum CallbackArgs {
         /// `(line, col_start_byte, col_end_byte, group)` per span, in snippet
         /// coordinates — the engine's raw byte offsets, mapped to columns by the caller.
         spans: Vec<(usize, usize, usize, String)>,
+        /// The 0-based snippet lines a full-line-background capture covers (a markdown
+        /// fenced code block's `@markup.raw.block`): what a buffer paints as its
+        /// `line_bg` layer, so a caller can paint the same.
+        line_bg: Vec<usize>,
     },
     /// A `btv.treesitter.installed` settle: the languages, or why there's no answer.
     TsInstalled { result: Result<Vec<String>, String> },

@@ -7,6 +7,9 @@
 //! `stdpath("state")` are never touched. The registry is read back with `reg query`,
 //! the way any other program would see it.
 
+// Most helpers serve the Windows-only tests below.
+#![cfg_attr(not(windows), allow(unused_imports, dead_code))]
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

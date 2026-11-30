@@ -838,6 +838,64 @@ async fn btv_git_blame_and_commit_run_on_the_daemon_over_the_wire() {
     );
 }
 
+/// A blame run's `previous_file` (the path in the commit's parent, across a rename)
+/// and `diff_file`'s `binary` flag cross the wire and reach Lua.
+#[tokio::test]
+async fn btv_git_blame_previous_file_and_diff_binary_cross_the_wire() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let repo = make_repo("daemon_git_prev");
+    let body: String = (1..=10)
+        .map(|i| format!("line number {i} of the file\n"))
+        .collect();
+    std::fs::write(repo.join("a.txt"), &body).unwrap();
+    std::fs::write(repo.join("b.bin"), b"x\0one\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "one"]);
+    git(&repo, &["mv", "a.txt", "b.txt"]);
+    std::fs::write(repo.join("b.txt"), body.replace("number 2 ", "TWO ")).unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "two"]);
+    std::fs::write(repo.join("b.bin"), b"x\0two\n").unwrap();
+    let file_str = repo.join("b.txt").to_string_lossy().replace('\\', "\\\\");
+    let bin_str = repo.join("b.bin").to_string_lossy().replace('\\', "\\\\");
+    let repo_str = repo.to_string_lossy().replace('\\', "\\\\");
+    let (rpc, _incoming) = spawn_with_daemon_git().await;
+
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__p = nil
+               btv.async(function()
+                 local b = btv.await(btv.git.blame("{file_str}"))
+                 local runs = {{}}
+                 for _, e in ipairs(b.entries) do
+                   runs[#runs + 1] = e.start .. ":" .. e.file .. "<" .. tostring(e.previous_file)
+                 end
+                 local d = btv.await(btv.git.diff_file("{repo_str}", "{bin_str}"))
+                 local t = btv.await(btv.git.diff_file("{repo_str}", "{file_str}"))
+                 _G.__p = table.concat(runs, ",") .. "|" .. tostring(d.binary) .. #d.hunks
+                   .. "|" .. tostring(t.binary)
+               end)():catch(function(e) _G.__p = "err:" .. tostring(e.message or e) end)
+               return 1"#,
+        ),
+    )
+    .await;
+
+    assert!(
+        await_lua_eq(
+            &rpc,
+            "_G.__p",
+            "1:a.txt<nil,2:b.txt<a.txt,3:a.txt<nil|true0|false"
+        )
+        .await,
+        "previous_file / binary should cross the wire; got {:?}",
+        exec_lua(&rpc, "return tostring(_G.__p)").await.as_str(),
+    );
+}
+
 /// `show`'s `merge_base` flag crosses the wire: the daemon reads the fork point's
 /// version, not the branch tip's.
 #[tokio::test]

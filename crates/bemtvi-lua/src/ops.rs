@@ -845,6 +845,11 @@ pub struct GitHunk {
 /// starting at line `start` (1-based), last changed by commit `sha`, where they started
 /// at line `orig_start` of `file` (the repo-relative path in that commit, which differs
 /// from the blamed path across a rename).
+///
+/// `previous_file` is that file's path in the commit's first parent, git's porcelain
+/// `previous`: the path to blame or show at the parent, which differs from `file` when
+/// the commit renamed it. `None` when the commit added the file (a root commit, or no
+/// rename source in the parent).
 #[derive(Clone, Debug)]
 pub struct GitBlameEntry {
     pub start: u32,
@@ -852,6 +857,7 @@ pub struct GitBlameEntry {
     pub orig_start: u32,
     pub sha: String,
     pub file: String,
+    pub previous_file: Option<String>,
 }
 
 /// A commit's metadata, as [`GitValue::Commit`] and the `commits` of a
@@ -911,6 +917,11 @@ pub enum GitValue {
         /// trusted, or the new side is caller-supplied text (drivers are external
         /// processes, too costly to run on every edit). The human message.
         notice: Option<String>,
+        /// The two sides differ and are binary, git's "Binary files differ": the `diff`
+        /// attribute is unset (`-diff`, `binary`), or with it unspecified a side has a
+        /// NUL in its first 8000 bytes or is larger than `core.bigFileThreshold`. No
+        /// line hunks are computed then, and the counts are zero.
+        binary: bool,
     },
     /// `btv.git.status` — `dirty` (any tracked change; untracked-only is still dirty
     /// here since an entry is emitted) and the per-path porcelain entries: exactly one

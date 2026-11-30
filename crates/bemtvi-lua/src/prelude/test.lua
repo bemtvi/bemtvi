@@ -1345,9 +1345,16 @@ end
 -- chain, capturing { path, name, status, message, ms }. Asynchronous: it returns at
 -- once and sets `btv.test._results` / `btv.test._done` when finished. The runner polls
 -- those. One failing test never aborts the rest.
+--
+-- While it runs, `btv.test._current` = `{ seq, path, name }` names the test in progress
+-- (`seq` 0 is the wait for spec-declared plugins) and `btv.test._partial` holds the
+-- results so far: the runner's hang cap is per test, so it watches `seq` move, and on a
+-- hang reports the finished tests plus the one that is stuck.
 function M._run()
   M._results = nil
   M._done = false
+  M._partial = {}
+  M._current = { seq = 0, path = {}, name = "<loading the plugins the specs declare>" }
   local cases = flatten()
   btv
     .async(function()
@@ -1363,8 +1370,9 @@ function M._run()
         }))
       end
       M._baseline = snapshot()
-      local results = {}
-      for _, case in ipairs(cases) do
+      local results = M._partial
+      for i, case in ipairs(cases) do
+        M._current = { seq = i, path = case.path, name = case.name }
         local ctx = setmetatable({}, Ctx)
         local started = btv.now_ms()
         local status, message = "pass", nil
@@ -1419,6 +1427,7 @@ function M._run()
           ms = math.floor((btv.now_ms() - started) + 0.5),
         }
       end
+      M._current = nil
       M._results = results
       M._done = true
       return results

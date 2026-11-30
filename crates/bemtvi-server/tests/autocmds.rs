@@ -4300,6 +4300,33 @@ async fn option_set_fires_on_every_kind_of_option_change() {
     let _ = &mut incoming;
 }
 
+/// `OptionSet` fires for the mouse options too: they are core globals, so a `:set mouse=`
+/// must reach the mirror the event compares (it once read a fixed `""` from the Lua
+/// catch-all and never fired).
+#[tokio::test]
+async fn option_set_fires_for_the_mouse_options() {
+    let dir = temp_dir("au_optionset_mouse");
+    let (rpc, _incoming) = start_with_config(
+        &dir,
+        "_G.seen = {}\n\
+         btv.on('OptionSet', function(a)\n\
+           local d = a.data\n\
+           table.insert(_G.seen, a.match .. ':' .. tostring(d.old) .. '>' .. tostring(d.new))\n\
+         end)\n",
+    )
+    .await;
+    command(&rpc, "set mouse=a mousetime=250").await;
+    assert!(
+        bemtvi_test_harness::poll_true(
+            &rpc,
+            "return table.concat(_G.seen, ',') == 'mouse:nvi>a,mousetime:500>250'"
+        )
+        .await,
+        "seen {:?}",
+        exec_lua(&rpc, "return table.concat(_G.seen, ',')").await
+    );
+}
+
 /// Options a config sets during startup fire no `OptionSet` (as in neovim), and an idle
 /// editor schedules none: the window rows are compared on every push, so a comparison
 /// that queued work without a change would wake the loop forever.

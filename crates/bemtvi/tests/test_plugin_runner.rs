@@ -733,3 +733,100 @@ fn the_plugin_manager_never_touches_the_users_dirs() {
     assert!(out.status.success(), "stdout:\n{stdout}");
     assert!(stdout.contains("1 passed, 0 failed"), "stdout:\n{stdout}");
 }
+
+/// Run `--test-plugin <dir>` with a per-test timeout of `secs` (`BEMTVI_TEST_TIMEOUT`);
+/// return (success, stdout + stderr, wall time).
+fn run_with_timeout(dir: &PathBuf, secs: &str) -> (bool, String, std::time::Duration) {
+    let started = std::time::Instant::now();
+    let out = Command::new(env!("CARGO_BIN_EXE_bemtvi"))
+        .arg("--test-plugin")
+        .arg(dir)
+        .env("BEMTVI_TEST_TIMEOUT", secs)
+        .output()
+        .expect("spawn bemtvi --test-plugin");
+    (
+        out.status.success(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+        started.elapsed(),
+    )
+}
+
+/// The hang cap is per test, not per suite: a suite whose tests each finish well inside
+/// it passes however long the whole run takes (a plugin's suite grows with its specs).
+#[test]
+fn the_timeout_bounds_each_test_not_the_whole_suite() {
+    let dir = fixture_dir("timeout_per_test");
+    std::fs::write(
+        dir.join("test/slow_spec.lua"),
+        r#"
+        btv.test.describe("slow", function()
+          for i = 1, 4 do
+            btv.test.it("waits " .. i, function()
+              btv.await(btv.promise.delay(700))
+            end)
+          end
+        end)
+        "#,
+    )
+    .unwrap();
+    let (ok, out, _) = run_with_timeout(&dir, "2");
+    assert!(
+        ok,
+        "four 0.7s tests under a 2s per-test cap pass; output:\n{out}"
+    );
+}
+
+/// A hung test still fails the run loud, promptly, and names the test that is stuck
+/// (and what had already passed), rather than a bare "the suite did not finish".
+#[test]
+fn a_hung_test_fails_loud_and_is_named() {
+    let dir = fixture_dir("timeout_hang");
+    std::fs::write(
+        dir.join("test/hang_spec.lua"),
+        r#"
+        btv.test.describe("outer", function()
+          btv.test.it("finishes", function() end)
+          btv.test.it("never resolves", function()
+            btv.await(btv.promise.new(function() end))
+          end)
+          btv.test.it("never reached", function() end)
+        end)
+        "#,
+    )
+    .unwrap();
+    let (ok, out, took) = run_with_timeout(&dir, "1");
+    assert!(!ok, "a hung test fails the run; output:\n{out}");
+    assert!(
+        out.contains("outer › never resolves"),
+        "the stuck test is named; output:\n{out}"
+    );
+    assert!(
+        out.contains("finishes"),
+        "the tests that finished are still reported; output:\n{out}"
+    );
+    assert!(
+        took < std::time::Duration::from_secs(20),
+        "the per-test cap trips promptly, took {took:?}"
+    );
+}
+
+/// A malformed timeout fails loud instead of silently falling back to a default.
+#[test]
+fn a_bad_timeout_value_fails_loud() {
+    let dir = fixture_dir("timeout_bad");
+    std::fs::write(
+        dir.join("test/ok_spec.lua"),
+        r#"btv.test.it("ok", function() end)"#,
+    )
+    .unwrap();
+    let (ok, out, _) = run_with_timeout(&dir, "soon");
+    assert!(!ok, "a bad timeout fails the run; output:\n{out}");
+    assert!(
+        out.contains("BEMTVI_TEST_TIMEOUT"),
+        "and says which; output:\n{out}"
+    );
+}

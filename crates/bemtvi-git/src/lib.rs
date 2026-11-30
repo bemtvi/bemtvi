@@ -518,7 +518,7 @@ fn show(file: &str, rev: &str, merge_base: bool) -> Result<GitValue, GitError> {
     let blob = obj
         .peel_to_kind(gix::object::Kind::Blob)
         .map_err(|e| err("ENOENT", format!("{rel} at {rev} is not a file: {e}")))?;
-    Ok(GitValue::Bytes(blob.data.clone()))
+    Ok(GitValue::Bytes(blob.detach().data))
 }
 
 /// `btv.git.blame` — who last changed each line of `file` as it is at `rev`. Follows
@@ -545,20 +545,31 @@ fn blame(file: &str, rev: &str) -> Result<GitValue, GitError> {
         .map_err(|e| egit(&format!("blame {rel} at {rev}"), e))?;
     let mut commits = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let mut previous: HashMap<(gix::ObjectId, String), Option<String>> = HashMap::new();
     let mut entries = Vec::with_capacity(outcome.entries.len());
     for e in &outcome.entries {
         if seen.insert(e.commit_id) {
             commits.push(commit_info(&repo, e.commit_id)?);
         }
+        let file = e
+            .source_file_name
+            .as_ref()
+            .map_or_else(|| rel.clone(), |n| n.to_str_lossy().into_owned());
+        let previous_file = match previous.get(&(e.commit_id, file.clone())) {
+            Some(p) => p.clone(),
+            None => {
+                let p = previous_path(&repo, e.commit_id, &file)?;
+                previous.insert((e.commit_id, file.clone()), p.clone());
+                p
+            }
+        };
         entries.push(GitBlameEntry {
             start: e.start_in_blamed_file + 1,
             count: e.len.get(),
             orig_start: e.start_in_source_file + 1,
             sha: e.commit_id.to_string(),
-            file: e
-                .source_file_name
-                .as_ref()
-                .map_or_else(|| rel.clone(), |n| n.to_str_lossy().into_owned()),
+            file,
+            previous_file,
         });
     }
     Ok(GitValue::Blame {
@@ -566,6 +577,54 @@ fn blame(file: &str, rev: &str) -> Result<GitValue, GitError> {
         entries,
         commits,
     })
+}
+
+/// Where `file` (a path in `commit`) was in `commit`'s first parent, git blame's
+/// `previous`: `file` itself when the parent has it, else the source of the rename that
+/// produced it, else `None` (the commit added it, or has no parent). Looking the path up
+/// in the parent's tree is cheap; only a commit that does not have it there pays for a
+/// tree diff with rename detection, and that is the commit that created the path.
+fn previous_path(
+    repo: &gix::Repository,
+    commit: gix::ObjectId,
+    file: &str,
+) -> Result<Option<String>, GitError> {
+    use gix::bstr::ByteSlice;
+    use gix::object::tree::diff::ChangeDetached;
+    let c = repo
+        .find_commit(commit)
+        .map_err(|e| egit("read commit", e))?;
+    let Some(parent) = c.parent_ids().next() else {
+        return Ok(None);
+    };
+    let parent_tree = repo
+        .find_commit(parent)
+        .map_err(|e| egit("read commit", e))?
+        .tree()
+        .map_err(|e| egit("read commit tree", e))?;
+    if parent_tree
+        .lookup_entry_by_path(file)
+        .map_err(|e| egit("read tree", e))?
+        .is_some()
+    {
+        return Ok(Some(file.to_string()));
+    }
+    let tree = c.tree().map_err(|e| egit("read commit tree", e))?;
+    let mut options = gix::diff::Options::default();
+    options.track_rewrites(Some(gix::diff::Rewrites::default()));
+    let changes = repo
+        .diff_tree_to_tree(&parent_tree, &tree, options)
+        .map_err(|e| egit("diff against the parent", e))?;
+    Ok(changes.into_iter().find_map(|ch| match ch {
+        ChangeDetached::Rewrite {
+            source_location,
+            location,
+            ..
+        } if location == file.as_bytes().as_bstr() => {
+            Some(source_location.to_str_lossy().into_owned())
+        }
+        _ => None,
+    }))
 }
 
 /// `btv.git.commit` — `rev`'s commit metadata. `rev` is anything rev-parse takes that
@@ -604,6 +663,12 @@ fn commit_info(repo: &gix::Repository, id: gix::ObjectId) -> Result<GitCommitInf
 /// `btv.git.diff_file` — `file` against its blob at `rev` (default `HEAD`), or at the
 /// merge base of `rev` and `HEAD` with `merge_base`. The new side is `text` when given
 /// (a caller diffing an unsaved buffer), else the worktree bytes.
+///
+/// Binary content is not line-diffed, as `git diff` does not: see [`GitValue::Diff`]'s
+/// `binary`. A side over `core.bigFileThreshold` is decided on its size and hash alone,
+/// so neither is loaded whole, unless the path has a filter driver (git-lfs stores a
+/// small pointer for a big file, and only running the clean filter on the worktree file
+/// shows the two are the same).
 fn diff_file(
     path: &str,
     file: &str,
@@ -614,22 +679,86 @@ fn diff_file(
     let repo = open(path)?;
     let root = workdir(&repo)?;
     let rel = repo_relative(&root, file)?;
+    let index = index_for_diff(&repo)?;
+    let attrs = diff_attributes(&repo, &index, &rel)?;
+    let threshold = repo
+        .big_file_threshold()
+        .map_err(|e| egit("core.bigFileThreshold", e))?;
 
-    // The base blob for this path (empty when the file is absent at the base — an
-    // all-additions diff), and the new side: the caller's text, else the current
-    // worktree bytes (empty when the file was deleted — an all-removals diff).
-    let old = match base_commit(&repo, rev.unwrap_or("HEAD"), merge_base)? {
-        Some(commit) => blob_at(&repo, commit, &rel)?,
+    // The base blob for this path (none when the file is absent at the base — an
+    // all-additions diff).
+    let old_id = match base_commit(&repo, rev.unwrap_or("HEAD"), merge_base)? {
+        Some(commit) => blob_id_at(&repo, commit, &rel)?,
+        None => None,
+    };
+    let old_size = match old_id {
+        Some(id) => repo
+            .find_header(id)
+            .map_err(|e| egit("read blob header", e))?
+            .size(),
+        None => 0,
+    };
+    // The new side's size, before anything is read. Only a file that is not there
+    // reads as empty (an all-removals diff); one that is there but is not a regular file
+    // rejects: a directory or a device has no content to compare, and opening a FIFO
+    // waits for a writer that may never come, holding a blocking-pool thread forever.
+    let disk = join(&root, &rel);
+    let new_size = match text {
+        Some(t) => t.len() as u64,
+        None => match std::fs::metadata(&disk) {
+            Ok(m) if m.is_file() => m.len(),
+            Ok(_) => return Err(err("EIO", format!("read {file}: not a regular file"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(err("EIO", format!("read {file}: {e}"))),
+        },
+    };
+
+    if attrs.diff.is_none() && !attrs.filter && old_size.max(new_size) > threshold {
+        let differs = match old_id {
+            None => true,
+            Some(_) if old_size != new_size => true,
+            Some(id) => {
+                let kind = repo.object_hash();
+                let new_id = match text {
+                    Some(t) => gix::objs::compute_hash(kind, gix::object::Kind::Blob, t),
+                    None => {
+                        let mut f = std::fs::File::open(&disk)
+                            .map_err(|e| err("EIO", format!("read {file}: {e}")))?;
+                        gix::objs::compute_stream_hash(
+                            kind,
+                            gix::object::Kind::Blob,
+                            &mut f,
+                            new_size,
+                            &mut gix::progress::Discard,
+                            &AtomicBool::new(false),
+                        )
+                    }
+                }
+                .map_err(|e| err("EIO", format!("hash {file}: {e}")))?;
+                new_id != id
+            }
+        };
+        let mut value = binary_diff(differs);
+        if let GitValue::Diff { ignored, .. } = &mut value {
+            *ignored = is_ignored(&repo, &index, &rel)?;
+        }
+        return Ok(value);
+    }
+
+    let old = match old_id {
+        Some(id) => {
+            repo.find_object(id)
+                .map_err(|e| egit("read blob", e))?
+                .detach()
+                .data
+        }
         None => Vec::new(),
     };
-    // Only a file that is not there reads as empty; one that is there but cannot be
-    // read (permissions, a directory, an I/O error) rejects rather than diffing as if
-    // every line had been removed.
     let on_disk;
     let new: &[u8] = match text {
         Some(t) => t,
         None => {
-            on_disk = match std::fs::read(join(&root, &rel)) {
+            on_disk = match std::fs::read(&disk) {
                 Ok(bytes) => bytes,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
                 Err(e) => return Err(err("EIO", format!("read {file}: {e}"))),
@@ -641,10 +770,20 @@ fn diff_file(
     // The new side is worktree content, so it goes through the repository's to-git
     // conversion before it is compared with a blob, as `git diff` does. Without it a CRLF
     // checkout of an LF blob (Git for Windows' default) reads as every line changed.
-    let index = index_for_diff(&repo)?;
     let (new, notice) = convert_to_git(&repo, &index, &rel, new, text.is_some())?;
 
-    let mut value = diff_counts(&old, &new);
+    // git's rule: the `diff` attribute decides; unspecified, a side is binary when it is
+    // over the threshold (after the filter, here) or has a NUL in its first 8000 bytes.
+    let is_binary = |b: &[u8]| b.len() as u64 > threshold || b[..b.len().min(8000)].contains(&0);
+    let binary = match attrs.diff {
+        Some(text) => !text,
+        None => is_binary(&old) || is_binary(&new),
+    };
+    let mut value = if binary {
+        binary_diff(old != *new)
+    } else {
+        diff_counts(&old, &new)
+    };
     if let GitValue::Diff {
         ignored,
         notice: slot,
@@ -655,6 +794,61 @@ fn diff_file(
         *slot = notice;
     }
     Ok(value)
+}
+
+/// The attributes that decide how [`diff_file`] compares a path: `diff` (`Some(false)`
+/// when unset, as `-diff` and the `binary` macro do; `Some(true)` when set; `None`
+/// unspecified or naming a diff driver, which leaves it to the content) and whether
+/// `filter` names a driver.
+struct DiffAttributes {
+    diff: Option<bool>,
+    filter: bool,
+}
+
+fn diff_attributes(
+    repo: &gix::Repository,
+    index: &gix::index::State,
+    rel: &str,
+) -> Result<DiffAttributes, GitError> {
+    use gix::attrs::StateRef;
+    let mut stack = repo
+        .attributes_only(
+            index,
+            gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
+        )
+        .map_err(|e| egit("attributes", e))?;
+    let mut out = stack.selected_attribute_matches(["diff", "filter"]);
+    stack
+        .at_path(rel, Some(gix::index::entry::Mode::FILE))
+        .map_err(|e| egit("attributes", e))?
+        .matching_attributes(&mut out);
+    let mut attrs = DiffAttributes {
+        diff: None,
+        filter: false,
+    };
+    for m in out.iter_selected() {
+        match (m.assignment.name.as_str(), m.assignment.state) {
+            ("diff", StateRef::Set) => attrs.diff = Some(true),
+            ("diff", StateRef::Unset) => attrs.diff = Some(false),
+            ("filter", StateRef::Value(_)) => attrs.filter = true,
+            _ => {}
+        }
+    }
+    Ok(attrs)
+}
+
+/// The [`GitValue::Diff`] of two binary sides: no hunks or counts, `binary` set when
+/// they differ (git prints nothing for identical ones).
+fn binary_diff(differs: bool) -> GitValue {
+    GitValue::Diff {
+        added: 0,
+        changed: 0,
+        removed: 0,
+        hunks: Vec::new(),
+        ignored: false,
+        notice: None,
+        binary: differs,
+    }
 }
 
 /// `src` (worktree content of `rel`) as git would store it: the built-in conversions
@@ -1076,6 +1270,8 @@ fn status(
                 None => index.insert(repo.index_or_empty().map_err(|e| egit("open index", e))?),
             };
             let mut inner: Vec<GitStatusEntry> = Vec::new();
+            // A set, not a scan of `inner`: the directory can hold thousands of files.
+            let mut kept: std::collections::HashSet<String> = Default::default();
             for mut n in files {
                 if n.index != kind
                     || !is_untracked_or_ignored(&n)
@@ -1089,7 +1285,7 @@ fn status(
                         n.path = outer;
                     }
                 }
-                if !inner.iter().any(|m| m.path == n.path) {
+                if kept.insert(n.path.clone()) {
                     inner.push(n);
                 }
             }
@@ -1536,9 +1732,10 @@ fn update_submodules_of(
             Some(id) => id,
             None => continue,
         };
-        // `work_dir()` is already joined onto the superproject worktree — an absolute
-        // path when the parent has a worktree (always true here).
-        let abs = sm.work_dir().map_err(|e| egit("submodule path", e))?;
+        // Where the submodule's checkout goes, checked BEFORE anything is opened or
+        // created there: see [`submodule_dir`].
+        let rel = sm.path().map_err(|e| egit("submodule path", e))?;
+        let abs = submodule_dir(repo, &name, &rel.to_string())?;
         let raw_url = sm
             .url()
             .map_err(|e| egit("submodule url", e))?
@@ -1568,6 +1765,49 @@ fn update_submodules_of(
         }
     }
     Ok(())
+}
+
+/// The directory in `repo`'s worktree where the submodule `name` at `rel` (its
+/// `.gitmodules` path) is checked out, refusing a path that could put it anywhere else.
+/// gix rejects an absolute path and one that climbs out with `..`, but the operating
+/// system resolves the path, and a symlink on the way (planted by a case-insensitive
+/// name collision, as in CVE-2024-32002, or by hand) redirects the clone and the
+/// checkout outside the worktree: into a dotfile directory, or into another
+/// repository's `.git`. So, as git's `validate_submodule_path` does, every component
+/// must be a plain name that is not `.git` in any spelling a filesystem folds onto it,
+/// and every component that already exists must be a real directory, not a symlink.
+fn submodule_dir(repo: &gix::Repository, name: &str, rel: &str) -> Result<PathBuf, GitError> {
+    use gix::validate::path::component::Options;
+    let root = workdir(repo)?;
+    let refuse = |why: &str| err("EGIT", format!("submodule '{name}': path '{rel}' {why}"));
+    let strict = Options {
+        protect_windows: true,
+        protect_hfs: true,
+        protect_ntfs: true,
+    };
+    let mut dir = root;
+    let mut exists = true;
+    for part in rel.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err(refuse("is not a plain relative path"));
+        }
+        gix::validate::path::component(part.into(), None, strict)
+            .map_err(|e| refuse(&format!("has a component git refuses: {e}")))?;
+        dir.push(part);
+        if !exists {
+            continue;
+        }
+        match std::fs::symlink_metadata(&dir) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(refuse("goes through a symbolic link"));
+            }
+            Ok(m) if !m.is_dir() => return Err(refuse("goes through a file")),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => exists = false,
+            Err(e) => return Err(refuse(&format!("cannot be checked: {e}"))),
+        }
+    }
+    Ok(dir)
 }
 
 /// The base URL a `repo`'s *relative* submodule URLs resolve against — git uses the
@@ -1692,12 +1932,16 @@ fn is_safe_worktree_path(path: &str) -> bool {
             .any(|c| c.is_empty() || c == "." || c == "..")
 }
 
-/// The bytes of `rel` in `commit`'s tree, or empty when it has no version there (a
+/// The blob id of `rel` in `commit`'s tree, or `None` when it has no version there (a
 /// new file, or a path that is a directory or a submodule at that commit) — the diff
 /// then reads as all-additions, matching `git diff` for an untracked-then-added file.
-/// An object that is there but cannot be read (a corrupt or missing object) rejects
+/// A tree that is there but cannot be read (a corrupt or missing object) rejects
 /// `EGIT` rather than passing for "no version".
-fn blob_at(repo: &gix::Repository, commit: gix::ObjectId, rel: &str) -> Result<Vec<u8>, GitError> {
+fn blob_id_at(
+    repo: &gix::Repository,
+    commit: gix::ObjectId,
+    rel: &str,
+) -> Result<Option<gix::ObjectId>, GitError> {
     let mut tree = repo
         .find_commit(commit)
         .map_err(|e| egit("read commit", e))?
@@ -1706,28 +1950,29 @@ fn blob_at(repo: &gix::Repository, commit: gix::ObjectId, rel: &str) -> Result<V
     let parts: Vec<&str> = rel.split('/').collect();
     for (i, part) in parts.iter().enumerate() {
         let Some(entry) = tree.find_entry(part.as_bytes()) else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         let mode = entry.mode();
-        let object = |what: &str| entry.object().map_err(|e| egit(what, e));
         if i + 1 < parts.len() {
             // Only a tree is walked into: a submodule (gitlink) holds its files in
             // another repository, a blob holds none.
             if !mode.is_tree() {
-                return Ok(Vec::new());
+                return Ok(None);
             }
             // `try_`: a crafted repository can label a non-tree object a tree.
-            tree = object("read tree")?
+            tree = entry
+                .object()
+                .map_err(|e| egit("read tree", e))?
                 .try_into_tree()
                 .map_err(|e| egit("read tree", e))?;
         } else {
             if !mode.is_blob_or_symlink() {
-                return Ok(Vec::new());
+                return Ok(None);
             }
-            return Ok(object("read blob")?.detach().data);
+            return Ok(Some(entry.object_id()));
         }
     }
-    Ok(Vec::new())
+    Ok(None)
 }
 
 /// Line-diff `old` → `new` and fold into `{ added, changed, removed, hunks }`, the
@@ -1782,6 +2027,7 @@ fn diff_counts(old: &[u8], new: &[u8]) -> GitValue {
         hunks,
         ignored: false,
         notice: None,
+        binary: false,
     }
 }
 

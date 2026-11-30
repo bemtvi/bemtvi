@@ -2627,3 +2627,73 @@ async fn window_options_written_through_btv_go_are_checked_too() {
         Some("60%x70%")
     );
 }
+
+/// The global-scope twin of `every_tiered_option_is_carried_by_the_go_mirror`: every
+/// global option in the catalog must be routed by `btv.o` to the core (in every spelling)
+/// and carried by the mirror the server pushes (and every local one by its window's or
+/// buffer's mirror row, which `OptionSet` compares too). A row missing from either reads a fake
+/// value out of the `btv._o_store` catch-all and never fires `OptionSet` — `'mouse'`,
+/// `'mousemodel'`, `'mousescroll'` and `'mousetime'` did exactly that.
+#[tokio::test]
+async fn every_option_is_routed_and_carried_by_its_mirror() {
+    let (rpc, _incoming) = start().await;
+    let missing = exec_lua(
+        &rpc,
+        r#"local bad = {}
+           for _, r in ipairs(btv._options_catalog) do
+             local win, buf = btv.win.current(), btv.buf.current()
+             if r.scope == "window" and (btv._wins[win] or {})[r.name] == nil then
+               bad[#bad + 1] = r.name .. "(window mirror)"
+             elseif r.scope == "buffer" and (btv._bo_mirror[buf] or {})[r.name] == nil then
+               bad[#bad + 1] = r.name .. "(buffer mirror)"
+             end
+             if r.scope == "global" then
+               if btv._go_mirror[r.name] == nil then
+                 bad[#bad + 1] = r.name .. "(mirror)"
+               end
+               for _, s in ipairs({ r.name, r.abbrev or r.name, r.alias or r.name }) do
+                 if btv._o_route(s) ~= "global" then
+                   bad[#bad + 1] = s .. "(route)"
+                 end
+               end
+             end
+           end
+           return table.concat(bad, ",")"#,
+    )
+    .await;
+    assert_eq!(
+        missing.as_str().unwrap_or_default(),
+        "",
+        "every option must be routed by `btv.o` and pushed into the mirror of its scope"
+    );
+}
+
+/// …and the behavior that guard protects: `btv.o.mouse` reads the core's value (not the
+/// catch-all's `""`), a `:set` is seen by Lua, and a Lua write reaches the core.
+#[tokio::test]
+async fn btv_o_mouse_options_round_trip_with_the_core() {
+    let (rpc, mut incoming) = start().await;
+    let read = r#"return table.concat({ btv.o.mouse, btv.o.mousemodel, btv.o.mousem,
+                    btv.o.mousescroll, tostring(btv.o.mousetime), tostring(btv.o.mouset) }, "|")"#;
+    assert_eq!(
+        exec_lua(&rpc, read).await.as_str().unwrap_or_default(),
+        "nvi|popup_setpos|popup_setpos|ver:3,hor:6|500|500",
+        "`btv.o` reads the core defaults"
+    );
+    command(
+        &rpc,
+        "set mouse=a mousemodel=extend mousescroll=ver:1,hor:2 mousetime=250",
+    )
+    .await;
+    assert_eq!(
+        exec_lua(&rpc, read).await.as_str().unwrap_or_default(),
+        "a|extend|extend|ver:1,hor:2|250|250",
+        "`btv.o` reads what `:set` wrote"
+    );
+    exec_lua(&rpc, "btv.o.mouse = 'n' btv.o.mousetime = 123").await;
+    assert_eq!(set_message(&rpc, &mut incoming, "mouse?").await, "mouse=n");
+    assert_eq!(
+        set_message(&rpc, &mut incoming, "mousetime?").await,
+        "mousetime=123"
+    );
+}

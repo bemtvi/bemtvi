@@ -624,6 +624,13 @@ pub struct GoMirror {
     /// `'imdisable'` — whether the GUI keeps its input method (IME) off. Backs
     /// `vim.o.imdisable` / `btv.o.imdisable`.
     pub imdisable: bool,
+    /// The mouse options: `'mouse'` (the modes it is enabled in), `'mousemodel'`
+    /// (what right-click does), `'mousescroll'` (the wheel step) and `'mousetime'` (the
+    /// multi-click interval in ms). Back `btv.o.mouse` & co., and `OptionSet` for them.
+    pub mouse: String,
+    pub mousemodel: String,
+    pub mousescroll: String,
+    pub mousetime: u64,
     /// The `'regexsyntax'` dialect (`"pcre"`/`"vim"`) backing `vim.o.regexsyntax`.
     pub regexsyntax: String,
     /// The `'fileencodings'` read-detection list (comma-separated) backing
@@ -1590,9 +1597,11 @@ fn git_value_to_lua(lua: &Lua, value: GitValue) -> mlua::Result<mlua::Value> {
             hunks,
             ignored,
             notice,
+            binary,
         } => {
             let t = lua.create_table()?;
             t.set("ignored", ignored)?;
+            t.set("binary", binary)?;
             if let Some(n) = notice {
                 t.set("notice", n)?;
             }
@@ -1654,6 +1663,9 @@ fn git_value_to_lua(lua: &Lua, value: GitValue) -> mlua::Result<mlua::Value> {
                 et.set("orig_start", e.orig_start)?;
                 et.set("sha", e.sha)?;
                 et.set("file", e.file)?;
+                if let Some(p) = e.previous_file {
+                    et.set("previous_file", p)?;
+                }
                 list.push(et)?;
             }
             t.set("entries", list)?;
@@ -5129,6 +5141,14 @@ impl LuaRuntime {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Whether the user command `name` (resolved for buffer `bufnr`) completes file or
+    /// directory names (`complete = "file"` / `"dir"`), so its argument gets vim's
+    /// filename expansion (`%`, `#`, `~`) before dispatch.
+    pub fn user_command_expands_files(&self, name: &str, bufnr: u64) -> mlua::Result<bool> {
+        let f: mlua::Function = self.btv()?.get("_user_command_expands_files")?;
+        f.call((name, bufnr))
     }
 
     /// Resolve `name` to its command entry (function or string) for buffer

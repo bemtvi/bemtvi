@@ -30,9 +30,10 @@
 //! The `<git-value>` is a tagged array: `["nil"]` / `["cloned", dir]` / `["pull",
 //! updated, sha]` / `["bytes", <bin>]` / `["discover", root, git_dir, prefix]` /
 //! `["head", branch|nil, detached, sha]` / `["diff", added, changed, removed,
-//! [[o_start,o_count,n_start,n_count], …], ignored, notice|nil]` / `["status", dirty,
-//! [[path, index, worktree, orig_path], …], notice|nil]` / `["blame", <bin>, [[start,
-//! count, orig_start, sha, file], …], [<commit>, …]]` / `["commit", <commit>]`, a
+//! [[o_start,o_count,n_start,n_count], …], ignored, notice|nil, binary]` / `["status",
+//! dirty, [[path, index, worktree, orig_path], …], notice|nil]` / `["blame", <bin>,
+//! [[start, count, orig_start, sha, file, previous_file|nil], …], [<commit>, …]]` /
+//! `["commit", <commit>]`, a
 //! `<commit>` being `[sha, [parent, …], author, email, time, summary, message]`.
 
 use crate::ops::{
@@ -386,6 +387,7 @@ fn git_value_to_value(value: &GitValue) -> Value {
             hunks,
             ignored,
             notice,
+            binary,
         } => {
             let rows = hunks
                 .iter()
@@ -406,6 +408,7 @@ fn git_value_to_value(value: &GitValue) -> Value {
                 Value::Array(rows),
                 Value::from(*ignored),
                 notice.as_deref().map_or(Value::Nil, Value::from),
+                Value::from(*binary),
             ])
         }
         GitValue::Status {
@@ -451,6 +454,7 @@ fn git_value_to_value(value: &GitValue) -> Value {
                         Value::from(e.orig_start),
                         Value::from(e.sha.as_str()),
                         Value::from(e.file.as_str()),
+                        e.previous_file.as_deref().map_or(Value::Nil, Value::from),
                     ])
                 })
                 .collect();
@@ -515,7 +519,7 @@ fn commit_from_value(v: &Value) -> Result<GitCommitInfo, GitError> {
     })
 }
 
-/// Decode the `[[start, count, orig_start, sha, file], …]` blame runs. Unlike a status
+/// Decode the `[[start, count, orig_start, sha, file, previous_file|nil], …]` blame runs. Unlike a status
 /// row, a malformed run fails loud: dropping one would leave lines unattributed.
 fn decode_blame_entries(v: Option<&Value>) -> Result<Vec<GitBlameEntry>, GitError> {
     let rows = v
@@ -544,6 +548,15 @@ fn decode_blame_entries(v: Option<&Value>) -> Result<Vec<GitBlameEntry>, GitErro
                 orig_start: u32_at(2)?,
                 sha: str_at(3)?,
                 file: str_at(4)?,
+                // nil (or absent, from an older peer): no previous path known.
+                previous_file: match a.get(5) {
+                    None | Some(Value::Nil) => None,
+                    Some(v) => Some(
+                        v.as_str()
+                            .map(str::to_string)
+                            .ok_or_else(|| wire_error("blame run field 5 is not a string"))?,
+                    ),
+                },
             })
         })
         .collect()
@@ -593,6 +606,8 @@ fn git_value_from_value(v: &Value) -> Result<GitValue, GitError> {
             // Absent from an older peer: not known to be ignored.
             ignored: arr.get(5).and_then(Value::as_bool).unwrap_or(false),
             notice: arr.get(6).and_then(Value::as_str).map(str::to_string),
+            // Absent from an older peer: line hunks were computed.
+            binary: arr.get(7).and_then(Value::as_bool).unwrap_or(false),
         },
         "status" => GitValue::Status {
             dirty: arr.get(1).and_then(Value::as_bool).unwrap_or(false),

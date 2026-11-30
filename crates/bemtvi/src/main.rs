@@ -411,7 +411,9 @@ const LSP_MOCK_FLAG: &str = "--__lsp-mock";
         ]),
     after_help = "Environment:\n  BEMTVI_DAEMON_CMD  Command the --connect-daemon role \
         spawns as its daemon, run through `sh -c`\n                    (e.g. \"ssh host \
-        bemtvi --daemon\"). Unset = this binary in --daemon mode."
+        bemtvi --daemon\"). Unset = this binary in --daemon mode.\n  \
+        BEMTVI_TEST_TIMEOUT  Seconds one --test-plugin test may run before the suite \
+        is declared hung\n                    (default 30)."
 )]
 struct Cli {
     /// File to open (DIR for --test-plugin), and/or a bemtvi://… daemon connect URI

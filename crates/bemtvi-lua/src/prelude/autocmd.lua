@@ -283,6 +283,24 @@ function btv._resolve_user_command(name, bufnr)
   return btv._user_commands[name]
 end
 
+-- Whether the user command `name` (resolved for buffer `bufnr` with the same
+-- precedence as `btv._resolve_user_command`) completes file or directory names —
+-- `complete = "file"` / `"dir"`. Its argument then gets vim's filename expansion
+-- (`%`, `#`, `~`) before the command sees it, as `-complete=file` implies in vim.
+function btv._user_command_expands_files(name, bufnr)
+  if bufnr == nil or bufnr == 0 then
+    bufnr = btv._cur_buf and btv._cur_buf.bufnr or 0
+  end
+  local spec
+  local locals = btv._buf_user_commands[bufnr]
+  if locals and locals[name] ~= nil then
+    spec = (btv._buf_user_command_complete[bufnr] or {})[name]
+  else
+    spec = btv._user_command_complete[name]
+  end
+  return spec == "file" or spec == "dir"
+end
+
 -- Drop everything scoped to buffer `bufnr` when the server reports it deleted, so
 -- a later buffer reusing the bufnr can't inherit a stale buffer-local command or
 -- mapping (matching neovim's bufwipe cleanup). The keymap purge lives in

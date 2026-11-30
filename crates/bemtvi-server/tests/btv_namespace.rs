@@ -1478,3 +1478,60 @@ async fn a_command_template_expands_line1_and_line2() {
         "only the addressed lines were rewritten"
     );
 }
+
+/// A user command declared with `complete = "file"` / `"dir"` gets vim's filename
+/// expansion of its argument (`-complete=file` implies it): `%` / `#` (with `:h`/`:t`/
+/// `:r`/`:e` modifiers) become the current / alternate file, `\%` stays a literal `%`,
+/// and an unnamed buffer's `%` fails loud with E499 instead of running the command on a
+/// file literally named `%`. A command without a file completer receives its argument
+/// verbatim.
+#[tokio::test]
+async fn a_file_completing_user_command_expands_percent_and_hash() {
+    let (rpc, mut incoming) = start().await;
+    let a = bemtvi_test_harness::write_temp("ucmd_expand_a", "txt", "a\n");
+    let b = bemtvi_test_harness::write_temp("ucmd_expand_b", "txt", "b\n");
+    exec_lua(
+        &rpc,
+        "_G.got = {}\n\
+         local function rec(o) _G.got[#_G.got + 1] = o.args .. '|' .. table.concat(o.fargs, ',') end\n\
+         btv.command('UFile', rec, { nargs = '*', complete = 'file' })\n\
+         btv.command('UDir', rec, { nargs = '*', complete = 'dir' })\n\
+         btv.command('UPlain', rec, { nargs = '*' })",
+    )
+    .await;
+    bemtvi_test_harness::command(&rpc, &format!("e {a}")).await;
+    bemtvi_test_harness::command(&rpc, &format!("e {b}")).await;
+    let tail = |p: &str| {
+        std::path::Path::new(p)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    };
+    for cmd in ["UFile %", "UFile # \\%", "UDir %:t", "UPlain %"] {
+        bemtvi_test_harness::command(&rpc, cmd).await;
+    }
+    let got = exec_lua(&rpc, "return table.concat(_G.got, '\\n')").await;
+    let want = [
+        format!("{b}|{b}"),
+        format!("{a} %|{a},%"),
+        format!("{0}|{0}", tail(&b)),
+        "%|%".to_string(),
+    ]
+    .join("\n");
+    assert_eq!(got.as_str().unwrap_or_default(), want);
+
+    // An unnamed buffer has no `%`: fail loud, don't run the command.
+    bemtvi_test_harness::command(&rpc, "enew").await;
+    exec_lua(&rpc, "_G.got = {}").await;
+    let msg = bemtvi_test_harness::message_after(&rpc, &mut incoming, ":UFile %<CR>").await;
+    assert!(
+        msg.contains("E499"),
+        "an unnamed `%` fails loud, got {msg:?}"
+    );
+    assert_eq!(
+        exec_lua(&rpc, "return #_G.got").await.as_i64(),
+        Some(0),
+        "…and the command does not run"
+    );
+}

@@ -109,9 +109,10 @@ local function define(surface, bridge)
     })
   end
 
-  -- `diff_file(path, file, opts)` -> promise of { added, changed, removed, hunks, ignored } for
-  -- `file` against its blob at `opts.rev` (each hunk `{ old_start, old_count,
-  -- new_start, new_count }`). Replaces `git diff -U0 -- <file>` plus hunk parsing.
+  -- `diff_file(path, file, opts)` -> promise of
+  -- `{ added, changed, removed, hunks, ignored, binary }` for `file` against its blob at
+  -- `opts.rev`, each hunk `{ old_start, old_count, new_start, new_count }`. Replaces
+  -- `git diff -U0 -- <file>` plus hunk parsing.
   -- `path` locates the repo (any path inside it); `file` is the file to diff.
   --
   -- ```
@@ -131,6 +132,15 @@ local function define(surface, bridge)
   -- The result also carries `ignored`: true when the file is git-ignored (untracked
   -- and excluded by the ignore rules, itself or through a directory), so a caller can
   -- leave such a file alone rather than show it as all additions.
+  --
+  -- Binary content is not diffed by line, as in `git diff`: when the two sides differ
+  -- and either is binary, `binary` is true, `hunks` is empty and the counts are 0
+  -- (git's "Binary files differ"); identical binary sides are a plain empty diff. The
+  -- `diff` attribute decides first (`-diff` or the `binary` macro make a file binary,
+  -- `diff` makes it text); otherwise a side is binary when its first 8000 bytes hold a
+  -- NUL, or when it is larger than `core.bigFileThreshold` (512 MiB by default), which
+  -- is then compared by size and hash without being loaded. A path on disk that is not
+  -- a regular file (a directory, a FIFO, a device) rejects (`EIO`).
   --
   -- A file with no version at `rev` diffs as all additions. A `rev` that does not
   -- resolve rejects (`ENOENT`) naming it, except `HEAD` in a repository with no commits
@@ -269,14 +279,18 @@ local function define(surface, bridge)
   -- ```
   -- text      the file's bytes at the revision (the lines the entries number)
   -- entries   runs of lines from one commit, in order, covering every line once:
-  --           { start, count, orig_start, sha, file }
+  --           { start, count, orig_start, sha, file, previous_file }
   -- commits   each named commit's metadata, keyed by sha (see `commit`)
   -- ```
   --
   -- `start` is the run's first line (1-based) in `text`, `orig_start` where those lines
   -- started in the commit that wrote them, and `file` the repo-relative path there,
-  -- which differs from the blamed one across a rename (renames are followed). Only
-  -- committed content is blamed: the worktree and a buffer's unsaved edits are not.
+  -- which differs from the blamed one across a rename (renames are followed).
+  -- `previous_file` is where that file was in the commit's first parent (git's
+  -- porcelain `previous`), the path to blame or show at `commits[sha].parents[1]`: it
+  -- differs from `file` when the commit renamed it, and is `nil` when the commit added
+  -- the file (or has no parent). Only committed content is blamed: the worktree and a
+  -- buffer's unsaved edits are not.
   -- Rejects (`ENOENT`) when the file has no version at the revision or the revision
   -- does not resolve.
   function surface.blame(file, opts)

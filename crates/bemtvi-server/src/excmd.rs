@@ -299,6 +299,26 @@ impl EditHost {
             // exists.
             _ if self.lua.has_user_command(base, cur_buf) => {
                 let cursor_line = self.editor.cursor.line;
+                // A file/dir-completing command takes a file name, so it gets the
+                // filename expansion `:edit` does (`-complete=file` implies it in vim):
+                // `%`/`#` (with modifiers), `\%` literal, and E499 — the command not run
+                // — for a `%` with no name to substitute.
+                let expanded;
+                let args = match self.lua.user_command_expands_files(base, cur_buf) {
+                    Ok(true) => match self.editor.expand_file_arg_or_echo(args) {
+                        Some(a) => {
+                            expanded = a;
+                            expanded.as_str()
+                        }
+                        None => return,
+                    },
+                    Ok(false) => args,
+                    Err(e) => {
+                        self.editor
+                            .echo(format!("E5108: Error executing command {base}: {e}"));
+                        return;
+                    }
+                };
                 if let Err(e) =
                     self.lua
                         .run_user_command_bang(base, args, cur_buf, bang, range, cursor_line)

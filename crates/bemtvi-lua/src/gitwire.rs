@@ -30,7 +30,7 @@
 //! The `<git-value>` is a tagged array: `["nil"]` / `["cloned", dir]` / `["pull",
 //! updated, sha]` / `["bytes", <bin>]` / `["discover", root, git_dir, prefix]` /
 //! `["head", branch|nil, detached, sha]` / `["diff", added, changed, removed,
-//! [[o_start,o_count,n_start,n_count], …], ignored, notice|nil, binary]` / `["status",
+//! [[o_start,o_count,n_start,n_count], …], ignored, notice|nil, binary, untracked]` / `["status",
 //! dirty, [[path, index, worktree, orig_path], …], notice|nil]` / `["blame", <bin>,
 //! [[start, count, orig_start, sha, file, previous_file|nil], …], [<commit>, …]]` /
 //! `["commit", <commit>]`, a
@@ -386,6 +386,7 @@ fn git_value_to_value(value: &GitValue) -> Value {
             removed,
             hunks,
             ignored,
+            untracked,
             notice,
             binary,
         } => {
@@ -409,6 +410,7 @@ fn git_value_to_value(value: &GitValue) -> Value {
                 Value::from(*ignored),
                 notice.as_deref().map_or(Value::Nil, Value::from),
                 Value::from(*binary),
+                Value::from(*untracked),
             ])
         }
         GitValue::Status {
@@ -608,6 +610,8 @@ fn git_value_from_value(v: &Value) -> Result<GitValue, GitError> {
             notice: arr.get(6).and_then(Value::as_str).map(str::to_string),
             // Absent from an older peer: line hunks were computed.
             binary: arr.get(7).and_then(Value::as_bool).unwrap_or(false),
+            // Absent from an older peer: not known to be untracked.
+            untracked: arr.get(8).and_then(Value::as_bool).unwrap_or(false),
         },
         "status" => GitValue::Status {
             dirty: arr.get(1).and_then(Value::as_bool).unwrap_or(false),

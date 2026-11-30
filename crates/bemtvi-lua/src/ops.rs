@@ -913,6 +913,9 @@ pub enum GitValue {
         hunks: Vec<GitHunk>,
         /// The file is git-ignored: untracked and excluded by the ignore rules.
         ignored: bool,
+        /// The file is untracked: not in the index and not ignored (`git status`'s
+        /// `??`). Never set together with `ignored`.
+        untracked: bool,
         /// Set when the path's filter driver was not run: the repository is not
         /// trusted, or the new side is caller-supplied text (drivers are external
         /// processes, too costly to run on every edit). The human message.

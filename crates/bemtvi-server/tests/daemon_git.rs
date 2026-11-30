@@ -896,6 +896,49 @@ async fn btv_git_blame_previous_file_and_diff_binary_cross_the_wire() {
     );
 }
 
+/// `diff_file`'s `untracked` crosses the wire, and a file inside `.git` rejects
+/// `ENOREPO` over it as it does locally.
+#[tokio::test]
+async fn btv_git_diff_untracked_and_git_dir_cross_the_wire() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let repo = make_repo("daemon_git_untracked");
+    std::fs::write(repo.join("new.txt"), "x\n").unwrap();
+    let new_str = repo.join("new.txt").to_string_lossy().replace('\\', "\\\\");
+    let cfg_str = repo
+        .join(".git/config")
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    let file_str = repo
+        .join("file.txt")
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    let repo_str = repo.to_string_lossy().replace('\\', "\\\\");
+    let (rpc, _incoming) = spawn_with_daemon_git().await;
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__u = nil
+               btv.async(function()
+                 local n = btv.await(btv.git.diff_file("{repo_str}", "{new_str}"))
+                 local f = btv.await(btv.git.diff_file("{repo_str}", "{file_str}"))
+                 local ok, e = pcall(btv.await, btv.git.diff_file("{cfg_str}", "{cfg_str}"))
+                 _G.__u = tostring(n.untracked) .. "|" .. tostring(f.untracked) .. "|"
+                   .. (ok and "ok" or tostring(e.code))
+               end)():catch(function(e) _G.__u = "err:" .. tostring(e.message or e) end)
+               return 1"#,
+        ),
+    )
+    .await;
+    assert!(
+        await_lua_eq(&rpc, "_G.__u", "true|false|ENOREPO").await,
+        "untracked / the git dir rule should cross the wire; got {:?}",
+        exec_lua(&rpc, "return tostring(_G.__u)").await.as_str(),
+    );
+}
+
 /// `show`'s `merge_base` flag crosses the wire: the daemon reads the fork point's
 /// version, not the branch tip's.
 #[tokio::test]

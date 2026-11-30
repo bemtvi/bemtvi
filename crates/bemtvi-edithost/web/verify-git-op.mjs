@@ -19,6 +19,7 @@
 //  (10) btv.git.show's merge_base flag reaches the daemon;
 //  (11) btv.git.diff_file's `binary` flag (from disk and from sent text) and btv.git.blame's
 //       `previous_file` (a rename's source; nil for the adding commit) cross the wire.
+//  (12) btv.git.diff_file's `untracked` flag, and a path inside .git rejecting ENOREPO.
 //
 // Prereqs: ./build.sh (dist/eh.mjs + eh.wasm + vendor/msgpack), `cargo build -p bemtvi`
 // (target/debug/bemtvi), a Chromium for Playwright, and `git` on PATH. Run: node verify-git-op.mjs
@@ -123,6 +124,8 @@ writeFileSync(join(repo2, "b.txt"), longLines.map((l, i) => (i === 1 ? "renamed 
 git(repo2, ["add", "-A"]);
 git(repo2, ["commit", "-q", "-m", "two"]);
 writeFileSync(join(repo2, "bin.dat"), Buffer.from("head\0two\nthree\n"));
+// (12): an untracked file, and the repo's own .git/config.
+writeFileSync(join(repo2, "new.txt"), "fresh\n");
 // A non-repo directory (outside the repo) for the ENOREPO reject.
 const noRepo = mkdtempSync(join(tmpdir(), "bemtvi-norepo-"));
 // A fresh (non-existent) destination the browser will clone the daemon repo INTO, over the
@@ -221,7 +224,7 @@ try {
   // The clone checked out HEAD (committed "a\nb\nc\n"), NOT the daemon repo's edited worktree.
   const content = fileOnDisk ? readFileSync(join(cloneDir, "file.txt"), "utf8") : "";
   check("btv.git.clone (mutation verb) resolves over the wire + lands the worktree on the daemon disk",
-    fileOnDisk && content === "a\nb\nc\n" && !/E[A-Z]/.test(String(cloned)),
+    fileOnDisk && content === "a\nb\nc\n" && String(cloned).includes(cloneDir),
     `cloned=${JSON.stringify(cloned)} fileOnDisk=${fileOnDisk} content=${JSON.stringify(content)}`);
 
   // ── 5. status { ignored = true }: the opt-in flag crosses the wire ────────────────────────
@@ -369,6 +372,22 @@ try {
   check("btv.git.blame's `previous_file` crosses the wire (rename source; nil for the adder)",
     bp.includes("1:one:a.txt<nil") && bp.includes("2:two:b.txt<a.txt"), `got=${JSON.stringify(bp)}`);
 
+  // ── 12. diff_file's `untracked`, and a path inside .git rejects ENOREPO over the wire ────
+  await luaResult(page, `_G.__ut = nil
+     btv.async(function()
+       local n = btv.await(btv.git.diff_file("${repo2}", "${join(repo2, "new.txt")}"))
+       local t = btv.await(btv.git.diff_file("${repo2}", "${join(repo2, "b.txt")}"))
+       local cfg = "${join(repo2, ".git", "config")}"
+       local ok, e = pcall(btv.await, btv.git.diff_file(cfg, cfg))
+       _G.__ut = tostring(n.untracked) .. "|" .. tostring(t.untracked) .. "|" .. (ok and "ok" or tostring(e.code))
+     end)():catch(function(e) _G.__ut = "err:" .. tostring(e.code or e) .. ":" .. tostring(e.message) end)
+     return 1`);
+  const ut = String(await until(page,
+    () => window.__bemtvi.execLua("return tostring(_G.__ut)").then((r) => r.result),
+    (v) => /\|.*\||err:/.test(String(v)), 15000));
+  check("btv.git.diff_file's `untracked` crosses the wire, and a .git path rejects ENOREPO",
+    ut.includes("true|false|ENOREPO"), `got=${JSON.stringify(ut)}`);
+
   await browser.close();
 } catch (e) {
   console.error("verify-git-op error:", e);
@@ -379,6 +398,6 @@ try {
 }
 
 console.log(failures === 0
-  ? "\nALL PASS — browser btv.git runs on a real bemtvi --daemon over WebTransport (head, show-from-object-store, ENOREPO reject, clone, status+ignored, blame, commit, binary, previous_file)"
+  ? "\nALL PASS — browser btv.git runs on a real bemtvi --daemon over WebTransport (head, show-from-object-store, ENOREPO reject, clone, status+ignored, blame, commit, binary, previous_file, untracked, .git paths)"
   : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

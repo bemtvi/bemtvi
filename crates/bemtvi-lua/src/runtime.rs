@@ -1596,11 +1596,13 @@ fn git_value_to_lua(lua: &Lua, value: GitValue) -> mlua::Result<mlua::Value> {
             removed,
             hunks,
             ignored,
+            untracked,
             notice,
             binary,
         } => {
             let t = lua.create_table()?;
             t.set("ignored", ignored)?;
+            t.set("untracked", untracked)?;
             t.set("binary", binary)?;
             if let Some(n) = notice {
                 t.set("notice", n)?;

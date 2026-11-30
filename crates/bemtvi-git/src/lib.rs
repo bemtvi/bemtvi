@@ -772,8 +772,11 @@ fn diff_file(
             }
         };
         let mut value = binary_diff(differs);
-        if let GitValue::Diff { ignored, .. } = &mut value {
-            *ignored = is_ignored(&repo, &index, &rel)?;
+        if let GitValue::Diff {
+            ignored, untracked, ..
+        } = &mut value
+        {
+            (*ignored, *untracked) = tracking(&repo, &index, &rel)?;
         }
         return Ok(value);
     }
@@ -819,11 +822,12 @@ fn diff_file(
     };
     if let GitValue::Diff {
         ignored,
+        untracked,
         notice: slot,
         ..
     } = &mut value
     {
-        *ignored = is_ignored(&repo, &index, &rel)?;
+        (*ignored, *untracked) = tracking(&repo, &index, &rel)?;
         *slot = notice;
     }
     Ok(value)
@@ -879,6 +883,7 @@ fn binary_diff(differs: bool) -> GitValue {
         removed: 0,
         hunks: Vec::new(),
         ignored: false,
+        untracked: false,
         notice: None,
         binary: differs,
     }
@@ -1076,6 +1081,21 @@ fn index_stamp(path: &Path, hash_len: usize) -> Option<IndexStamp> {
             (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
         },
     })
+}
+
+/// `(ignored, untracked)` for `rel`: git-ignored (see [`is_ignored`]), or untracked,
+/// not in the index and not ignored (`git status`'s `??`). At most one is set.
+fn tracking(
+    repo: &gix::Repository,
+    index: &gix::index::State,
+    rel: &str,
+) -> Result<(bool, bool), GitError> {
+    use gix::bstr::ByteSlice;
+    if index.entry_by_path(rel.as_bytes().as_bstr()).is_some() {
+        return Ok((false, false));
+    }
+    let ignored = is_ignored(repo, index, rel)?;
+    Ok((ignored, !ignored))
 }
 
 /// Whether `rel` is a git-ignored path: untracked, and excluded by the repository's
@@ -1916,12 +1936,33 @@ fn is_dir_sep(c: char) -> bool {
 /// The repo-relative, forward-slashed path of `file` under `root`. Canonicalizes both
 /// so a symlinked worktree dir (e.g. macOS `/var` → `/private/var`) still strips
 /// cleanly — the exact breakage the plugins' string-prefix `--show-prefix` math hit.
+///
+/// A path inside a `.git` directory (the repository's own, or a nested repository's:
+/// `COMMIT_EDITMSG`, `config`) is not part of the worktree: git never tracks, lists or
+/// diffs it. It rejects `ENOREPO`, the answer for a file outside any repository, so a
+/// caller showing a buffer's changes leaves it alone rather than marking it all added.
 fn repo_relative(root: &Path, file: &str) -> Result<String, GitError> {
     let abs = canonicalize_existing_prefix(Path::new(file));
     let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    abs.strip_prefix(&canon_root)
+    let rel = abs
+        .strip_prefix(&canon_root)
         .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .map_err(|_| err("ENOENT", format!("{file} is not inside the repository")))
+        .map_err(|_| err("ENOENT", format!("{file} is not inside the repository")))?;
+    // Case-folding filesystems reach the same directory as `.GIT`.
+    let is_git_dir = |c: &str| {
+        if cfg!(any(windows, target_os = "macos")) {
+            c.eq_ignore_ascii_case(".git")
+        } else {
+            c == ".git"
+        }
+    };
+    if rel.split('/').any(is_git_dir) {
+        return Err(err(
+            "ENOREPO",
+            format!("{file} is inside a git directory, not the worktree"),
+        ));
+    }
+    Ok(rel)
 }
 
 /// Canonicalize `path`, or — when it doesn't exist (a deleted or not-yet-written
@@ -2061,6 +2102,7 @@ fn diff_counts(old: &[u8], new: &[u8]) -> GitValue {
         removed,
         hunks,
         ignored: false,
+        untracked: false,
         notice: None,
         binary: false,
     }

@@ -110,7 +110,7 @@ local function define(surface, bridge)
   end
 
   -- `diff_file(path, file, opts)` -> promise of
-  -- `{ added, changed, removed, hunks, ignored, binary }` for `file` against its blob at
+  -- `{ added, changed, removed, hunks, ignored, untracked, binary }` for `file` against its blob at
   -- `opts.rev`, each hunk `{ old_start, old_count, new_start, new_count }`. Replaces
   -- `git diff -U0 -- <file>` plus hunk parsing.
   -- `path` locates the repo (any path inside it); `file` is the file to diff.
@@ -131,7 +131,13 @@ local function define(surface, bridge)
   --
   -- The result also carries `ignored`: true when the file is git-ignored (untracked
   -- and excluded by the ignore rules, itself or through a directory), so a caller can
-  -- leave such a file alone rather than show it as all additions.
+  -- leave such a file alone rather than show it as all additions. `untracked` is true
+  -- when the file is neither in the index nor ignored (`git status`'s `??`); the two are
+  -- never both set. A staged new file is tracked, though it too diffs as all additions.
+  --
+  -- A path inside a `.git` directory (the repository's own or a nested one's, such as
+  -- `.git/COMMIT_EDITMSG`) is not part of the worktree: it rejects (`ENOREPO`), as a
+  -- file outside any repository does. `show` and `blame` reject it the same way.
   --
   -- Binary content is not diffed by line, as in `git diff`: when the two sides differ
   -- and either is binary, `binary` is true, `hunks` is empty and the counts are 0

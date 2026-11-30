@@ -944,6 +944,14 @@ const PRELUDE_MODULES: &[(&str, &str)] = &[
         include_str!("prelude/intro_logo.lua"),
     ),
     ("bemtvi:prelude/intro", include_str!("prelude/intro.lua")),
+    // Windows file associations (`btv.file_associations`, `:RegisterFileTypes`) and the
+    // GUI's one-time offer to register. Loads after plugins.lua (the offer waits for the
+    // plugin welcome, `btv.plugins._bootstrapping`) and view.lua / component.lua (its
+    // float). Inert until the GUI's launch arms it (`ServerInit.offer_file_associations`).
+    (
+        "bemtvi:prelude/fileassoc",
+        include_str!("prelude/fileassoc.lua"),
+    ),
 ];
 
 /// A generated stub declaring the two root globals bemtvi injects from **Rust**
@@ -3966,12 +3974,12 @@ impl LuaRuntime {
     /// nil in a normal session; the server calls this when the `--test-plugin` runner
     /// enables test mode, so the API exists only there.
     pub fn install_test_api(&self) -> mlua::Result<()> {
-        let install: mlua::Function = self.btv()?.get("_install_test")?;
-        install.call::<()>(())?;
-        // …and unlock the `btv._test_*` primitives the framework drives — see
-        // [`Shared::test_api_installed`]. Outside a spec they raise.
+        // Unlock the `btv._test_*` primitives the framework drives (see
+        // [`Shared::test_api_installed`]; outside a spec they raise) first, since the
+        // install itself takes a `btv._test_tempdir()` for the plugin manager.
         self.shared.borrow_mut().test_api_installed = true;
-        Ok(())
+        let install: mlua::Function = self.btv()?.get("_install_test")?;
+        install.call::<()>(())
     }
 
     /// Refresh the `btv._ui` mirror from a [`UiMirror`] snapshot — what the plugin

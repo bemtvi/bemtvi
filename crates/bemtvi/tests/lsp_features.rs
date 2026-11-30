@@ -4984,6 +4984,39 @@ async fn a_buffer_that_loses_its_terminator_syncs_the_removal() {
     std::env::remove_var("BEMTVI_LSP_CMD");
 }
 
+/// A buffer emptied by deleting its lines (`ggdG`) writes 0 bytes, but the server keeps
+/// one empty line, as neovim's `buf_get_full_text` sends: the incremental journal leaves
+/// it holding the rope's line. A whole-document push in that state (here the resync a
+/// redo forces) must send the same thing, or the next typed character lands in a
+/// document one newline short of the buffer's.
+#[tokio::test]
+async fn a_buffer_emptied_by_ggdg_stays_in_step_across_a_resync() {
+    let _guard = serial_lock().lock().await;
+    let dir = temp_dir("lsp_features_eol_no_lines");
+    let record = dir.join("rec.jsonl");
+    arm_mock(&dir, &format!(r#"{{ "record": "{}" }}"#, q(&record)));
+    let original = "let a = 1\n";
+    let (rpc, _incoming) = open_with_server(&dir, original).await;
+    assert!(
+        await_lua_eq(&rpc, "#btv.lsp.clients({ bufnr = 0 })", "1").await,
+        "the mock server should attach"
+    );
+    await_did_open_text(&rpc, &record).await;
+
+    for keys in ["ggdG", "u", "<C-r>", "ix<Esc>"] {
+        feed(&rpc, keys);
+        barrier(&rpc).await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        barrier(&rpc).await;
+    }
+    let (server_view, _) = replay_server_changes(original, &record);
+    assert_eq!(
+        server_view, "x\n",
+        "the server's document must match the buffer's after the redo's resync"
+    );
+    std::env::remove_var("BEMTVI_LSP_CMD");
+}
+
 /// A formatter's reply is about the *document*, so its trailing newline (or absence of
 /// one) is the authority on `'endofline'`. Formatting a no-eol file with text that ends
 /// in `\n` means "this file now ends with a newline" — the buffer must record that, and

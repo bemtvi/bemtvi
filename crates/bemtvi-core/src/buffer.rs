@@ -943,13 +943,12 @@ impl Buffer {
         let old_end_point = self.point_at(range.end);
         let (start, end) = (range.start, range.end);
         // Removing whole lines down to nothing leaves the buffer with no lines, as
-        // vim's `ml_delete` of the last line does. Removing the characters of the only
-        // line keeps it (one empty line), so the removal must start a line and take a
-        // line break with it.
-        let leaves_nothing = self.text.len() - (end - start) <= 1;
-        let empties = leaves_nothing
-            && (start == 0 || self.text.byte(start - 1) == b'\n')
-            && self.text.slice(start..end).bytes().any(|b| b == b'\n');
+        // vim's `ml_delete` of the last line does: the removal takes the whole rope,
+        // phantom newline included (`normalize` puts that back). One that leaves a
+        // byte behind leaves a line: the characters of the only line (`x`, `D`), or
+        // one of two empty lines (`dd`, `J`, a backspace over the break), whose rope
+        // is the same `"\n"` an emptied buffer's is.
+        let empties = end - start == self.text.len();
         self.text.remove(range);
         self.no_lines = empties;
         self.record(BufferEdit {
@@ -1259,9 +1258,6 @@ impl Buffer {
     /// document text (neovim's `buf_get_full_text` appends the line ending only
     /// `if vim.bo.eol`, so honoring the flag here *is* the reference behavior).
     pub fn document_text(&self) -> String {
-        if self.has_no_lines() {
-            return String::new();
-        }
         let raw = self.text.to_string();
         match self.options.endofline {
             true => raw,
@@ -1278,16 +1274,16 @@ impl Buffer {
     /// without materializing the string. LSP positions address the *document*, so this
     /// is the bound a document byte offset is clamped to.
     pub fn document_len_bytes(&self) -> usize {
-        if self.has_no_lines() {
-            return 0;
-        }
         self.len_bytes() - usize::from(!self.options.endofline)
     }
 
     /// Whether the buffer is in its "no lines" state ([`Buffer::no_lines`]): whole-line
-    /// removals took every line and nothing was inserted since. The document is then
-    /// empty whatever `'endofline'` says, so a write produces 0 bytes, as vim's does
-    /// after `ggdG`.
+    /// removals took every line and nothing was inserted since. A write then produces 0
+    /// bytes whatever `'endofline'` says, as vim's does after `ggdG`
+    /// ([`save_text`](Buffer::save_text)). The [`document_text`](Buffer::document_text)
+    /// the LSP layer syncs stays the one empty line: that is what neovim sends for such
+    /// a buffer, and what the incremental journal leaves a server holding, so a
+    /// whole-document push in this state must not tell it otherwise.
     pub fn has_no_lines(&self) -> bool {
         self.no_lines && self.len_bytes() == 1
     }
@@ -1338,6 +1334,9 @@ impl Buffer {
     ///
     /// [`document_text`]: Buffer::document_text
     pub fn save_text(&self) -> String {
+        if self.has_no_lines() {
+            return String::new();
+        }
         let mut text = self.document_text();
         if self.options.fixendofline && !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');

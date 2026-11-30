@@ -120,20 +120,59 @@ fn open(path: &str) -> Result<gix::Repository, GitError> {
     let p = Path::new(path);
     // A bare relative name (`file.txt`) has the empty path as its parent: that is the
     // current directory, not "no parent".
-    let from = if p.is_dir() {
+    fn parent_of(q: &Path) -> Option<&Path> {
+        match q.parent() {
+            Some(par) if par.as_os_str().is_empty() => Some(Path::new(".")),
+            par => par,
+        }
+    }
+    let mut from = if p.is_dir() {
         p
     } else {
-        match p.parent() {
-            Some(par) if par.as_os_str().is_empty() => Path::new("."),
-            Some(par) => par,
-            None => p,
-        }
+        parent_of(p).unwrap_or(p)
     };
+    // A new file in a directory that does not exist yet either (`:e new/dir/f.txt`) is
+    // still inside the repository: discover from its nearest existing ancestor. Only a
+    // named component is stepped over, as `canonicalize_existing_prefix` does: going up
+    // from a `..` would land somewhere the path does not mean.
+    while !from.is_dir() && from.file_name().is_some() {
+        match parent_of(from) {
+            Some(par) => from = par,
+            None => break,
+        }
+    }
     let mut repo = gix::discover(from)
         .map_err(|e| err("ENOREPO", format!("not a git repository ({path}): {e}")))?;
     repo.committer_or_set_generic_fallback()
         .map_err(|e| egit("committer identity", e))?;
     Ok(repo)
+}
+
+/// Open the repository whose worktree root is `dir` itself, for the mutation verbs.
+/// They reset and overwrite a worktree without looking for local changes (they serve
+/// the plugin manager's own clones), so walking up from `dir` as [`open`] does would
+/// aim them at whatever repository encloses it: a plugin directory whose `.git` is gone
+/// (a clone that died half way, a hand-deleted checkout) would turn `checkout(dir,
+/// "main")` into a hard reset of, say, a dotfiles repository at `$HOME`. A `dir` that is
+/// not a root rejects `ENOREPO`.
+fn open_root(dir: &str) -> Result<gix::Repository, GitError> {
+    let repo = open(dir)?;
+    let same = |root: &Path| match (std::fs::canonicalize(root), std::fs::canonicalize(dir)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if repo.workdir().is_some_and(same) {
+        return Ok(repo);
+    }
+    Err(err(
+        "ENOREPO",
+        format!(
+            "{dir} is not the root of a git repository{}",
+            repo.workdir()
+                .map(|w| format!(" (it is inside {})", w.display()))
+                .unwrap_or_default()
+        ),
+    ))
 }
 
 /// The worktree root (toplevel) of `repo`, or `EGIT` for a bare repo (no worktree).
@@ -1306,7 +1345,7 @@ fn checkout(dir: &str, rev: &str, detach: bool) -> Result<GitValue, GitError> {
         // worktree at its tip — `git checkout <branch>`. This is the mode that makes a
         // detached (commit-pinned) checkout movable again, since `pull` fast-forwards the
         // current *branch* and refuses to run on a bare commit.
-        let mut repo = open(dir)?;
+        let mut repo = open_root(dir)?;
         let (branch_ref, id) = resolve_local_branch(&mut repo, rev)?;
         let tree_id = repo
             .find_object(id)
@@ -1318,7 +1357,7 @@ fn checkout(dir: &str, rev: &str, detach: bool) -> Result<GitValue, GitError> {
         attach_head(&repo, &branch_ref)?;
         return Ok(GitValue::Nil);
     }
-    let repo = open(dir)?;
+    let repo = open_root(dir)?;
     let id = repo
         .rev_parse_single(rev)
         .map_err(|e| err("ENOENT", format!("no such revision '{rev}': {e}")))?;
@@ -1334,7 +1373,7 @@ fn checkout(dir: &str, rev: &str, detach: bool) -> Result<GitValue, GitError> {
 fn fetch(dir: &str, unshallow: bool) -> Result<GitValue, GitError> {
     use gix::remote::Direction;
 
-    let repo = open(dir)?;
+    let repo = open_root(dir)?;
     let remote = repo
         .find_fetch_remote(None)
         .map_err(|e| egit("find remote", e))?;
@@ -1368,7 +1407,7 @@ fn fetch(dir: &str, unshallow: bool) -> Result<GitValue, GitError> {
 fn pull(dir: &str) -> Result<GitValue, GitError> {
     use gix::remote::Direction;
 
-    let repo = open(dir)?;
+    let repo = open_root(dir)?;
     // Must be on a branch — a detached / unborn HEAD has no upstream to fast-forward.
     let head = repo.head().map_err(|e| egit("read HEAD", e))?;
     let branch_ref = head
@@ -1468,7 +1507,7 @@ fn pull(dir: &str) -> Result<GitValue, GitError> {
 /// one clones it into its worktree dir when absent (init) then [`checkout`]s it to the
 /// recorded `index_id` — the same clone/reset primitives the top-level verbs use.
 fn submodule_update(dir: &str, init: bool, recursive: bool) -> Result<GitValue, GitError> {
-    let repo = open(dir)?;
+    let repo = open_root(dir)?;
     update_submodules_of(&repo, init, recursive)?;
     Ok(GitValue::Nil)
 }

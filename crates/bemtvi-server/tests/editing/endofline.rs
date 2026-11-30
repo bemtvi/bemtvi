@@ -237,6 +237,37 @@ async fn a_buffer_emptied_by_editing_writes_nothing_as_in_vim() {
 }
 
 #[tokio::test]
+async fn removing_one_of_two_empty_lines_keeps_the_other() {
+    // Two empty lines are `"\n\n"`; taking one of them away (by `dd` on either, a join,
+    // or a backspace over the break) leaves one empty line, which vim writes as one
+    // byte. Only removing the LAST line enters the "no lines" state.
+    for (tag, keys) in [
+        ("eol_two_empty_dd_last", "Gdd:w<CR>"),
+        ("eol_two_empty_dd_first", "ggdd:w<CR>"),
+        ("eol_two_empty_join", "ggJ:w<CR>"),
+        ("eol_two_empty_bs", "Gi<BS><Esc>:w<CR>"),
+    ] {
+        assert_eq!(
+            round_trip(tag, b"\n\n", keys).await,
+            b"\n",
+            "{keys}: one empty line is left, written as one byte"
+        );
+    }
+    // …while taking both, by any route, still empties the buffer.
+    for (tag, keys) in [
+        ("eol_two_empty_ggdg", "ggdG:w<CR>"),
+        ("eol_two_empty_pct_d", ":%d<CR>:w<CR>"),
+        ("eol_two_empty_2dd", "gg2dd:w<CR>"),
+    ] {
+        assert_eq!(
+            round_trip(tag, b"\n\n", keys).await,
+            b"",
+            "{keys}: no lines are left, written as nothing"
+        );
+    }
+}
+
+#[tokio::test]
 async fn typing_into_an_empty_file_terminates_the_line_it_created() {
     // Once the document has content, `'fixendofline'` applies to it as usual.
     assert_eq!(

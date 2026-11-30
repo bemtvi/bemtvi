@@ -206,3 +206,38 @@ fn diff_file_merge_base_follows_a_moved_head() {
     assert_eq!(changed(&repo), 0, "after the merge the base is side itself");
     let _ = std::fs::remove_dir_all(&repo);
 }
+
+/// A buffer for a new file in a directory that does not exist yet (`:e new/dir/f.txt`)
+/// is still inside the repository: `head` names the branch and `show` rejects
+/// `ENOENT` ("no version at HEAD"), not `ENOREPO`.
+#[test]
+fn a_new_file_in_a_new_directory_is_inside_the_repository() {
+    let Some(repo) = repo("newdir") else {
+        return;
+    };
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    assert!(git(&repo, &["add", "-A"]) && git(&repo, &["commit", "-qm", "one"]));
+    let file = repo
+        .join("new")
+        .join("dir")
+        .join("f.txt")
+        .to_string_lossy()
+        .into_owned();
+    match bemtvi_git::run_git_job(&GitJob::Head { path: file.clone() }) {
+        Ok(GitValue::Head { branch, .. }) => assert_eq!(branch.as_deref(), Some("main")),
+        other => panic!("head of a new file in a new directory: {other:?}"),
+    }
+    match bemtvi_git::run_git_job(&GitJob::Show {
+        file: file.clone(),
+        rev: "HEAD".into(),
+        merge_base: false,
+    }) {
+        Err(e) => assert_eq!(e.code, "ENOENT", "{e:?}"),
+        other => panic!("show of a new file should reject ENOENT: {other:?}"),
+    }
+    match diff_file(&repo, "new/dir/f.txt", Some(b"x\n")) {
+        Ok(GitValue::Diff { added, .. }) => assert_eq!(added, 1),
+        other => panic!("diff_file of a new file: {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&repo);
+}

@@ -1560,14 +1560,6 @@ impl Renderer {
                             .collect();
                         let x = text_run_origin(text_x0, lc) as f32 * self.cell_w - dx;
                         self.push_text(items, &segs, (x, y), fg, text_clip);
-                        // A row drawn in place of a line's text (`virt_lines_replace`)
-                        // carries the line's number on its first row.
-                        if gutter > 0 {
-                            if let Some(Some(n)) = s.numbers.get(k) {
-                                let pos = (gutter_x0 as f32 * self.cell_w, y);
-                                self.push_gutter(items, (*n, current_line), win, view, pos, clip);
-                            }
-                        }
                         continue;
                     }
                     // This frame's column applied to the row's inline cells: the band
@@ -1899,35 +1891,6 @@ impl Renderer {
                             (ox + wcols) as f32 * self.cell_w,
                         );
                         self.push_text(items, &segs, pos, fg, text_clip);
-                        // A row drawn in place of a line's text (`virt_lines_replace`)
-                        // carries the line's fold marker and number on its first row.
-                        if fold_w > 0 {
-                            if let Some(marker) =
-                                win.foldcolumn.get(i).filter(|s| !s.trim().is_empty())
-                            {
-                                let color = style_fg(&view.line_nr).unwrap_or(fg);
-                                self.push_plain(
-                                    items,
-                                    marker,
-                                    self.cell_px(ox, row as u16),
-                                    color,
-                                    win_clip,
-                                );
-                            }
-                        }
-                        if gutter > 0 {
-                            if let Some(Some(n)) = win.numbers.get(i) {
-                                let pos = self.cell_px(gutter_x0, row as u16);
-                                self.push_gutter(
-                                    items,
-                                    (*n, win.cursor_line),
-                                    win,
-                                    view,
-                                    pos,
-                                    win_clip,
-                                );
-                            }
-                        }
                         continue;
                     }
 

@@ -403,24 +403,6 @@ fn virt_decor_from_table(t: &Table) -> mlua::Result<Option<VirtDecorData>> {
     // bridge is reached past it too (a direct `btv._extmark_set`, `btv._decor_publish`),
     // so it holds the same line itself (`gutter_chunks_from_value`).
     let gutter_text = gutter_chunks_from_value(t.get::<mlua::Value>("gutter_text")?)?;
-    let virt_lines_above = t.get::<Option<bool>>("virt_lines_above")?.unwrap_or(false);
-    // `virt_lines_replace` draws the rows *in place of* the line's text, so it needs
-    // rows to draw, and can't also put them above the line.
-    let virt_lines_replace = t
-        .get::<Option<bool>>("virt_lines_replace")?
-        .unwrap_or(false);
-    if virt_lines_replace && virt_lines.is_empty() {
-        return Err(mlua::Error::RuntimeError(
-            "nvim_buf_set_extmark: virt_lines_replace needs virt_lines to draw in place of the line"
-                .to_string(),
-        ));
-    }
-    if virt_lines_replace && virt_lines_above {
-        return Err(mlua::Error::RuntimeError(
-            "nvim_buf_set_extmark: virt_lines_replace and virt_lines_above can't be combined"
-                .to_string(),
-        ));
-    }
     if virt_text.is_empty()
         && virt_lines.is_empty()
         && sign_text.is_none()
@@ -460,8 +442,7 @@ fn virt_decor_from_table(t: &Table) -> mlua::Result<Option<VirtDecorData>> {
         virt_text_fg_only: t.get::<Option<bool>>("virt_text_fg_only")?.unwrap_or(false),
         hl_mode,
         virt_lines,
-        virt_lines_above,
-        virt_lines_replace,
+        virt_lines_above: t.get::<Option<bool>>("virt_lines_above")?.unwrap_or(false),
         sign_text,
         sign_hl_group,
         line_fill,

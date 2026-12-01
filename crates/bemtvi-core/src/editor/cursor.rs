@@ -79,16 +79,6 @@ impl Editor {
     }
 
     /// [`text_width`](Self::text_width) for any window `w`, showing `buf`.
-    /// Window `id`'s text area in cells, past every gutter and `'padding'`: the width
-    /// its lines wrap into, and what a decor provider is handed as `ctx.width`. `None`
-    /// for an unknown window.
-    pub fn window_text_cells(&self, id: WindowId) -> Option<usize> {
-        let (_, tree) = self.tree_of_window(id)?;
-        let w = tree.get(id);
-        let buf = &self.buffers.get(w.buffer).buffer;
-        Some(self.window_text_width(w, buf))
-    }
-
     pub(crate) fn window_text_width(&self, w: &super::windows::Window, buf: &Buffer) -> usize {
         let inset = matches!(&w.float, Some(cfg) if cfg.border != BorderStyle::None) as usize;
         let options = &w.options;
@@ -545,25 +535,13 @@ impl Editor {
         self.ensure_visible_horizontal();
     }
 
-    /// The band of `top` values that keeps the drawn caret `so` screen rows in from
+    /// The band of `top` values that keeps the cursor `so` screen rows in from
     /// either text edge of a `th`-row window, as `(top_min, top_max)` — see
-    /// [`RowGeom::band`](super::rows::RowGeom::band). The drawn caret is the cursor,
-    /// or a modeless selection's head, which can sit a line past it: the line the
-    /// view reveals ([`reveal_line`](Self::reveal_line)) and so the one to keep on
-    /// screen. Banding on the cursor instead let the head scroll off the bottom when
-    /// the cursor's line, not revealed, drew a taller stand-in.
+    /// [`RowGeom::band`](super::rows::RowGeom::band).
     fn scroll_band(&self, th: usize, so: usize) -> (usize, usize) {
-        let g = self.row_geom();
-        let line = self.reveal_line();
-        let col = match self.modeless_caret_head() {
-            Some(head) if head.line == line => head.col,
-            _ => self.cursor.col,
-        };
-        let seg = g.wrap_seg(line, col);
-        // The deepest useful top, measured at the drawn caret's wrap row too: at the
-        // cursor's, a head a row further along the last line sat just below the window.
-        let max_top = g.top_for_bottom(self.last_line(), seg, th);
-        g.band(line, seg, th, so, max_top)
+        let max_top = self.scroll_top_for_bottom(self.last_line(), th);
+        self.row_geom()
+            .band(self.cursor.line, self.cursor_wrap_seg(), th, so, max_top)
     }
 
     /// Scroll the focused window to show as much of the current Visual selection

@@ -30,10 +30,10 @@ const srv = spawn(process.execPath, [`${here}serve.mjs`, String(PORT)], { stdio:
 const cleanup = () => { try { srv.kill(); } catch {} };
 process.on("exit", cleanup);
 
-// Text row `n` (default the first) of the focused window, as one {ch, color} entry per
-// painted character (gutter cells dropped).
-const firstRow = (n = 0) => {
-  const row = document.querySelectorAll("#grid .win .row")[n];
+// The first text row of the focused window, as one {ch, color} entry per painted
+// character (gutter cells dropped).
+const firstRow = () => {
+  const row = document.querySelector("#grid .win .row");
   const out = [];
   const walk = (node, color) => {
     if (node.nodeType === Node.TEXT_NODE) {
@@ -106,24 +106,6 @@ try {
   await sleep(300);
   const edge = (await page.evaluate(firstRow)).map((c) => c.ch).join("");
   check("extends marks a nowrap line that runs off the right edge", edge.includes("»"), JSON.stringify(edge.slice(-20)));
-
-  // `'showbreak'` is chrome, not text: drawn in `NonText`, apart from the wrapped text.
-  await page.evaluate(() =>
-    window.__bemtvi.execLua(
-      "btv.buf.set_lines(0, 0, -1, false, { string.rep('a', 400) }); " +
-        "vim.wo.list = false; vim.wo.wrap = true; vim.o.showbreak = '>>'",
-    ),
-  );
-  await sleep(300);
-  const cont = await page.evaluate(firstRow, 1);
-  const contText = cont.map((c) => c.ch).join("");
-  const marker = cont.filter((c) => c.ch === ">").map((c) => c.color);
-  const plain = cont.find((c) => c.ch === "a")?.color;
-  check(
-    "a continuation row starts with the showbreak, colored apart from the text",
-    contText.startsWith(">>") && marker.length === 2 && marker.every((c) => c && c !== plain),
-    JSON.stringify({ contText: contText.slice(0, 8), marker, plain }),
-  );
 
   await browser.close();
 } catch (e) {

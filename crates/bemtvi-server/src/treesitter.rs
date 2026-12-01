@@ -599,14 +599,9 @@ impl EditHost {
                 // and past the line's end (`eol`, `NonText`). Like the control chars,
                 // they force the merge path.
                 let clipped = limit != usize::MAX;
-                // The `'showbreak'` marker of a continuation row is drawn by core too,
-                // and `NonText` like the `eol` cell.
-                let eol: Vec<Value> = list
+                let eol = list
                     .and_then(|l| crate::extmarks::list_eol_span(seg, &text, clipped, tab, l.lcs))
-                    .into_iter()
-                    .chain(seg.marker)
-                    .map(|span| crate::extmarks::list_eol_value(self, span, winhl, styles))
-                    .collect();
+                    .map(|span| crate::extmarks::list_eol_value(self, span, winhl, styles));
                 let list = match list {
                     Some(l) => crate::extmarks::list_intervals(b, line_idx, &text, clipped, tab, l),
                     None => Vec::new(),
@@ -633,7 +628,7 @@ impl EditHost {
                 };
                 if ext.is_empty() && sem.is_empty() && control.is_empty() && list.is_empty() {
                     let Some(spans) = ts_spans else {
-                        return Value::Array(eol);
+                        return Value::Array(eol.into_iter().collect());
                     };
                     let mut vc = unicode::LineVirtcol::new(&text, tab);
                     let mut row: Vec<Value> = spans

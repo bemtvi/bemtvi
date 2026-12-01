@@ -11,9 +11,10 @@
 use super::fold::{Fold, FoldState};
 use super::windows::Window;
 use super::*;
-use crate::extmark::VirtLines;
+use crate::extmark::VirtLineRows;
 use crate::options::WindowOptions;
 use crate::unicode;
+use std::collections::BTreeMap;
 
 pub(crate) struct RowGeom<'a> {
     buf: &'a Buffer,
@@ -21,33 +22,17 @@ pub(crate) struct RowGeom<'a> {
     folds: &'a FoldState,
     /// The text-area width in cells, the wrap width.
     width: usize,
-    virt: VirtLines<'a>,
+    virt: BTreeMap<usize, VirtLineRows>,
 }
 
 impl<'a> RowGeom<'a> {
-    /// `cursor_line` is the window's cursor line, the one line a
-    /// `virt_lines_replace` mark leaves showing its text.
-    fn new(buf: &'a Buffer, w: &'a Window, width: usize, cursor_line: usize) -> Self {
+    fn new(buf: &'a Buffer, w: &'a Window, width: usize) -> Self {
         RowGeom {
             buf,
             opts: &w.options,
             folds: &w.folds,
             width,
-            virt: buf.virt_lines_by_line(Some(cursor_line)),
-        }
-    }
-
-    /// The same geometry as it will be once the cursor is on `line`: that line, not
-    /// the current one, shows its text where a `virt_lines_replace` mark would draw
-    /// rows in its place. What a walk that is about to move the cursor measures with,
-    /// so the rows it counts are the rows the frame then shows.
-    pub(crate) fn revealing(&self, line: usize) -> RowGeom<'a> {
-        RowGeom {
-            buf: self.buf,
-            opts: self.opts,
-            folds: self.folds,
-            width: self.width,
-            virt: self.virt.with_reveal(Some(line)),
+            virt: buf.virt_lines_by_line(),
         }
     }
 
@@ -86,17 +71,16 @@ impl<'a> RowGeom<'a> {
 
     /// The `virt_lines` rows drawn above `line`.
     pub(crate) fn virt_above(&self, line: usize) -> usize {
-        self.virt.get(line).map_or(0, |r| r.above.len())
+        self.virt.get(&line).map_or(0, |r| r.above.len())
     }
 
-    /// Every screen row `line` occupies: its text rows (or the rows a
-    /// `virt_lines_replace` mark draws in their place) plus its `virt_lines`.
+    /// Every screen row `line` occupies: its text rows plus its `virt_lines`.
     pub(crate) fn line_total_rows(&self, line: usize) -> usize {
-        match self.virt.get(line) {
-            Some(r) if !r.replace.is_empty() => r.total_rows(0),
-            Some(r) => r.total_rows(self.line_rows(line)),
-            None => self.line_rows(line),
-        }
+        self.line_rows(line)
+            + self
+                .virt
+                .get(&line)
+                .map_or(0, |r| r.above.len() + r.below.len())
     }
 
     /// The closed fold that collapses `line` on screen, if folding is enabled.
@@ -198,21 +182,15 @@ impl<'a> RowGeom<'a> {
         line: usize,
         col_on: impl Fn(usize) -> usize,
     ) -> Option<usize> {
-        // Each candidate is measured as the frame will show it with the cursor there:
-        // the line the cursor leaves may draw a replacement of another height, and a
-        // margin measured with it revealed would no longer hold, so the view would be
-        // pulled back past where it started.
         let fits = |l: usize| {
-            let g = self.revealing(l);
-            let (lo, hi) = g.band(l, g.wrap_seg(l, col_on(l)), th, so, max_top);
+            let (lo, hi) = self.band(l, self.wrap_seg(l, col_on(l)), th, so, max_top);
             (lo..=hi).contains(&top)
         };
         if fits(line) {
             return None;
         }
         let last = self.buf.line_count().saturating_sub(1);
-        let g = self.revealing(line);
-        let (_, top_max) = g.band(line, g.wrap_seg(line, col_on(line)), th, so, max_top);
+        let (_, top_max) = self.band(line, self.wrap_seg(line, col_on(line)), th, so, max_top);
         let down = top > top_max;
         let mut l = if down {
             top
@@ -238,21 +216,7 @@ impl<'a> RowGeom<'a> {
 impl Editor {
     /// The [`RowGeom`] of the focused window.
     pub(crate) fn row_geom(&self) -> RowGeom<'_> {
-        RowGeom::new(
-            self.buffer(),
-            self.windows.cur(),
-            self.text_width(),
-            self.reveal_line(),
-        )
-    }
-
-    /// The focused window's line a `virt_lines_replace` mark leaves showing its text:
-    /// the drawn caret's (a modeless selection's head, which can be a line past the
-    /// cursor), else the cursor's. The view reveals the same line.
-    pub(crate) fn reveal_line(&self) -> usize {
-        self.modeless_caret_head()
-            .map_or(self.cursor.line, |h| h.line)
-            .min(self.buffer().line_count().saturating_sub(1))
+        RowGeom::new(self.buffer(), self.windows.cur(), self.text_width())
     }
 
     /// The [`RowGeom`] of window `win` in whichever tree holds it, or `None` for
@@ -262,20 +226,6 @@ impl Editor {
         let (_, tree) = self.tree_of_window(win)?;
         let w = tree.get(win);
         let buf = &self.buffers.get(w.buffer).buffer;
-        // The focused window's cursor is the editor's live one; another window's is
-        // the one it stashed.
-        let cursor_line = if win == self.current_window_id() {
-            self.reveal_line()
-        } else {
-            // A stashed cursor can sit past a buffer that shrank meanwhile; the view
-            // clamps it, and reveals the line it lands on.
-            w.saved_cursor.line.min(buf.line_count().saturating_sub(1))
-        };
-        Some(RowGeom::new(
-            buf,
-            w,
-            self.window_text_width(w, buf),
-            cursor_line,
-        ))
+        Some(RowGeom::new(buf, w, self.window_text_width(w, buf)))
     }
 }

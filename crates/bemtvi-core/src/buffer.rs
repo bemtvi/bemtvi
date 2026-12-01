@@ -817,55 +817,47 @@ impl Buffer {
         bytes
     }
 
-    /// Every extmark's `virt_lines` (whole extra screen rows) by the buffer line they
-    /// anchor on, as one window sees them: split into the rows drawn **above** that
-    /// line, **below** it, and **in place of** its text (`virt_lines_replace`). Within
-    /// a line the marks are visited in `(start, priority, id)` order so stacked virtual
-    /// lines are stable, and each mark contributes its rows in their stored
-    /// top-to-bottom order. Used by the view to expand a buffer line into several
-    /// screen rows and by the scroll math and the mouse to count them.
-    ///
-    /// `reveal` is the window's cursor line, which shows its own text even where a
-    /// replace mark would draw rows in its place. Every walker of one window passes the
-    /// same `reveal`, so the view, the scroll math and the mouse agree on how many rows
-    /// each line takes.
-    ///
-    /// The per-line map is built once after a change to the marks or the text and
-    /// borrowed from then on (see `ExtmarkStore::virt_rows_or_init`): the walkers ask
-    /// several times a frame, and a buffer with no `virt_lines` pays nothing at all.
-    pub fn virt_lines_by_line(&self, reveal: Option<usize>) -> crate::extmark::VirtLines<'_> {
-        use crate::extmark::{Extmark, VirtLineRows, VirtLines};
-        // O(1) gate: virtual lines are rare, so a buffer carrying none builds nothing.
+    /// Collect every extmark's `virt_lines` (whole extra screen rows) keyed by the
+    /// buffer line they anchor on, split into the rows drawn **above** that line and
+    /// the rows drawn **below** it. Within a line the marks are visited in
+    /// `(start, priority, id)` order so stacked virtual lines are stable, and each
+    /// mark contributes its `virt_lines` rows in their stored top-to-bottom order.
+    /// Empty map when no mark carries `virt_lines` (the common case). Used by the
+    /// view to expand a buffer line into several screen rows and by the scroll math
+    /// to keep the cursor visible past those rows.
+    pub fn virt_lines_by_line(
+        &self,
+    ) -> std::collections::BTreeMap<usize, crate::extmark::VirtLineRows> {
+        use crate::extmark::Extmark;
+        // O(1) gate: the walks below run several times per frame (view, cursor and
+        // mouse), and virtual lines are rare, so a buffer carrying none must not pay
+        // a filter over every mark on each call.
         if !self.extmarks.has_virt_lines() {
-            return VirtLines::new(None, reveal);
+            return std::collections::BTreeMap::new();
         }
-        let map = self.extmarks.virt_rows_or_init(|| {
-            let mut marks: Vec<&Extmark> = self
-                .extmarks
-                .iter_all()
-                .filter(|m| m.decor.as_deref().is_some_and(|d| !d.virt_lines.is_empty()))
-                .collect();
-            marks.sort_by_key(|m| (m.start, m.priority, m.id));
-            let mut by_line: std::collections::BTreeMap<usize, VirtLineRows> =
-                std::collections::BTreeMap::new();
-            let len = self.text.len();
-            for m in marks {
-                let decor = m.decor.as_deref().expect("filtered to virt_lines marks");
-                // (Marks are kept inside the text; the clamp keeps a slip from panicking.)
-                let line = self.byte_to_line(m.start.min(len));
-                let entry = by_line.entry(line).or_default();
-                let dst = if decor.virt_lines_replace {
-                    &mut entry.replace
-                } else if decor.virt_lines_above {
-                    &mut entry.above
-                } else {
-                    &mut entry.below
-                };
-                dst.extend(decor.virt_lines.iter().cloned());
-            }
-            by_line
-        });
-        VirtLines::new(Some(map), reveal)
+        let mut marks: Vec<&Extmark> = self
+            .extmarks
+            .iter_all()
+            .filter(|m| m.decor.as_deref().is_some_and(|d| !d.virt_lines.is_empty()))
+            .collect();
+        if marks.is_empty() {
+            return std::collections::BTreeMap::new();
+        }
+        marks.sort_by_key(|m| (m.start, m.priority, m.id));
+        let mut by_line: std::collections::BTreeMap<usize, crate::extmark::VirtLineRows> =
+            std::collections::BTreeMap::new();
+        for m in marks {
+            let decor = m.decor.as_deref().expect("filtered to virt_lines marks");
+            let line = self.byte_to_line(m.start);
+            let entry = by_line.entry(line).or_default();
+            let dst = if decor.virt_lines_above {
+                &mut entry.above
+            } else {
+                &mut entry.below
+            };
+            dst.extend(decor.virt_lines.iter().cloned());
+        }
+        by_line
     }
 
     /// Byte offset for `(line, col)`, where `col` is a byte offset within the line.

@@ -2018,9 +2018,6 @@ pub(crate) struct RowSeg {
     pub end: usize,
     /// Row-local prefix width (`'breakindent'`/`'showbreak'`) added when rebasing.
     pub indent: usize,
-    /// The row-local cells of the `'showbreak'` marker in that prefix, painted `NonText`
-    /// (see [`RenderRow::break_marker`](bemtvi_core::RenderRow)).
-    pub marker: Option<(usize, usize)>,
     /// How far right the window can show, in row-local columns (`leftcol` + width,
     /// widened over a horizontal slide) — the same reach [`clip_row_text`] cuts the
     /// shipped text at.
@@ -2302,13 +2299,10 @@ fn unbundle_rows(rows: &[RenderRow], reach: usize) -> RowArrays<'_> {
         segments: rows
             .iter()
             .map(|r| RowSeg {
-                // A row standing in for a replaced line shows its number but not its
-                // text, so no overlay of that line clips onto it.
-                line: r.text_line_number(),
+                line: r.number(),
                 start: r.start_col(),
                 end: r.seg_end_col,
                 indent: r.indent,
-                marker: r.break_marker,
                 reach,
             })
             .collect(),

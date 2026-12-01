@@ -328,16 +328,11 @@ impl EditHost {
                 if let Some(list) = list {
                     intervals.extend(list_intervals(b, line_idx, &text, clipped, tab, list));
                 }
-                // The glyphs core drew that are no buffer text: the `eol` cell, and the
-                // `'showbreak'` marker of a continuation row, both `NonText`.
-                let eol: Vec<Value> = list
+                let eol = list
                     .and_then(|l| list_eol_span(seg, &text, clipped, tab, l.lcs))
-                    .into_iter()
-                    .chain(seg.marker)
-                    .map(|span| list_eol_value(self, span, winhl, styles))
-                    .collect();
+                    .map(|span| list_eol_value(self, span, winhl, styles));
                 if intervals.is_empty() {
-                    return Value::Array(eol);
+                    return Value::Array(eol.into_iter().collect());
                 }
                 let mut vc = unicode::LineVirtcol::new(&text, tab);
                 let mut row: Vec<Value> = merge_intervals(&intervals)

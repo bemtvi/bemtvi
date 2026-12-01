@@ -362,31 +362,8 @@ pub struct WrapOpts<'a> {
 /// a continuation row always keeps at least one text cell. Returns `("", 0)` when
 /// neither option applies (the common case), so callers add no prefix.
 pub fn break_prefix(line: &str, tabstop: usize, width: usize, wo: WrapOpts) -> (String, usize) {
-    let (prefix, total, _) = break_prefix_parts(line, tabstop, width, wo);
-    (prefix, total)
-}
-
-/// The row-local `[start, end)` cells the `'showbreak'` marker takes in the
-/// continuation prefix [`break_prefix`] builds for `line`, or `None` when it draws none:
-/// the cells to paint in `NonText`, as vim does, so the marker reads as chrome.
-pub fn break_marker_cells(
-    line: &str,
-    tabstop: usize,
-    width: usize,
-    wo: WrapOpts,
-) -> Option<(usize, usize)> {
-    break_prefix_parts(line, tabstop, width, wo).2
-}
-
-/// [`break_prefix`] and, beside it, where in the prefix the marker sits.
-fn break_prefix_parts(
-    line: &str,
-    tabstop: usize,
-    width: usize,
-    wo: WrapOpts,
-) -> (String, usize, Option<(usize, usize)>) {
     if width == 0 || (!wo.breakindent && wo.showbreak.is_empty()) {
-        return (String::new(), 0, None);
+        return (String::new(), 0);
     }
     let sbr_w = display_width(wo.showbreak);
     let indent = if wo.breakindent {
@@ -404,7 +381,7 @@ fn break_prefix_parts(
     };
     let total = (bri + sbr_w).min(width.saturating_sub(1));
     if total == 0 {
-        return (String::new(), 0, None);
+        return (String::new(), 0);
     }
     // The marker fitted to at most `total` cells (truncated if it alone overflows),
     // and the breakindent spaces filling the rest.
@@ -413,13 +390,12 @@ fn break_prefix_parts(
     let spaces = " ".repeat(total - marker_w);
     // Draw order (see the doc / `drawline.c`): `sbr` → marker then indent; default →
     // indent then marker (the marker sits right before the wrapped text).
-    let (prefix, at) = if wo.sbr {
-        (format!("{marker}{spaces}"), 0)
+    let prefix = if wo.sbr {
+        format!("{marker}{spaces}")
     } else {
-        (format!("{spaces}{marker}"), total - marker_w)
+        format!("{spaces}{marker}")
     };
-    let cells = (marker_w > 0).then_some((at, at + marker_w));
-    (prefix, total, cells)
+    (prefix, total)
 }
 
 /// `s` truncated to at most `width` display cells, on a grapheme boundary.

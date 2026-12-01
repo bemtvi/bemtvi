@@ -173,7 +173,6 @@ fn virt_decor_to_core(d: VirtDecorData) -> bemtvi_core::VirtDecor {
         hl_mode,
         virt_lines: d.virt_lines.into_iter().map(chunks).collect(),
         virt_lines_above: d.virt_lines_above,
-        virt_lines_replace: d.virt_lines_replace,
         sign_text: d.sign_text,
         sign_hl_group: d.sign_hl_group,
         line_fill: d.line_fill.map(|c| VirtChunk {
@@ -2801,7 +2800,6 @@ impl EditHost {
                     width: cw as u64,
                     height: ch as u64,
                     textoff: self.editor.window_textoff(id).unwrap_or(0) as u64,
-                    text_width: self.editor.window_text_cells(id).unwrap_or(0) as u64,
                     number: opts.number,
                     relativenumber: opts.relativenumber,
                     cursorline: opts.cursorline,
@@ -4269,7 +4267,6 @@ impl EditHost {
             vp.top,
             bot,
             vp.generation,
-            (vp.width, vp.wrap, &vp.showbreak),
             &filetype,
             buftype,
             &lines,
@@ -4515,76 +4512,17 @@ impl EditHost {
         // across a snapshot restore rather than swapping them out (otherwise undoing to
         // a pre-provider state — the root node — flashes the decorations). Idempotent.
         self.editor.mark_extmark_namespace_ephemeral(publish.ns);
-        // A publish replaces what the provider drew in *this* window's rows. The
-        // namespace is the buffer's, shared by every window showing it, so clearing it
-        // whole erased what the provider drew for another window showing other rows,
-        // and the unfocused one lost its decorations. Its marks in rows another window
-        // shows are kept; any no window shows are dropped, so nothing piles up.
-        //
-        // A publish with a mark outside its window's rows is the provider drawing for
-        // the whole buffer (a sign on a table's first row above the screen), so it
-        // replaces the whole namespace, as every publish once did: kept beside it, the
-        // other windows' marks would draw twice where the two overlap.
-        let bid = BufferId(publish.buf);
-        let win = WindowId(publish.win);
-        let mut views = self.editor.decor_viewports_of(bid);
-        let reaches_out = views
-            .iter()
-            .find(|v| v.0 == win)
-            .is_none_or(|&(_, top, bot)| {
-                publish
-                    .marks
-                    .iter()
-                    .any(|m| m.row < top as i64 || m.row > bot as i64)
-            });
-        // Fresh ids grow by each publish's size; restart them (with one whole clear)
-        // long before an id outgrows a 32-bit Lua integer, which the wasm build has.
-        let id_ceiling = self
-            .editor
-            .buffer_of(bid)
-            .map_or(0, |b| b.extmarks.max_id(publish.ns));
-        if reaches_out || id_ceiling > (1 << 30) {
-            views.clear();
-        }
-        let id_base = if let Some(buf) = self.editor.buffer_of(bid) {
-            let lines = |top: usize, bot: usize| {
-                let n = buf.line_count();
-                let start = buf.line_start(top.min(n));
-                let end = if bot + 1 >= n {
-                    buf.len_bytes() + 1
-                } else {
-                    buf.line_start(bot + 1)
-                };
-                start..end.max(start)
-            };
-            // With no viewports left (a buffer-wide publish), everything is this one's.
-            let mine = views
-                .iter()
-                .find(|v| v.0 == win)
-                .map_or(0..buf.len_bytes() + 1, |v| lines(v.1, v.2));
-            let keep: Vec<_> = views
-                .iter()
-                .filter(|v| v.0 != win)
-                .map(|v| lines(v.1, v.2))
-                .collect();
-            if let Some(buf) = self.editor.buffer_of_mut(bid) {
-                buf.extmarks.clear_ns_except(publish.ns, mine, &keep);
-            }
-            // After a whole clear nothing is kept, and the ids start over.
-            if keep.is_empty() {
-                0
-            } else {
-                id_ceiling
-            }
-        } else {
-            return;
-        };
+        self.apply_extmark_op(ExtmarkOp::Clear {
+            bufnr: publish.buf,
+            ns: publish.ns,
+            line_start: 0,
+            line_end: -1,
+        });
         for (i, mark) in publish.marks.into_iter().enumerate() {
             self.apply_extmark_op(ExtmarkOp::Set {
                 bufnr: publish.buf,
                 ns: publish.ns,
-                // Fresh ids: the marks kept for other windows still hold theirs.
-                id: id_base + i as u64 + 1,
+                id: i as u64 + 1,
                 row: mark.row,
                 col: mark.col,
                 end_row: mark.end_row,

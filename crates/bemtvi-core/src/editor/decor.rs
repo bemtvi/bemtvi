@@ -25,14 +25,27 @@ use super::*;
 /// inclusive buffer rows; `generation` is the window's viewport generation at
 /// detection, which a resulting publish carries back so a superseded viewport
 /// drops it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecorViewport {
     pub win: WindowId,
     pub buf: BufferId,
     pub top: usize,
     pub bot: usize,
     pub generation: u64,
+    /// The window's text-area width in cells (past every gutter): the width its
+    /// lines wrap into.
+    pub width: usize,
+    /// The window's `'wrap'`.
+    pub wrap: bool,
+    /// The window's `'showbreak'`: what it draws at the start of a wrapped line's
+    /// continuation rows, for a provider drawing its own wrapped rows to match.
+    pub showbreak: String,
 }
+
+/// What a window's decor viewport is keyed on — `(buffer, top, bot, changedtick,
+/// 'tabstop', text width, 'wrap', 'showbreak')` — so a change to any of them re-runs its
+/// providers.
+pub(crate) type ViewportKey = (BufferId, usize, usize, u64, usize, usize, bool, String);
 
 /// Which windows an [`Editor::invalidate_decor`] applies to — everything, every
 /// window showing one buffer, or a single window. The `btv.decor.invalidate` scope.
@@ -77,13 +90,27 @@ impl Editor {
                 )
             });
             let bot = top.saturating_add(height.saturating_sub(1)).min(last_line);
+            // The text width and `'wrap'`: a provider fitting content to the window (a
+            // table narrowed to it) lays it out on them, so a resize, a gutter that
+            // grows, or `:set wrap` re-runs it.
+            let (width, wrap, showbreak) = self
+                .tree_of_window(win)
+                .zip(self.buffer_of(buf))
+                .map_or((0, false, String::new()), |((_, tree), b)| {
+                    let w = tree.get(win);
+                    (
+                        self.window_text_width(w, b),
+                        w.options.wrap,
+                        w.options.showbreak.clone(),
+                    )
+                });
             // `changedtick` is in the key so an on-screen edit that leaves top/bot
             // unchanged (typing within the viewport) still re-dispatches the provider.
             // (A change of filetype or treesitter language with no edit re-dispatches
             // through `invalidate_decor`, from the setters and the renaming saves.)
             // `'tabstop'` too: a provider lining text up by display width measures tabs on
             // it, so a change re-runs it, however it was set (`:set`, `btv.bo`, a modeline).
-            let key = (buf, top, bot, tick, tabstop);
+            let key = (buf, top, bot, tick, tabstop, width, wrap, showbreak.clone());
             let moved = self.decor_viewports.get(&win) != Some(&key);
             // An outstanding `btv.decor.invalidate` re-dispatches this window even
             // though the viewport itself is unchanged — but at most ONCE per pass.
@@ -117,6 +144,9 @@ impl Editor {
                 top,
                 bot,
                 generation,
+                width,
+                wrap,
+                showbreak,
             });
         }
         // Forget windows that have since closed so their generations don't leak (a
@@ -128,6 +158,17 @@ impl Editor {
         // existed): it can never be served, so it must not accumulate.
         self.decor_invalidated_wins.retain(|w| seen.contains(w));
         self.decor_served_wins.retain(|w| seen.contains(w));
+    }
+
+    /// The rows (0-based, inclusive) the decor providers were last dispatched for in
+    /// each window showing buffer `buf`, as `(window, top, bot)`: what a provider's
+    /// publish for one of them must leave the others' marks in.
+    pub fn decor_viewports_of(&self, buf: BufferId) -> Vec<(WindowId, usize, usize)> {
+        self.decor_viewports
+            .iter()
+            .filter(|(_, k)| k.0 == buf)
+            .map(|(w, k)| (*w, k.1, k.2))
+            .collect()
     }
 
     /// Invalidate the cached viewport of the windows `scope` selects, so the next

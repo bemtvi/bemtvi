@@ -2881,7 +2881,16 @@ impl Editor {
         let (text_width, _) = self.window_text_area(win)?;
         let width = text_width.saturating_sub(gutter);
         let wo = opts.wrap_opts();
-        let virt = buf.virt_lines_by_line();
+        // The window's cursor line shows its text even where a `virt_lines_replace`
+        // mark would draw rows in its place, as the view lays it out.
+        let cursor_line = if win == self.current_window_id() {
+            Some(self.reveal_line())
+        } else {
+            // Clamped as the view clamps a stashed cursor past a buffer that shrank.
+            self.window_cursor(win)
+                .map(|(l, _)| l.min(line_count.saturating_sub(1)))
+        };
+        let virt = buf.virt_lines_by_line(cursor_line);
 
         // Walk display rows from `top`, counting each buffer line's `virt_lines`
         // rows and soft-wrap segments, until the target screen row `rel_y` is
@@ -2903,7 +2912,7 @@ impl Editor {
                 indent = if seg.start_col > 0 { ci } else { 0 };
                 break;
             }
-            let v = virt.get(&line);
+            let v = virt.get(line);
             // `virt_lines` drawn above / below the line are non-text rows; a click
             // on one resolves to the owning buffer line at column 0.
             let above = v.map_or(0, |r| r.above.len());
@@ -2911,6 +2920,22 @@ impl Editor {
                 return Some((line, 0));
             }
             remaining -= above;
+            // Rows a `virt_lines_replace` mark draws in place of the text: a click on
+            // one moves to its line, which then shows its text.
+            let replaced = v.map_or(0, |r| r.replace.len());
+            if replaced > 0 {
+                if remaining < replaced {
+                    return Some((line, 0));
+                }
+                remaining -= replaced;
+                let below = v.map_or(0, |r| r.below.len());
+                if remaining < below {
+                    return Some((line, 0));
+                }
+                remaining -= below;
+                line += 1;
+                continue;
+            }
             let (segs, ci) = wrap_segs(buf, line, &buf.line(line), ts, width, wrap, wo);
             if remaining < segs.len() {
                 seg = segs[remaining];

@@ -1343,6 +1343,9 @@ pub struct VirtDecorData {
     pub hl_mode: Option<String>,
     pub virt_lines: Vec<Vec<VirtChunkData>>,
     pub virt_lines_above: bool,
+    /// btv-native: draw `virt_lines` in place of the line's text rows (see
+    /// [`bemtvi_core::VirtDecor::virt_lines_replace`]).
+    pub virt_lines_replace: bool,
     /// Gutter sign glyph (neovim's `sign_text`); `None` ⇒ no sign.
     pub sign_text: Option<String>,
     /// Highlight group for the sign glyph (neovim's `sign_hl_group`).

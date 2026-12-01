@@ -615,6 +615,28 @@ async fn marks_off_screen_cost_a_frame_nothing_in_any_layer() {
 }
 
 #[tokio::test]
+async fn virtual_lines_off_screen_cost_a_frame_little() {
+    // Every row walker (the view, the scroll math, the mouse) asks for the buffer's
+    // virtual rows, several times a frame. They used to collect, sort and copy every
+    // `virt_lines` mark's rows on each ask: 5000 off-screen marks of three rows made a
+    // cursor move ~25x slower than in a buffer with none. They are now built once per
+    // change and borrowed. A timing guard: see `fastest_of`.
+    let _serial = serial_lock().lock().await;
+    let bare = fastest_of(TIMING_ROUNDS, || moving_cost(0, "")).await;
+    let rows = "{ { { '| a | b |', 'Comment' } }, { { '| c | d |' } }, { { '| e | f |' } } }";
+    let mut ratios = Vec::new();
+    for (kind, extra) in [("below", ""), ("replace", ", virt_lines_replace = true")] {
+        let place = format!("btv.buf.set_extmark(0, ns, i, 0, {{ virt_lines = {rows}{extra} }})");
+        let heavy = fastest_of(TIMING_ROUNDS, || moving_cost(5_000, &place)).await;
+        ratios.push((kind, heavy.as_secs_f64() / bare.as_secs_f64()));
+    }
+    assert!(
+        ratios.iter().all(|(_, r)| *r < 2.0),
+        "5000 off-screen virtual-line marks cost every frame: {ratios:?} (bare {bare:?})"
+    );
+}
+
+#[tokio::test]
 async fn a_range_from_far_above_the_viewport_still_paints() {
     // `reaching` must find a range that starts long before the viewport and ends in
     // it, past thousands of short marks that end before it.

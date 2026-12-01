@@ -174,6 +174,15 @@ function btv.win.textoff(win)
   return w and w.textoff or 0
 end
 
+-- `btv.win.text_width(win)` -> the window's text area in cells: past every gutter and
+-- its `'padding'`, the width its lines wrap into, as the core computes it (the
+-- `ctx.width` a decor provider is handed for that window). `0` for an unknown window.
+function btv.win.text_width(win)
+  win = resolve_win(win)
+  local w = (btv._wins or {})[win]
+  return w and w.text_width or 0
+end
+
 -- `nvim_win_call(win, fn)` / `nvim_buf_call(buf, fn)`: run `fn` as if `win`/`buf`
 -- were current, returning fn's result. In neovim these temporarily switch the
 -- editor's current window/buffer for the duration of the callback; in bemtvi the
@@ -854,6 +863,9 @@ local EXTMARK_OPT_DECORATION = {
   hl_eol = true,
   virt_lines = true,
   virt_lines_above = true,
+  -- `virt_lines_replace = true` — btv-native: the mark's `virt_lines` draw IN PLACE of
+  -- the line's text rows, except on a window's cursor line. RENDERS end to end.
+  virt_lines_replace = true,
   virt_lines_leftcol = true,
   sign_text = true,
   sign_hl_group = true,
@@ -1007,6 +1019,26 @@ end
 --
 -- ```lua
 -- btv.buf.set_extmark(0, ns, 4, 0, { gutter_text = { { "  12 ", "DiffDelete" }, { "     " } } })
+-- ```
+--
+-- `virt_lines_replace = true` (btv-native) draws the mark's `virt_lines` **in place of**
+-- the line's text rows, all its soft-wrap rows included, rather than beside them. The
+-- exception is a window's cursor line, which shows its own text and not the
+-- replacement, so moving onto the line shows it as typed and moving off draws the
+-- replacement again. The first replacement row shows the line's number in the gutter.
+-- Highlights, signs, diagnostics and `virt_text` of the line don't paint on replacement
+-- rows, since none of them shows the line's text. Other marks' `virt_lines` above and
+-- below the line still draw around it, and a click on a replacement row moves the
+-- cursor to the line. It needs `virt_lines` and can't be combined with
+-- `virt_lines_above`; either mistake raises.
+--
+-- ```lua
+-- -- one table row drawn as two screen rows, wrapped inside its columns
+-- btv.buf.set_extmark(0, ns, 4, 0, {
+--   virt_lines = { { { "| ingest | kafka://events.prod. |" } },
+--                  { { "|        | example.com/ingest   |" } } },
+--   virt_lines_replace = true,
+-- })
 -- ```
 function btv.buf.set_extmark(buffer, ns, line, col, opts)
   local b = btv._resolve_bufnr(buffer)

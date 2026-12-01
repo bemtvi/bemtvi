@@ -1696,8 +1696,9 @@ pub struct Editor {
     /// bracket on screen — no scroll, same `top`/`bot`) still re-dispatches; a
     /// provider's snapshot would otherwise go stale until the next scroll. The
     /// buffer's effective `'tabstop'` likewise, since a provider measuring display
-    /// widths lays tabs out on it.
-    decor_viewports: HashMap<WindowId, (BufferId, usize, usize, u64, usize)>,
+    /// widths lays tabs out on it. The window's text width and `'wrap'` too, since a
+    /// provider fitting content to the window lays it out on them.
+    decor_viewports: HashMap<WindowId, decor::ViewportKey>,
     /// Per-window viewport generation, bumped on every visible-range change; a
     /// decor publish carries the generation it was computed for and is dropped at
     /// apply time unless it still matches (the viewport hasn't moved since).

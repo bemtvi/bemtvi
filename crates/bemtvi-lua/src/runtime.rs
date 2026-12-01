@@ -77,6 +77,10 @@ pub struct WindowMirror {
     /// column and the number gutter (`getwininfo().textoff` in neovim), so
     /// `width - textoff` is the text area a plugin can centre content in.
     pub textoff: u64,
+    /// The text area in cells, past every gutter and the window's `'padding'`: the
+    /// width its lines wrap into, as the core computes it (what a decor provider gets
+    /// as `ctx.width`). `width - textoff` leaves `'padding'` in.
+    pub text_width: u64,
     /// Text rows (the rect height minus the status line).
     pub height: u64,
     pub number: bool,
@@ -3149,6 +3153,7 @@ impl LuaRuntime {
         top: usize,
         bot: usize,
         generation: u64,
+        (width, wrap, showbreak): (usize, bool, &str),
         filetype: &str,
         buftype: &str,
         lines: &[String],
@@ -3162,6 +3167,9 @@ impl LuaRuntime {
         ctx.set("top", lua_int(top as i64))?;
         ctx.set("bot", lua_int(bot as i64))?;
         ctx.set("gen", lua_int(generation as i64))?;
+        ctx.set("width", lua_int(width as i64))?;
+        ctx.set("wrap", wrap)?;
+        ctx.set("showbreak", self.lua.create_string(showbreak)?)?;
         ctx.set("filetype", self.lua.create_string(filetype)?)?;
         ctx.set("buftype", self.lua.create_string(buftype)?)?;
         let arr = self.lua.create_table()?;

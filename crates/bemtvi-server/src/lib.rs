@@ -306,7 +306,7 @@ impl EditHost {
         nlines: usize,
         cb_id: u64,
     ) {
-        let (spans, _bg) = self.resolved_preview_highlights(&lang, &text, 0, nlines);
+        let (spans, line_bg) = self.resolved_preview_highlights(&lang, &text, 0, nlines);
         let spans = spans
             .into_iter()
             .map(|s| (s.line, s.start_byte, s.end_byte, s.group))
@@ -314,7 +314,7 @@ impl EditHost {
         if let Err(e) = self.lua.run_callback(
             cb_id,
             false,
-            bemtvi_lua::CallbackArgs::TsHighlight { spans },
+            bemtvi_lua::CallbackArgs::TsHighlight { spans, line_bg },
         ) {
             self.editor
                 .echo(format!("E: btv.treesitter.highlight callback: {e}"));
@@ -1147,6 +1147,9 @@ enum HeldInput {
         row: usize,
         col: usize,
     },
+    /// A `btv_ui_focus` report (`gained`): held too, so `FocusGained` / `FocusLost`
+    /// run after the keys typed before it, never inside the sleep.
+    Focus(bool),
 }
 
 /// Whether key notation carries `<C-c>`, vim's interrupt, which ends a `:sleep` early.
@@ -1336,6 +1339,11 @@ pub struct EditHost {
     /// into the keymap registry so a mapping's LHS is parsed to match. Off by default
     /// (every legacy terminal, and until a client reports otherwise).
     keyboard_protocol: bool,
+    /// Whether the attached client last reported having the focus (`btv_ui_focus`):
+    /// `None` until it reports, and again after a fresh attach. `FocusGained` /
+    /// `FocusLost` fire on a change of it, so a client that repeats itself (a terminal
+    /// re-sending focus-in) does not re-run every handler.
+    ui_focused: Option<bool>,
     /// Per-buffer highlight memo, keyed by buffer id (created lazily on first
     /// redraw of a buffer, dropped when the buffer is deleted). The parse tree
     /// itself lives in the editor's [`bemtvi_core::SyntaxEngine`]; this is only the
@@ -1764,6 +1772,10 @@ pub struct EditHost {
     /// all — while the specials resolve from live editor state and so must be compared
     /// by value. See [`EditHost::push_buf_mirror`].
     reg_mirror_gen: Option<u64>,
+    /// The option generation ([`Editor::options_generation`]) the `btv._wso_mirror` push
+    /// last went out at; `None` forces the next push (the start, and after a workspace
+    /// op, which Lua has already written through the mirror and the core may refuse).
+    wso_mirror_gen: Option<u64>,
     reg_mirror_specials: Vec<(char, String, bool)>,
     /// Monotonic base for the editor's time: `start.elapsed()` seconds are stamped
     /// onto undo nodes and handed to `vim.fn.localtime()`. Monotonic so elapsed
@@ -2389,6 +2401,7 @@ impl EditHost {
             osc52: None,
             ui: None,
             keyboard_protocol: false,
+            ui_focused: None,
             #[cfg(feature = "native")]
             syntax_states: HashMap::new(),
             picker_spin_armed: false,
@@ -2472,6 +2485,7 @@ impl EditHost {
             undo_mirror_versions: HashMap::new(),
             qf_mirror_version: None,
             reg_mirror_gen: None,
+            wso_mirror_gen: None,
             reg_mirror_specials: Vec::new(),
             start: std::time::Instant::now(),
             mouse_clock: None,
@@ -2930,6 +2944,7 @@ impl EditHost {
                     row,
                     col,
                 } => self.mouse_now(&button, &action, &modifier, row, col),
+                HeldInput::Focus(gained) => self.focus_now(gained),
             }
         }
     }
@@ -2990,6 +3005,28 @@ impl EditHost {
             return;
         }
         self.mouse_now(button, action, modifier, row, col);
+    }
+
+    /// The client gained (`true`) or lost (`false`) the focus — the browser's
+    /// `btv_ui_focus`: fires `FocusGained` / `FocusLost` and projects the frame the
+    /// handlers leave. Held during a `:sleep`, like keys and clicks (the native loop
+    /// holds every client message), and replayed in order once it ends.
+    pub fn focus(&mut self, gained: bool) {
+        if let Some(until) = self.sleep_until_ms {
+            let woke = self.clock_ms >= until;
+            self.held_input.push_back(HeldInput::Focus(gained));
+            if woke {
+                self.end_sleep();
+            }
+            return;
+        }
+        self.focus_now(gained);
+    }
+
+    fn focus_now(&mut self, gained: bool) {
+        self.set_ui_focus(gained);
+        self.redraw();
+        self.arm_sleep();
     }
 
     fn mouse_now(&mut self, button: &str, action: &str, modifier: &str, row: usize, col: usize) {

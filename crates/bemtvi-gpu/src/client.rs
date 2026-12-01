@@ -331,6 +331,10 @@ pub struct Client {
     /// Whether the editor has the keyboard focus ([`Client::set_focus`]). True until a
     /// host says otherwise: a client alone in a window has it.
     focused: bool,
+    /// Whether this client has attached to the server (`btv_ui_attach`). A focus change
+    /// before then is not sent: the attach reports the focus as it stands, and the
+    /// server forgets any earlier report at attach, so an early one would fire twice.
+    attached: bool,
     /// What the blink restarts on: whether the caret is up, and its place.
     blink_key: (bool, u16, u16),
     /// When the caret next flips, while there is one.
@@ -467,6 +471,7 @@ impl Client {
             text_hint: false,
             blink_since: now,
             focused: true,
+            attached: false,
             blink_key: (false, 0, 0),
             blink_next: now + CARET_BLINK,
             repaint: None,
@@ -665,12 +670,17 @@ impl Client {
 
     /// The host says whether the editor has the keyboard focus. A caret shows only while it
     /// does, as a text field's, and comes back on, with its blink from the start. A block
-    /// cursor is an outline without it.
+    /// cursor is an outline without it. The server is told too (`btv_ui_focus`), so
+    /// `FocusGained` / `FocusLost` fire.
     pub fn set_focus(&mut self, focused: bool) {
         if focused == self.focused {
             return;
         }
         self.focused = focused;
+        if self.attached {
+            self.rpc
+                .notify("btv_ui_focus", vec![Value::Boolean(focused)]);
+        }
         self.blink_since = Instant::now();
         self.blink_next = self.blink_since + CARET_BLINK;
         self.request_redraw();
@@ -863,6 +873,10 @@ impl Client {
                     r.clear_images();
                 }
                 self.reported = (0, 0);
+                // The new server has not seen an attach yet. `report_size` sets this back
+                // once it sends one; with no surface right now it sends nothing, and a
+                // focus change until then must not reach the new server ahead of it.
+                self.attached = false;
                 self.report_size(true);
                 self.apply_guifont();
                 // The reset view carries no `'guiglyphoverflow'` either: back to the
@@ -1063,6 +1077,13 @@ impl Client {
         };
         self.rpc
             .notify(method, vec![Value::from(cols), Value::from(win_rows), caps]);
+        // An attach starts the server's focus over (a re-dial is a new client), so say
+        // where it stands now; later changes go out from `set_focus`.
+        if attach {
+            self.attached = true;
+            self.rpc
+                .notify("btv_ui_focus", vec![Value::Boolean(self.focused)]);
+        }
     }
 
     /// Feed the clipboard's text to the server as one `btv_input` via [`encode_paste`]

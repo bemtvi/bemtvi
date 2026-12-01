@@ -371,7 +371,16 @@ end
 -- `>lua` code blocks are the motivating case). Resolves with an array of
 -- `{ line = <0-based row>, col_start = <byte>, col_end = <byte>, group = <capture> }`
 -- (`col_end` exclusive); the columns are byte offsets within each snippet line, which
--- a caller maps to extmark columns. Resolve-only: a language with no installed grammar
+-- a caller maps to extmark columns.
+--
+-- The result also carries `line_bg`, a list of the 0-based lines a full-line background
+-- covers (a markdown fenced code block, `@markup.raw.block`). A buffer paints those as a
+-- line background under the text rather than as spans, which would leave the background
+-- on only the cells the injected code doesn't colour; a caller does the same with a
+-- `line_hl_group = "@markup.raw.block"` extmark on each line. The array part is the
+-- spans alone, so `ipairs` over the result reads them as before.
+--
+-- Resolve-only: a language with no installed grammar
 -- (and the wasm serverless build, whose highlighter is JS-side) settles with an empty
 -- array, so the caller simply paints nothing.
 function btv.treesitter.highlight(lang, text)

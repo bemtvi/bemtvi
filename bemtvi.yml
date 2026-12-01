@@ -68,3 +68,9 @@ globals:
   # is not in selene's lua51 std, so declare it here.
   package.config:
     property: read-only
+  # 5.3+ `math.type` (present in bemtvi's PUC 5.4): tells an integer from a float,
+  # which a plugin option of type `number` checks (`btv.option.define`). Not in
+  # selene's lua51 std.
+  math.type:
+    args:
+      - type: any

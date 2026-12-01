@@ -1556,3 +1556,147 @@ btv.decor.provider {
     }
     assert!(ran, "the provider ran on the lua buffer");
 }
+
+/// A provider's marks ride the scroll animation's whole band, not just the viewport the
+/// slide lands on. A publish replaces the provider's namespace, so a provider handed
+/// only the destination viewport took the marks off the rows sliding out, and they
+/// slid by bare: a line background (bemtvi-git's change marks) vanished for the
+/// length of every smooth scroll. Every row of the band, from the departing viewport
+/// to the arriving one, carries the provider's line background.
+#[tokio::test]
+async fn a_providers_marks_cover_the_scroll_animations_band() {
+    let dir = temp_dir("decor_band");
+    let init = r##"
+btv.hl.define(0, "BandTint", { bg = "#203040" })
+btv.decor.provider {
+  name = "tint",
+  bufs = { filetype = { "lua" } },
+  on_range = function(ctx, publish)
+    local marks = {}
+    for row = ctx.top, ctx.bot do
+      marks[#marks + 1] = { row, 0, line_hl_group = "BandTint" }
+    end
+    publish(marks)
+  end,
+}
+"##;
+    let (rpc, mut incoming) = start(&dir, init).await;
+    let path = write_big_lua(&dir, 200);
+    feed(&rpc, &format!(":e {}<CR>", path.display()));
+    wait_redraw(&mut incoming, |m| {
+        window0_field(m, "line_bg")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty())
+    })
+    .await;
+
+    let frame = bemtvi_test_harness::redraw_after_matching(&rpc, &mut incoming, "<C-f>", |m| {
+        matches!(window0_field(m, "scroll"), Some(Value::Map(_)))
+    })
+    .await;
+    let Some(Value::Map(band)) = window0_field(&frame, "scroll") else {
+        panic!("<C-f> should animate");
+    };
+    let band_get = |key: &str| {
+        band.iter()
+            .find(|(k, _)| k.as_str() == Some(key))
+            .map(|(_, v)| v)
+    };
+    let rows = band_get("lines")
+        .and_then(Value::as_array)
+        .map_or(0, |a| a.len());
+    assert!(rows > 30, "the band spans both viewports, got {rows} rows");
+    let tinted: std::collections::HashSet<u64> = match band_get("line_bg") {
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|e| e.as_array()?.first()?.as_u64())
+            .collect(),
+        _ => Default::default(),
+    };
+    let bare: Vec<u64> = (0..rows as u64).filter(|r| !tinted.contains(r)).collect();
+    assert!(
+        bare.is_empty(),
+        "band rows {bare:?} of {rows} slide without the provider's line background"
+    );
+}
+
+/// The style a highlight span on screen `row` paints at cell `col`, as its `(fg, bg)`,
+/// resolved through the frame's `styles` palette.
+fn span_colors_at(
+    map: &[(Value, Value)],
+    row: usize,
+    col: u64,
+) -> Option<(Option<u64>, Option<u64>)> {
+    let rows = window0_field(map, "highlights")?.as_array()?;
+    let span = rows.get(row)?.as_array()?.iter().find(|s| {
+        let s = s.as_array();
+        s.and_then(|s| Some(s.first()?.as_u64()? <= col && col < s.get(1)?.as_u64()?))
+            .unwrap_or(false)
+    })?;
+    let id = span.as_array()?.get(3)?.as_u64()? as usize;
+    let Value::Map(style) = bemtvi_test_harness::map_get(map, "styles")?
+        .as_array()?
+        .get(id)?
+    else {
+        return None;
+    };
+    Some((
+        bemtvi_test_harness::map_get(style, "fg").and_then(Value::as_u64),
+        bemtvi_test_harness::map_get(style, "bg").and_then(Value::as_u64),
+    ))
+}
+
+/// A line background outranks the background of a span below it in priority: the span
+/// keeps its colour and the line's tint shows behind it, as a diff's background covers
+/// the syntax's in vim. bemtvi-git's change marks (default priority) vanished under
+/// markdown's inline code (`@markup.raw` has a background) on exactly the lines a change
+/// touched. A span above the line background's priority keeps its own, and a line with
+/// no line background is untouched. Treesitter spans and extmark spans alike.
+#[tokio::test]
+async fn a_line_background_outranks_a_lower_spans_background() {
+    let dir = temp_dir("decor_line_bg_outranks");
+    let file = dir.join("a.md");
+    std::fs::write(&file, "a `code` b\nhigh span\nno tint\nlow span\n").expect("write file");
+    std::fs::write(
+        dir.join("init.lua"),
+        "btv.hl.define(0, '@markup.raw', { fg = '#a0a0a0', bg = '#303030' })\n\
+         btv.hl.define(0, 'CodeBg', { fg = '#c0c0c0', bg = '#404040' })\n\
+         btv.hl.define(0, 'Tint', { bg = '#102010' })",
+    )
+    .expect("write init");
+    let init = ServerInit {
+        config_dir: Some(dir.to_path_buf()),
+        runtimepath: vec![dir.to_path_buf()],
+        file: Some(file.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let (rpc, mut incoming) = spawn(init);
+    attach(&rpc, 80, 24).await;
+    exec_lua(
+        &rpc,
+        "local ns = btv.ns.create('outrank')\n\
+         for _, row in ipairs({ 0, 1, 3 }) do btv.buf.set_extmark(0, ns, row, 0, { line_hl_group = 'Tint' }) end\n\
+         btv.buf.set_extmark(0, ns, 1, 0, { end_row = 1, end_col = 4, hl_group = 'CodeBg', priority = 5000 })\n\
+         btv.buf.set_extmark(0, ns, 2, 0, { end_row = 2, end_col = 2, hl_group = 'CodeBg' })\n\
+         btv.buf.set_extmark(0, ns, 3, 0, { end_row = 3, end_col = 3, hl_group = 'CodeBg', priority = 50 })",
+    )
+    .await;
+    let map = wait_redraw(&mut incoming, |m| {
+        span_colors_at(m, 0, 3).is_some() && span_colors_at(m, 3, 1).is_some()
+    })
+    .await;
+    // Treesitter `@markup.raw` under the default-priority tint: colour kept, bg gone.
+    assert_eq!(span_colors_at(&map, 0, 3), Some((Some(0xa0a0a0), None)));
+    // An extmark span above the tint's priority keeps its background.
+    assert_eq!(
+        span_colors_at(&map, 1, 1),
+        Some((Some(0xc0c0c0), Some(0x404040)))
+    );
+    // No line background on the line: the span is as it was.
+    assert_eq!(
+        span_colors_at(&map, 2, 1),
+        Some((Some(0xc0c0c0), Some(0x404040)))
+    );
+    // An extmark span below the tint's priority gives its background up too.
+    assert_eq!(span_colors_at(&map, 3, 1), Some((Some(0xc0c0c0), None)));
+}

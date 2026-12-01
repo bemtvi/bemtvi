@@ -53,7 +53,6 @@ the same docs are in the editor as `:help <plugin-name>`.
 | [bemtvi-efmls-configs](https://github.com/bemtvi/bemtvi-efmls-configs) | ~150 linters & formatters, via `efm-langserver` | at startup |
 | [bemtvi-snippets](https://github.com/bemtvi/bemtvi-snippets) | A snippet engine + the friendly-snippets collection | at startup |
 | [bemtvi-editorconfig](https://github.com/bemtvi/bemtvi-editorconfig) | A project's `.editorconfig` applied to its buffers | at startup |
-| [bemtvi-diff](https://github.com/bemtvi/bemtvi-diff) | Side-by-side diff & merge-conflict viewer | on `:DiffGit` |
 | [bemtvi-markdown-preview](https://github.com/bemtvi/bemtvi-markdown-preview) | Live markdown preview in your browser | at startup |
 | [bemtvi-dap](https://github.com/bemtvi/bemtvi-dap) | A debugger front end (DAP) | on `<F5>` |
 
@@ -120,11 +119,6 @@ charset settings to that buffer. No configuration; switch it off per buffer or g
 with `vim.g.editorconfig = false`.
 
 ### Reviewing and debugging
-
-**[bemtvi-diff](https://github.com/bemtvi/bemtvi-diff)** — `:DiffGit` diffs the current file
-against git `HEAD`; `:DiffConflict` opens conflict markers as a 3-way diff. Panes scroll
-in lockstep, changed lines are tinted, and the Lua API renders any 2- or 3-pane spec you
-build.
 
 **[bemtvi-markdown-preview](https://github.com/bemtvi/bemtvi-markdown-preview)** —
 `:MarkdownPreview` serves your open markdown buffers over the editor's own HTTP mount and

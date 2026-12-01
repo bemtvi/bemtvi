@@ -321,6 +321,7 @@ fn a_test_cannot_leak_state_into_the_next() {
         dir.join("test/isolation_spec.lua"),
         r#"
         local base = {}
+        btv.option.define("leak.opt", { type = "string", default = "dflt" })
         btv.test.describe("isolation", function()
           btv.test.it("mutates everything it can reach", function(t)
             base.number = btv.o.number
@@ -343,6 +344,8 @@ fn a_test_cannot_leak_state_into_the_next() {
             btv.qf.setqflist({ { filename = "leak.c", lnum = 1, text = "leaked" } }, " ")
             btv.reg.set("z", "leaked")
             btv.g.leak_global = "yes"
+            btv.o["leak.opt"] = "global-leak"
+            btv.wso["leak.opt"] = "wso-leak"
           end)
 
           btv.test.it("sees none of it", function(t)
@@ -375,6 +378,8 @@ fn a_test_cannot_leak_state_into_the_next() {
             note("qflist", #(btv.qf.getqflist() or {}) > 0)
             note("register", (btv.reg.get("z") or ""):find("leaked") ~= nil)
             note("g", btv.g.leak_global == "yes")
+            note("plugin option", btv.o["leak.opt"] ~= "dflt")
+            note("plugin option wso", btv.wso["leak.opt"] ~= nil)
             btv.test.expect(table.concat(left, ",")).to_be("")
           end)
         end)
@@ -384,6 +389,149 @@ fn a_test_cannot_leak_state_into_the_next() {
 
     let (ok, stdout) = run(&dir);
     assert!(ok, "state leaked between tests; stdout:\n{stdout}");
+    assert!(stdout.contains("2 passed, 0 failed"), "stdout:\n{stdout}");
+}
+
+/// A plugin option is part of the baseline the way a keymap is: one a test defines is
+/// gone for the next test (with its values), and a baseline option a test redefined gets
+/// its `default` and `on_change` back. A redefinition keeps the current value, so a
+/// left-over definition handed the next test's `setup()` the previous test's value.
+#[test]
+fn a_plugin_option_a_test_defines_or_redefines_does_not_leak() {
+    let dir = fixture_dir("plugin_option_isolation");
+    std::fs::write(
+        dir.join("test/popt_spec.lua"),
+        r#"
+        _G.calls = {}
+        btv.option.define("leak.base", {
+          type = "string",
+          default = "orig",
+          on_change = function(v) table.insert(_G.calls, "base:" .. v) end,
+        })
+        btv.test.describe("plugin options", function()
+          btv.test.it("defines and redefines", function(t)
+            btv.option.define("leak.late", { type = "string", default = "d" })
+            btv.o["leak.late"] = "leaked"
+            btv.wso["leak.late"] = "wso-leaked"
+            btv.option.define("leak.base", {
+              type = "string",
+              default = "changed",
+              on_change = function(v) table.insert(_G.calls, "test:" .. v) end,
+            })
+            -- The new default moved the value: this test's own on_change hears it.
+            t:wait_for(function() return #_G.calls > 0 end)
+            btv.test.expect(table.concat(_G.calls, ",")).to_be("test:changed")
+            _G.calls = {}
+          end)
+
+          btv.test.it("sees the baseline", function(t)
+            local ok = pcall(function() return btv.o["leak.late"] end)
+            btv.test.expect(ok).to_be(false)
+            btv.option.define("leak.late", { type = "string", default = "d" })
+            btv.test.expect(btv.o["leak.late"]).to_be("d")
+            btv.test.expect(btv.wso["leak.late"]).to_be_nil()
+            btv.test.expect(btv.o["leak.base"]).to_be("orig")
+            btv.o["leak.base"] = "x"
+            t:wait_for(function() return #_G.calls > 0 end)
+            btv.test.expect(table.concat(_G.calls, ",")).to_be("base:x")
+          end)
+        end)
+        "#,
+    )
+    .unwrap();
+
+    let (ok, stdout) = run(&dir);
+    assert!(ok, "plugin option state leaked; stdout:\n{stdout}");
+    assert!(stdout.contains("2 passed, 0 failed"), "stdout:\n{stdout}");
+}
+
+/// A plugin that keeps what its `on_change` heard agrees with the option again once the
+/// baseline is back: a test that moved the option (or redefined its default, with the
+/// same `on_change`) leaves the plugin told about the baseline value before the next test
+/// runs, not stuck on the test's value while the option reads the baseline's.
+#[test]
+fn a_plugin_option_restore_tells_on_change_the_baseline_value() {
+    let dir = fixture_dir("plugin_option_realign");
+    std::fs::write(
+        dir.join("test/realign_spec.lua"),
+        r#"
+        local state
+        local function on_change(v) state = v end
+        local function setup(default)
+          btv.option.define("realign.mode", { type = "string", default = default, on_change = on_change })
+        end
+        setup("a")
+        state = btv.o["realign.mode"]
+        btv.test.describe("realign", function()
+          btv.test.it("moves the global value", function(t)
+            btv.o["realign.mode"] = "b"
+            t:wait_for(function() return state == "b" end)
+          end)
+          btv.test.it("agrees after a moved value", function()
+            btv.test.expect(btv.o["realign.mode"]).to_be("a")
+            btv.test.expect(state).to_be("a")
+          end)
+          btv.test.it("redefines the default", function(t)
+            setup("c")
+            t:wait_for(function() return state == "c" end)
+          end)
+          btv.test.it("agrees after a redefined default", function()
+            btv.test.expect(btv.o["realign.mode"]).to_be("a")
+            btv.test.expect(state).to_be("a")
+          end)
+        end)
+        "#,
+    )
+    .unwrap();
+
+    let (ok, stdout) = run(&dir);
+    assert!(
+        ok,
+        "the plugin was left on a test's value; stdout:\n{stdout}"
+    );
+    assert!(stdout.contains("4 passed, 0 failed"), "stdout:\n{stdout}");
+}
+
+/// A check still pending when the baseline undefines a test's option stays quiet. Here
+/// one option's `on_change` writes another, so the second check is scheduled on the turn
+/// the runner settles on, after the test, and runs after the restore dropped the
+/// `on_change` it was going to call: it reported "attempt to call a nil value".
+#[test]
+fn a_check_pending_across_the_restore_stays_quiet() {
+    let dir = fixture_dir("plugin_option_pending");
+    std::fs::write(
+        dir.join("test/pending_spec.lua"),
+        r#"
+        _G.errs = {}
+        local notify = btv.notify
+        btv.notify = function(msg, level, ...)
+          if level == btv.log.levels.ERROR then table.insert(_G.errs, msg) end
+          return notify(msg, level, ...)
+        end
+        btv.test.describe("pending", function()
+          btv.test.it("chains two on_change", function()
+            btv.option.define("pend.b", { type = "string", default = "d", on_change = function() end })
+            btv.option.define("pend.a", {
+              type = "string",
+              default = "d",
+              on_change = function(v) btv.o["pend.b"] = v end,
+            })
+            btv.o["pend.a"] = "w"
+          end)
+          btv.test.it("hears no error", function(t)
+            t:sleep(50)
+            btv.test.expect(table.concat(_G.errs, "|")).to_be("")
+          end)
+        end)
+        "#,
+    )
+    .unwrap();
+
+    let (ok, stdout) = run(&dir);
+    assert!(
+        ok,
+        "a pending check failed after the restore; stdout:\n{stdout}"
+    );
     assert!(stdout.contains("2 passed, 0 failed"), "stdout:\n{stdout}");
 }
 
@@ -584,4 +732,101 @@ fn the_plugin_manager_never_touches_the_users_dirs() {
     );
     assert!(out.status.success(), "stdout:\n{stdout}");
     assert!(stdout.contains("1 passed, 0 failed"), "stdout:\n{stdout}");
+}
+
+/// Run `--test-plugin <dir>` with a per-test timeout of `secs` (`BEMTVI_TEST_TIMEOUT`);
+/// return (success, stdout + stderr, wall time).
+fn run_with_timeout(dir: &PathBuf, secs: &str) -> (bool, String, std::time::Duration) {
+    let started = std::time::Instant::now();
+    let out = Command::new(env!("CARGO_BIN_EXE_bemtvi"))
+        .arg("--test-plugin")
+        .arg(dir)
+        .env("BEMTVI_TEST_TIMEOUT", secs)
+        .output()
+        .expect("spawn bemtvi --test-plugin");
+    (
+        out.status.success(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+        started.elapsed(),
+    )
+}
+
+/// The hang cap is per test, not per suite: a suite whose tests each finish well inside
+/// it passes however long the whole run takes (a plugin's suite grows with its specs).
+#[test]
+fn the_timeout_bounds_each_test_not_the_whole_suite() {
+    let dir = fixture_dir("timeout_per_test");
+    std::fs::write(
+        dir.join("test/slow_spec.lua"),
+        r#"
+        btv.test.describe("slow", function()
+          for i = 1, 4 do
+            btv.test.it("waits " .. i, function()
+              btv.await(btv.promise.delay(700))
+            end)
+          end
+        end)
+        "#,
+    )
+    .unwrap();
+    let (ok, out, _) = run_with_timeout(&dir, "2");
+    assert!(
+        ok,
+        "four 0.7s tests under a 2s per-test cap pass; output:\n{out}"
+    );
+}
+
+/// A hung test still fails the run loud, promptly, and names the test that is stuck
+/// (and what had already passed), rather than a bare "the suite did not finish".
+#[test]
+fn a_hung_test_fails_loud_and_is_named() {
+    let dir = fixture_dir("timeout_hang");
+    std::fs::write(
+        dir.join("test/hang_spec.lua"),
+        r#"
+        btv.test.describe("outer", function()
+          btv.test.it("finishes", function() end)
+          btv.test.it("never resolves", function()
+            btv.await(btv.promise.new(function() end))
+          end)
+          btv.test.it("never reached", function() end)
+        end)
+        "#,
+    )
+    .unwrap();
+    let (ok, out, took) = run_with_timeout(&dir, "1");
+    assert!(!ok, "a hung test fails the run; output:\n{out}");
+    assert!(
+        out.contains("outer › never resolves"),
+        "the stuck test is named; output:\n{out}"
+    );
+    assert!(
+        out.contains("finishes"),
+        "the tests that finished are still reported; output:\n{out}"
+    );
+    assert!(
+        took < std::time::Duration::from_secs(20),
+        "the per-test cap trips promptly, took {took:?}"
+    );
+}
+
+/// A malformed timeout fails loud instead of silently falling back to a default.
+#[test]
+fn a_bad_timeout_value_fails_loud() {
+    let dir = fixture_dir("timeout_bad");
+    std::fs::write(
+        dir.join("test/ok_spec.lua"),
+        r#"btv.test.it("ok", function() end)"#,
+    )
+    .unwrap();
+    let (ok, out, _) = run_with_timeout(&dir, "soon");
+    assert!(!ok, "a bad timeout fails the run; output:\n{out}");
+    assert!(
+        out.contains("BEMTVI_TEST_TIMEOUT"),
+        "and says which; output:\n{out}"
+    );
 }

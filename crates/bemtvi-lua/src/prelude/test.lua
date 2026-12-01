@@ -813,7 +813,7 @@ function Ctx:gutter()
 end
 
 -- `t:menu()` — the open float-list menu, or nil when none is up:
--- `{ items = { "…" }, selected = <1-based index|nil> }`.
+-- `{ items = { "…" }, selected = <1-based index|nil>, title = <string|nil> }`.
 --
 -- One widget serves four features — the insert-mode completion popup, the `:`-line
 -- wildmenu, `btv.picker`, and `btv.ui.select` — and it is in none of the other
@@ -852,6 +852,8 @@ function Ctx:menu()
     items = m.items or {},
     kinds = kinds,
     selected = m.selected_active and ((m.selected or 0) + 1) or nil,
+    -- The title on the box's top border (a picker's), nil when it has none.
+    title = m.title,
     -- Where the box was placed, in the box's OWN space: a cursor-anchored menu (the
     -- completion popup, `btv.ui.select`) reports window-relative cells, while an
     -- editor-level one (the picker) reports windows-area cells. Neither is
@@ -1097,9 +1099,26 @@ local function snapshot()
       maps[#maps + 1] = { entry = copy, fn = btv._keymap_fns[e.id] }
     end
   end
+  -- Plugin-defined options (`btv.option.define`): the definition a test can redefine
+  -- (`default`, `desc`, `on_change`) and the two layers a test can move, the global
+  -- value and the workspace override.
+  local popts = {}
+  for name, opt in pairs(btv._plugin_opts or {}) do
+    popts[name] = {
+      default = opt.default,
+      desc = opt.desc,
+      on_change = opt.on_change,
+      value = opt.value,
+      wso = btv._wso_mirror[name],
+      -- What the baseline `on_change` had seen, for a test that replaced it: the
+      -- replacement heard the test's values, the baseline one did not.
+      notified = opt.notified,
+    }
+  end
   return {
     options = opts,
     window_options = wopts,
+    plugin_options = popts,
     o_store = shallow_copy(btv._o_store),
     g = shallow_copy(btv.g),
     regs = regs,
@@ -1139,6 +1158,49 @@ local function restore(b)
       pcall(function()
         btv.wo[name] = want
       end)
+    end
+  end
+  -- A plugin option a test defined is undefined again, like a keymap it added: its
+  -- override cleared, and its `on_change` dropped so a check it scheduled stays quiet.
+  -- Left defined, the next test's `define` (which keeps the current value) would
+  -- inherit this test's value.
+  for name, opt in pairs(btv._plugin_opts or {}) do
+    if not (b.plugin_options or {})[name] then
+      opt.on_change = nil
+      if btv._wso_mirror[name] ~= nil then
+        pcall(function()
+          btv.wso[name] = nil
+        end)
+      end
+      btv._plugin_opts[name] = nil
+    end
+  end
+  for name, want in pairs(b.plugin_options or {}) do
+    local opt = btv._plugin_opts[name]
+    if opt then
+      -- A test that replaced `on_change` told only its own function about its values,
+      -- so the baseline one goes back to what it had heard. One the test kept heard
+      -- them itself, and keeps that; the check below tells it the baseline value.
+      if opt.on_change ~= want.on_change then
+        opt.notified = want.notified
+      end
+      opt.default, opt.desc, opt.on_change = want.default, want.desc, want.on_change
+    end
+    if opt and opt.value ~= want.value then
+      pcall(function()
+        btv.o[name] = want.value
+      end)
+    end
+    if opt and btv._wso_mirror[name] ~= want.wso then
+      pcall(function()
+        btv.wso[name] = want.wso
+      end)
+    end
+    -- A restored `default` moves the value with no write to say so; the check (run by
+    -- the settle after this restore, before the next test) calls `on_change` only if
+    -- the value differs from what it last heard.
+    if opt then
+      btv._plugin_opt_touch(name)
     end
   end
   for k in pairs(btv._o_store or {}) do
@@ -1283,9 +1345,16 @@ end
 -- chain, capturing { path, name, status, message, ms }. Asynchronous: it returns at
 -- once and sets `btv.test._results` / `btv.test._done` when finished. The runner polls
 -- those. One failing test never aborts the rest.
+--
+-- While it runs, `btv.test._current` = `{ seq, path, name }` names the test in progress
+-- (`seq` 0 is the wait for spec-declared plugins) and `btv.test._partial` holds the
+-- results so far: the runner's hang cap is per test, so it watches `seq` move, and on a
+-- hang reports the finished tests plus the one that is stuck.
 function M._run()
   M._results = nil
   M._done = false
+  M._partial = {}
+  M._current = { seq = 0, path = {}, name = "<loading the plugins the specs declare>" }
   local cases = flatten()
   btv
     .async(function()
@@ -1301,8 +1370,9 @@ function M._run()
         }))
       end
       M._baseline = snapshot()
-      local results = {}
-      for _, case in ipairs(cases) do
+      local results = M._partial
+      for i, case in ipairs(cases) do
+        M._current = { seq = i, path = case.path, name = case.name }
         local ctx = setmetatable({}, Ctx)
         local started = btv.now_ms()
         local status, message = "pass", nil
@@ -1357,6 +1427,7 @@ function M._run()
           ms = math.floor((btv.now_ms() - started) + 0.5),
         }
       end
+      M._current = nil
       M._results = results
       M._done = true
       return results

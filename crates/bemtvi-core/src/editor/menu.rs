@@ -45,6 +45,9 @@ pub enum PickerOpenMode {
     Split,
     /// `<C-v>` — open in a vertical split.
     Vsplit,
+    /// `<C-o>` — the source's alternate action (`alt` on the source), such as
+    /// bemtvi-git opening a file's diff instead of the file.
+    Alt,
 }
 
 impl PickerOpenMode {
@@ -55,6 +58,7 @@ impl PickerOpenMode {
             PickerOpenMode::Tab => "tab",
             PickerOpenMode::Split => "split",
             PickerOpenMode::Vsplit => "vsplit",
+            PickerOpenMode::Alt => "alt",
         }
     }
 }
@@ -2325,6 +2329,7 @@ impl Editor {
                 | "confirm_tab"
                 | "confirm_split"
                 | "confirm_vsplit"
+                | "confirm_alt"
                 | "cancel"
                 | "send_to_list"
         ) {
@@ -2341,7 +2346,7 @@ impl Editor {
                 .map(|p| (p.include.text.clone(), p.exclude.text.clone()));
         }
         match action {
-            "confirm" | "confirm_tab" | "confirm_split" | "confirm_vsplit" => {
+            "confirm" | "confirm_tab" | "confirm_split" | "confirm_vsplit" | "confirm_alt" => {
                 let chosen = self.menu.as_ref().and_then(|m| {
                     (m.cursor < m.view_len()).then(|| m.all_items[m.item_at(m.cursor)].key)
                 });
@@ -2354,6 +2359,7 @@ impl Editor {
                         "confirm_tab" => menu::PickerOpenMode::Tab,
                         "confirm_split" => menu::PickerOpenMode::Split,
                         "confirm_vsplit" => menu::PickerOpenMode::Vsplit,
+                        "confirm_alt" => menu::PickerOpenMode::Alt,
                         _ => menu::PickerOpenMode::Current,
                     };
                     self.menu_results.push(Some(key));

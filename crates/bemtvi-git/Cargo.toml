@@ -13,7 +13,7 @@ rust-version.workspace = true
 # mandatory — git's object hashing; without it gix-hash's `Kind` enum has no
 # variants and won't compile. `max-performance-safe` gets the pure-Rust parallel +
 # fast-zlib backends (no unsafe/C). Read verbs need `status`/`dirwalk`/`blob-diff`/
-# `revision`; Phase-2 clone/fetch/pull need `blocking-network-client` + a
+# `revision`; `blame` is `btv.git.blame`; Phase-2 clone/fetch/pull need `blocking-network-client` + a
 # bundled-TLS http transport (rust-tls, no system OpenSSL); checkout needs
 # `worktree-mutation`.
 gix = { workspace = true, features = [
@@ -26,6 +26,7 @@ gix = { workspace = true, features = [
     "blob-diff",
     "revision",
     "worktree-mutation",
+    "blame",
 ] }
 # gix sub-crates for the hand-rolled `reset --hard` (checkout / ff-pull worktree
 # update): build a fresh index from the target tree, then write it over the worktree.

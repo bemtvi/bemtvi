@@ -11,8 +11,8 @@
 use bemtvi_rpc::{Incoming, Rpc};
 use bemtvi_server::ServerInit;
 use bemtvi_test_harness::{
-    attach, barrier, drain_to_latest_redraw, exec_lua, feed, map_get, spawn, start_attached,
-    temp_dir,
+    attach, barrier, drain_to_latest_redraw, exec_lua, feed, map_get, poll_true, spawn,
+    start_attached, temp_dir,
 };
 use rmpv::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -573,5 +573,32 @@ async fn a_view_component_renders_markdown_into_a_float() {
     assert!(
         win_row_has_overlay(&scrolled, fence_row),
         "the kept fence line is hidden by a blanking overlay: {scrolled_lines:?}"
+    );
+}
+
+/// `btv.treesitter.highlight` reports a fenced code block's full-line background lines
+/// as `line_bg`, the lines a buffer paints its block background under. A plugin colouring
+/// off-buffer text (bemtvi-git's diff views copy each version's colours) only had the
+/// spans, so painting `@markup.raw.block` as a span left the background on the cells the
+/// injected code doesn't colour, a few stray blanks, where a buffer shows a full block.
+#[tokio::test]
+async fn the_stateless_highlighter_reports_a_fences_line_background() {
+    let (rpc, _incoming) = start().await;
+    exec_lua(
+        &rpc,
+        "_G.got = nil\n\
+         btv.treesitter.highlight('markdown', 'text\\n```lua\\nlocal x = 1\\nreturn x\\n```\\nafter\\n'):next(function(r)\n\
+           _G.got = table.concat(r.line_bg or {}, ',') .. '|' .. tostring(#r > 0)\n\
+         end)",
+    )
+    .await;
+    assert!(
+        poll_true(&rpc, "return _G.got ~= nil").await,
+        "the promise settled"
+    );
+    // The fence and its body (lines 1-4), not the text around it; the spans still come.
+    assert_eq!(
+        lua_string(&rpc, "return _G.got").await.as_deref(),
+        Some("1,2,3,4|true")
     );
 }

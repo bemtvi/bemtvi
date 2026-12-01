@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use bemtvi_rpc::{Incoming, Rpc};
 use bemtvi_server::{RemoteGitJobs, ServerInit};
-use bemtvi_test_harness::{attach, exec_lua, spawn, temp_dir};
+use bemtvi_test_harness::{attach, command, exec_lua, feed, spawn, temp_dir};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 fn have_git() -> bool {
@@ -501,5 +501,475 @@ async fn btv_git_status_of_an_untrusted_repo_skips_its_filter_and_says_so_once_o
     assert!(
         notes.contains("evil") && notes.contains("not trusted"),
         "the notice names the skipped filter: {notes}"
+    );
+}
+
+/// The diff-base options cross the daemon wire: `status`'s `untracked`/`rev` and
+/// `diff_file`'s `rev`/`merge_base`/`text` all reach the daemon's gix engine.
+#[tokio::test]
+async fn btv_git_rev_untracked_and_text_cross_the_wire() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let repo = make_repo("daemon_git_rev_text");
+    git(&repo, &["branch", "base"]);
+    std::fs::write(repo.join("file.txt"), "a\nB\nc\n").unwrap();
+    git(&repo, &["commit", "-q", "-am", "second"]);
+    std::fs::create_dir_all(repo.join("fresh")).unwrap();
+    std::fs::write(repo.join("fresh/n.txt"), "n\n").unwrap();
+    // An orphan branch: a merge base with it cannot exist, so a rejection proves the
+    // `merge_base` flag reached the daemon (without it the same call succeeds).
+    git(&repo, &["checkout", "-q", "--orphan", "lonely"]);
+    git(&repo, &["commit", "-q", "-m", "lonely root"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    let repo_str = repo.to_string_lossy().replace('\\', "\\\\");
+    let file_str = repo
+        .join("file.txt")
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    let (rpc, _incoming) = spawn_with_daemon_git().await;
+
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__st = nil
+               btv.git.status("{repo_str}", {{ untracked = "all", rev = "base" }}):next(
+                 function(r)
+                   local out = {{}}
+                   for _, e in ipairs(r.entries) do
+                     out[#out + 1] = e.path .. "=" .. e.index .. e.worktree
+                   end
+                   table.sort(out)
+                   _G.__st = table.concat(out, ",")
+                 end,
+                 function(e) _G.__st = "err:" .. tostring(e.code) end)
+               return 1"#,
+        ),
+    )
+    .await;
+    assert!(
+        await_lua_eq(&rpc, "_G.__st", "file.txt=M ,fresh/n.txt=??").await,
+        "status opts must cross the wire; got {:?}",
+        exec_lua(&rpc, "return tostring(_G.__st)").await.as_str(),
+    );
+
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__d = nil
+               btv.git.diff_file("{repo_str}", "{file_str}", {{ rev = "base", text = "a\nB\nc\nd\n" }}):next(
+                 function(r) _G.__d = r.added .. "/" .. r.changed .. "/" .. r.removed end,
+                 function(e) _G.__d = "err:" .. tostring(e.code) end)
+               return 1"#,
+        ),
+    )
+    .await;
+    assert!(
+        await_lua_eq(&rpc, "_G.__d", "1/1/0").await,
+        "diff_file opts must cross the wire; got {:?}",
+        exec_lua(&rpc, "return tostring(_G.__d)").await.as_str(),
+    );
+
+    // `ignored` crosses back: a file the repo's rules exclude.
+    std::fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
+    std::fs::write(repo.join("noise.log"), "x\n").unwrap();
+    let log_str = repo
+        .join("noise.log")
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__ig = nil
+               btv.git.diff_file("{repo_str}", "{log_str}"):next(
+                 function(r) _G.__ig = tostring(r.ignored) end,
+                 function(e) _G.__ig = "err:" .. tostring(e.code) end)
+               return 1"#,
+        ),
+    )
+    .await;
+    assert!(
+        await_lua_eq(&rpc, "_G.__ig", "true").await,
+        "ignored must cross the wire; got {:?}",
+        exec_lua(&rpc, "return tostring(_G.__ig)").await.as_str(),
+    );
+    for (opts, want) in [
+        (r#"{ rev = "lonely" }"#, "ok"),
+        (r#"{ rev = "lonely", merge_base = true }"#, "err:ENOENT"),
+    ] {
+        exec_lua(
+            &rpc,
+            &format!(
+                r#"_G.__m = nil
+                   btv.git.diff_file("{repo_str}", "{file_str}", {opts}):next(
+                     function() _G.__m = "ok" end,
+                     function(e) _G.__m = "err:" .. tostring(e.code) end)
+                   return 1"#,
+            ),
+        )
+        .await;
+        assert!(
+            await_lua_eq(&rpc, "_G.__m", want).await,
+            "merge_base must cross the wire ({opts}); got {:?}",
+            exec_lua(&rpc, "return tostring(_G.__m)").await.as_str(),
+        );
+    }
+}
+
+/// The daemon's `git_op` decoder fails loud on a `diff_file` `text` that is not a byte
+/// string, as it does for every other mistyped field: decoding it to empty bytes would
+/// diff the file as if the buffer had been cleared, every line a removal.
+#[test]
+fn git_op_rejects_a_diff_file_text_that_is_not_bytes() {
+    use rmpv::Value;
+    let req = |text: Value| {
+        Value::Map(vec![
+            ("op".into(), "diff_file".into()),
+            ("path".into(), "/r".into()),
+            ("file".into(), "/r/f".into()),
+            ("text".into(), text),
+        ])
+    };
+    for bad in [
+        Value::from(42),
+        Value::Nil,
+        Value::Array(vec![Value::from(97), Value::from(300)]),
+        Value::Array(vec![Value::from("a")]),
+    ] {
+        let got = bemtvi_lua::git_job_from_value(&req(bad.clone()));
+        assert!(got.is_err(), "text = {bad:?} must be rejected, got {got:?}");
+    }
+    // The shapes the two legs really send still decode: binary (native/daemon) and a
+    // byte array (the browser's JSON, re-encoded as msgpack).
+    for (good, want) in [
+        (Value::Binary(b"ab".to_vec()), b"ab".to_vec()),
+        (
+            Value::Array(vec![Value::from(97), Value::from(98)]),
+            b"ab".to_vec(),
+        ),
+        (Value::from("ab"), b"ab".to_vec()),
+    ] {
+        match bemtvi_lua::git_job_from_value(&req(good)) {
+            Ok(bemtvi_lua::GitJob::DiffFile { text, .. }) => assert_eq!(text, Some(want)),
+            other => panic!("unexpected decode: {other:?}"),
+        }
+    }
+}
+
+/// `diff_file`'s `notice` crosses the wire: a buffer's text skips the file's filter
+/// driver on the daemon too, and the result says so.
+#[tokio::test]
+async fn btv_git_diff_file_notice_crosses_the_wire() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (repo, marker) = make_filter_repo("daemon_git_diff_notice");
+    let (rpc, _incoming) = spawn_with_daemon_git().await;
+    let file = repo.join("file.txt");
+    let (repo_str, file_str) = (
+        repo.to_string_lossy().replace('\\', "\\\\"),
+        file.to_string_lossy().replace('\\', "\\\\"),
+    );
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__d = nil
+               btv.git.diff_file("{repo_str}", "{file_str}", {{ text = "a\nB\nc\n" }}):next(
+                 function(r) _G.__d = r.changed .. " " .. tostring(r.notice) end,
+                 function(e) _G.__d = "err:" .. tostring(e.code) end)
+               return 1"#,
+        ),
+    )
+    .await;
+    assert!(
+        await_lua_eq(&rpc, "_G.__d ~= nil", "true").await,
+        "diff_file never settled"
+    );
+    let d = exec_lua(&rpc, "return _G.__d").await;
+    let d = d.as_str().unwrap();
+    assert!(!marker.exists(), "the filter driver ran on a buffer's text");
+    assert!(d.starts_with("1 ") && d.contains("evil"), "{d}");
+}
+
+/// `opts.mtime` crosses the daemon wire both ways: the request flag reaches the
+/// daemon's engine, and each untracked entry's time and type come back with it.
+#[tokio::test]
+async fn btv_git_status_mtime_crosses_the_wire() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let repo = make_repo("daemon_git_status_mtime");
+    std::fs::write(repo.join("fresh.txt"), "new\n").unwrap();
+    std::fs::create_dir_all(repo.join("newdir")).unwrap();
+    std::fs::write(repo.join("newdir/inner.txt"), "i\n").unwrap();
+    let when = std::time::UNIX_EPOCH + Duration::from_millis(1_500_000_000_250);
+    std::fs::File::options()
+        .write(true)
+        .open(repo.join("fresh.txt"))
+        .unwrap()
+        .set_modified(when)
+        .unwrap();
+    let repo_str = repo.to_string_lossy().replace('\\', "\\\\");
+    let (rpc, _incoming) = spawn_with_daemon_git().await;
+
+    let call = |opts: &str| {
+        format!(
+            r#"_G.__st = nil
+               btv.git.status("{repo_str}", {opts}):next(
+                 function(r)
+                   local out = {{}}
+                   for _, e in ipairs(r.entries) do
+                     out[#out + 1] = e.path .. "=" .. tostring(e.type) .. ":"
+                       .. (e.mtime and string.format("%.3f", e.mtime) or "nil")
+                   end
+                   table.sort(out)
+                   _G.__st = table.concat(out, ",")
+                 end,
+                 function(e) _G.__st = "err:" .. tostring(e.code) end)
+               return 1"#,
+        )
+    };
+
+    exec_lua(&rpc, &call("{ mtime = true }")).await;
+    assert!(await_lua_eq(&rpc, "_G.__st ~= nil", "true").await);
+    let got = exec_lua(&rpc, "return tostring(_G.__st)").await;
+    let got = got.as_str().unwrap_or_default();
+    // The directory's time is whatever the filesystem gave it: only its presence.
+    assert!(
+        got.starts_with("fresh.txt=file:1500000000.250,newdir=directory:") && !got.ends_with("nil"),
+        "mtime and type must cross the wire; got {got:?}"
+    );
+
+    // Not asked: neither field.
+    exec_lua(&rpc, &call("{ untracked = 'all' }")).await;
+    assert!(
+        await_lua_eq(
+            &rpc,
+            "_G.__st",
+            "fresh.txt=nil:nil,newdir/inner.txt=nil:nil"
+        )
+        .await,
+        "no fields unless asked; got {:?}",
+        exec_lua(&rpc, "return tostring(_G.__st)").await.as_str(),
+    );
+}
+
+/// `diff_file { buf }` in a daemon session: the client builds the buffer's bytes and the
+/// job crosses the wire with them, so the daemon diffs the unsaved buffer.
+#[tokio::test]
+async fn btv_git_diff_file_buf_crosses_the_wire() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let repo = make_repo("daemon_git_diff_buf");
+    let file = repo.join("file.txt");
+    let (rpc, _incoming) = spawn_with_daemon_git().await;
+    command(&rpc, &format!("edit {}", file.display())).await;
+    feed(&rpc, "jcwB<Esc>");
+    let repo_str = repo.to_string_lossy().replace('\\', "\\\\");
+    let file_str = file.to_string_lossy().replace('\\', "\\\\");
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__db = nil
+               btv.git.diff_file("{repo_str}", "{file_str}", {{ buf = 0 }}):next(
+                 function(r) _G.__db = r.added .. "/" .. r.changed .. "/" .. r.removed end,
+                 function(e) _G.__db = "err:" .. tostring(e.code) end)
+               return 1"#,
+        ),
+    )
+    .await;
+    assert!(
+        await_lua_eq(&rpc, "_G.__db", "0/1/0").await,
+        "the unsaved buffer was diffed over the wire; got {:?}",
+        exec_lua(&rpc, "return tostring(_G.__db)").await.as_str(),
+    );
+}
+
+/// `btv.git.blame` and `btv.git.commit` cross the wire: the blamed text, the runs and
+/// the keyed commit metadata all decode on the edit-host side, and a commit's parent
+/// list survives. The actor has no local git, so all of it came from the daemon.
+#[tokio::test]
+async fn btv_git_blame_and_commit_run_on_the_daemon_over_the_wire() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let repo = make_repo("daemon_git_blame");
+    std::fs::write(repo.join("file.txt"), "a\nB\nc\n").unwrap();
+    git(&repo, &["commit", "-q", "-am", "second\n\nbody"]);
+    let file = repo.join("file.txt");
+    let file_str = file.to_string_lossy().replace('\\', "\\\\");
+    let repo_str = repo.to_string_lossy().replace('\\', "\\\\");
+    let (rpc, _incoming) = spawn_with_daemon_git().await;
+
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__b = nil
+               btv.async(function()
+                 local b = btv.await(btv.git.blame("{file_str}"))
+                 local c = btv.await(btv.git.commit("{repo_str}", "HEAD"))
+                 local runs = {{}}
+                 for _, e in ipairs(b.entries) do
+                   runs[#runs + 1] = e.start .. "+" .. e.count .. ":" .. b.commits[e.sha].summary
+                 end
+                 _G.__b = b.text .. "|" .. table.concat(runs, ",") .. "|" .. c.summary
+                   .. "|" .. #c.parents .. "|" .. c.message
+               end)():catch(function(e) _G.__b = "err:" .. tostring(e.code or e) end)
+               return 1"#,
+        ),
+    )
+    .await;
+
+    assert!(
+        await_lua_eq(
+            &rpc,
+            "_G.__b",
+            "a\nB\nc\n|1+1:initial,2+1:second,3+1:initial|second|1|second\n\nbody\n"
+        )
+        .await,
+        "blame/commit should resolve over the wire; got {:?}",
+        exec_lua(&rpc, "return tostring(_G.__b)").await.as_str(),
+    );
+}
+
+/// A blame run's `previous_file` (the path in the commit's parent, across a rename)
+/// and `diff_file`'s `binary` flag cross the wire and reach Lua.
+#[tokio::test]
+async fn btv_git_blame_previous_file_and_diff_binary_cross_the_wire() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let repo = make_repo("daemon_git_prev");
+    let body: String = (1..=10)
+        .map(|i| format!("line number {i} of the file\n"))
+        .collect();
+    std::fs::write(repo.join("a.txt"), &body).unwrap();
+    std::fs::write(repo.join("b.bin"), b"x\0one\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "one"]);
+    git(&repo, &["mv", "a.txt", "b.txt"]);
+    std::fs::write(repo.join("b.txt"), body.replace("number 2 ", "TWO ")).unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "two"]);
+    std::fs::write(repo.join("b.bin"), b"x\0two\n").unwrap();
+    let file_str = repo.join("b.txt").to_string_lossy().replace('\\', "\\\\");
+    let bin_str = repo.join("b.bin").to_string_lossy().replace('\\', "\\\\");
+    let repo_str = repo.to_string_lossy().replace('\\', "\\\\");
+    let (rpc, _incoming) = spawn_with_daemon_git().await;
+
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__p = nil
+               btv.async(function()
+                 local b = btv.await(btv.git.blame("{file_str}"))
+                 local runs = {{}}
+                 for _, e in ipairs(b.entries) do
+                   runs[#runs + 1] = e.start .. ":" .. e.file .. "<" .. tostring(e.previous_file)
+                 end
+                 local d = btv.await(btv.git.diff_file("{repo_str}", "{bin_str}"))
+                 local t = btv.await(btv.git.diff_file("{repo_str}", "{file_str}"))
+                 _G.__p = table.concat(runs, ",") .. "|" .. tostring(d.binary) .. #d.hunks
+                   .. "|" .. tostring(t.binary)
+               end)():catch(function(e) _G.__p = "err:" .. tostring(e.message or e) end)
+               return 1"#,
+        ),
+    )
+    .await;
+
+    assert!(
+        await_lua_eq(
+            &rpc,
+            "_G.__p",
+            "1:a.txt<nil,2:b.txt<a.txt,3:a.txt<nil|true0|false"
+        )
+        .await,
+        "previous_file / binary should cross the wire; got {:?}",
+        exec_lua(&rpc, "return tostring(_G.__p)").await.as_str(),
+    );
+}
+
+/// `diff_file`'s `untracked` crosses the wire, and a file inside `.git` rejects
+/// `ENOREPO` over it as it does locally.
+#[tokio::test]
+async fn btv_git_diff_untracked_and_git_dir_cross_the_wire() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let repo = make_repo("daemon_git_untracked");
+    std::fs::write(repo.join("new.txt"), "x\n").unwrap();
+    let new_str = repo.join("new.txt").to_string_lossy().replace('\\', "\\\\");
+    let cfg_str = repo
+        .join(".git/config")
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    let file_str = repo
+        .join("file.txt")
+        .to_string_lossy()
+        .replace('\\', "\\\\");
+    let repo_str = repo.to_string_lossy().replace('\\', "\\\\");
+    let (rpc, _incoming) = spawn_with_daemon_git().await;
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__u = nil
+               btv.async(function()
+                 local n = btv.await(btv.git.diff_file("{repo_str}", "{new_str}"))
+                 local f = btv.await(btv.git.diff_file("{repo_str}", "{file_str}"))
+                 local ok, e = pcall(btv.await, btv.git.diff_file("{cfg_str}", "{cfg_str}"))
+                 _G.__u = tostring(n.untracked) .. "|" .. tostring(f.untracked) .. "|"
+                   .. (ok and "ok" or tostring(e.code))
+               end)():catch(function(e) _G.__u = "err:" .. tostring(e.message or e) end)
+               return 1"#,
+        ),
+    )
+    .await;
+    assert!(
+        await_lua_eq(&rpc, "_G.__u", "true|false|ENOREPO").await,
+        "untracked / the git dir rule should cross the wire; got {:?}",
+        exec_lua(&rpc, "return tostring(_G.__u)").await.as_str(),
+    );
+}
+
+/// `show`'s `merge_base` flag crosses the wire: the daemon reads the fork point's
+/// version, not the branch tip's.
+#[tokio::test]
+async fn btv_git_show_merge_base_crosses_the_wire() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let repo = make_repo("daemon_git_show_mb");
+    git(&repo, &["checkout", "-q", "-b", "feature"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    std::fs::write(repo.join("file.txt"), "a\nLATER\nc\n").unwrap();
+    git(&repo, &["commit", "-q", "-am", "main moves on"]);
+    git(&repo, &["checkout", "-q", "feature"]);
+    let file = repo.join("file.txt");
+    let file_str = file.to_string_lossy().replace('\\', "\\\\");
+    let (rpc, _incoming) = spawn_with_daemon_git().await;
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__m = nil
+               btv.git.show("{file_str}", "main", {{ merge_base = true }}):next(
+                 function(bytes) _G.__m = bytes end,
+                 function(e) _G.__m = "err:" .. tostring(e.code) end)
+               return 1"#,
+        ),
+    )
+    .await;
+    assert!(
+        await_lua_eq(&rpc, "_G.__m", "a\nb\nc\n").await,
+        "show {{ merge_base }} should read the fork point over the wire; got {:?}",
+        exec_lua(&rpc, "return tostring(_G.__m)").await.as_str(),
     );
 }

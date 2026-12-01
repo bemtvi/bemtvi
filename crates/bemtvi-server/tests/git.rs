@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use bemtvi_rpc::{Incoming, Rpc};
 use bemtvi_server::ServerInit;
-use bemtvi_test_harness::{exec_lua, start_attached, temp_dir};
+use bemtvi_test_harness::{exec_lua, feed, start_attached, temp_dir};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 async fn start() -> (Rpc, UnboundedReceiver<Incoming>) {
@@ -259,7 +259,7 @@ async fn status_reports_a_modified_file() {
 /// `show` of a file that is *inside* a repo but has no HEAD version — including a path
 /// that doesn't exist on disk yet (a buffer `:edit`ed for a not-yet-created file) —
 /// rejects with `ENOENT` ("no HEAD version"), NOT `ENOREPO`. This is the canonical
-/// behavior bemtvi-diff relies on: `open()` discovers from the parent dir when the path
+/// behavior bemtvi-git's diff view relies on: `open()` discovers from the parent dir when the path
 /// isn't a directory, so a non-existent file still resolves its repo.
 #[tokio::test]
 async fn show_uncommitted_file_rejects_enoent_not_enorepo() {
@@ -1860,5 +1860,1141 @@ async fn status_of_an_untrusted_repo_skips_its_filter_and_says_so_once() {
     assert!(
         notes.contains("evil") && notes.contains("not trusted"),
         "the notice names the skipped filter: {notes}"
+    );
+}
+
+// ----- diff base (`rev`), untracked listing, and buffer text ------------------------
+
+/// Run `btv.git.status(repo, <opts>)` and return its entries as sorted `<path>=<XY>`
+/// pairs joined by `,`, or `err:<code>` when it rejects.
+async fn status_pairs(rpc: &Rpc, repo: &Path, opts: &str) -> String {
+    exec_lua(
+        rpc,
+        &format!(
+            r#"_G.__st = nil
+               btv.git.status({repo:?}, {opts}):next(
+                 function(r)
+                   local out = {{}}
+                   for _, e in ipairs(r.entries) do
+                     out[#out + 1] = e.path .. "=" .. e.index .. e.worktree
+                   end
+                   table.sort(out)
+                   _G.__st = table.concat(out, ",")
+                 end,
+                 function(e) _G.__st = "err:" .. tostring(e.code) end)"#,
+        ),
+    )
+    .await;
+    settle(rpc, &["_G.__st"]).await;
+    exec_lua(rpc, "return _G.__st")
+        .await
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// Run `btv.git.diff_file(repo, file, <opts>)` and return `added/changed/removed` plus
+/// each hunk as `o_start,o_count,n_start,n_count`, or `err:<code>` when it rejects.
+async fn diff_summary(rpc: &Rpc, repo: &Path, file: &Path, opts: &str) -> String {
+    exec_lua(
+        rpc,
+        &format!(
+            r#"_G.__d = nil
+               btv.git.diff_file({repo:?}, {file:?}, {opts}):next(
+                 function(r)
+                   local out = {{ r.added .. "/" .. r.changed .. "/" .. r.removed }}
+                   for _, h in ipairs(r.hunks) do
+                     out[#out + 1] = h.old_start .. "," .. h.old_count .. ","
+                       .. h.new_start .. "," .. h.new_count
+                   end
+                   _G.__d = table.concat(out, " ")
+                 end,
+                 function(e) _G.__d = "err:" .. tostring(e.code) end)"#,
+        ),
+    )
+    .await;
+    settle(rpc, &["_G.__d"]).await;
+    exec_lua(rpc, "return _G.__d")
+        .await
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// `untracked = "all"` lists every file inside a new directory; the default still
+/// collapses the directory into one entry (the file tree depends on that).
+#[tokio::test]
+async fn status_untracked_all_lists_each_file_of_a_new_directory() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_status_untracked_all");
+    std::fs::create_dir_all(repo.join("fresh/deep")).unwrap();
+    std::fs::write(repo.join("fresh/a.txt"), "a\n").unwrap();
+    std::fs::write(repo.join("fresh/deep/b.txt"), "b\n").unwrap();
+
+    assert_eq!(status_pairs(&rpc, &repo, "{}").await, "fresh=??");
+    assert_eq!(
+        status_pairs(&rpc, &repo, r#"{ untracked = "all" }"#).await,
+        "fresh/a.txt=??,fresh/deep/b.txt=??"
+    );
+    assert_eq!(
+        status_pairs(&rpc, &repo, r#"{ untracked = "normal" }"#).await,
+        "fresh=??"
+    );
+}
+
+/// An unknown `untracked` value fails loud at the call rather than defaulting.
+#[tokio::test]
+async fn status_rejects_an_unknown_untracked_mode() {
+    let (rpc, _incoming) = start().await;
+    let r = exec_lua(
+        &rpc,
+        r#"local ok, e = pcall(btv.git.status, ".", { untracked = "every" })
+           return tostring(ok) .. ":" .. tostring(e)"#,
+    )
+    .await;
+    let r = r.as_str().unwrap();
+    assert!(
+        r.starts_with("false:") && r.contains("'normal' or 'all'"),
+        "got {r}"
+    );
+}
+
+/// `rev` moves the index column's base: after a second commit, the default status is
+/// clean, but against the first commit the committed change reads as `M`, a file added
+/// since reads as `A`, and an uncommitted edit on top still shows in the worktree column.
+#[tokio::test]
+async fn status_rev_compares_against_that_revision() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_status_rev");
+    let first = git_out(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["branch", "base"]);
+    std::fs::write(repo.join("file.txt"), "a\nB\nc\n").unwrap();
+    std::fs::write(repo.join("added.txt"), "new\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "second"]);
+
+    assert_eq!(status_pairs(&rpc, &repo, "{}").await, "");
+    assert_eq!(
+        status_pairs(&rpc, &repo, &format!("{{ rev = {first:?} }}")).await,
+        "added.txt=A ,file.txt=M "
+    );
+    // A branch name resolves the same way, and the worktree column is unaffected.
+    std::fs::write(repo.join("added.txt"), "newer\n").unwrap();
+    assert_eq!(
+        status_pairs(&rpc, &repo, r#"{ rev = "base" }"#).await,
+        "added.txt=AM,file.txt=M "
+    );
+    assert_eq!(
+        status_pairs(&rpc, &repo, r#"{ rev = "HEAD" }"#).await,
+        "added.txt= M"
+    );
+}
+
+/// A base that does not resolve rejects `ENOENT` instead of reporting a bogus status.
+#[tokio::test]
+async fn status_rev_rejects_an_unknown_revision() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_status_bad_rev");
+    assert_eq!(
+        status_pairs(&rpc, &repo, r#"{ rev = "origin/nope" }"#).await,
+        "err:ENOENT"
+    );
+}
+
+/// `text` is diffed instead of the file on disk, so a caller sees a buffer's unsaved
+/// edits: the disk still matches HEAD, yet the change and the appended line show up.
+#[tokio::test]
+async fn diff_file_text_diffs_content_that_is_not_on_disk() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_diff_text");
+    let file = repo.join("file.txt");
+    assert_eq!(diff_summary(&rpc, &repo, &file, "{}").await, "0/0/0");
+    assert_eq!(
+        diff_summary(&rpc, &repo, &file, r#"{ text = "a\nB\nc\nd\n" }"#).await,
+        "1/1/0 2,1,2,1 3,0,4,1"
+    );
+    // An empty text is a real (all-removed) side, not "use the disk".
+    assert_eq!(
+        diff_summary(&rpc, &repo, &file, r#"{ text = "" }"#).await,
+        "0/0/3 1,3,0,0"
+    );
+}
+
+/// `rev` picks the base blob; a file that did not exist there is all additions; an
+/// unknown `rev` rejects `ENOENT`.
+#[tokio::test]
+async fn diff_file_rev_picks_the_base_blob() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_diff_rev");
+    git(&repo, &["branch", "base"]);
+    let file = repo.join("file.txt");
+    std::fs::write(&file, "a\nB\nc\n").unwrap();
+    std::fs::write(repo.join("added.txt"), "x\ny\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "second"]);
+
+    assert_eq!(diff_summary(&rpc, &repo, &file, "{}").await, "0/0/0");
+    assert_eq!(
+        diff_summary(&rpc, &repo, &file, r#"{ rev = "base" }"#).await,
+        "0/1/0 2,1,2,1"
+    );
+    assert_eq!(
+        diff_summary(&rpc, &repo, &repo.join("added.txt"), r#"{ rev = "base" }"#).await,
+        "2/0/0 0,0,1,2"
+    );
+    assert_eq!(
+        diff_summary(&rpc, &repo, &file, r#"{ rev = "nope" }"#).await,
+        "err:ENOENT"
+    );
+}
+
+/// `HEAD` in a repository with no commits is an empty base, not an error: every line
+/// of the buffer is an addition.
+#[tokio::test]
+async fn diff_file_head_of_an_unborn_repo_is_an_empty_base() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = temp_dir("git_diff_unborn").join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let file = repo.join("f.txt");
+    std::fs::write(&file, "1\n2\n").unwrap();
+    assert_eq!(
+        diff_summary(&rpc, &repo, &file, r#"{ rev = "HEAD" }"#).await,
+        "2/0/0 0,0,1,2"
+    );
+}
+
+/// `merge_base = true` compares against where the current branch forked from `rev`:
+/// a commit that landed on `main` after the fork shows up against `main` itself (as a
+/// reverse change), but not against the merge base. Branches with no shared history
+/// reject `ENOENT`.
+#[tokio::test]
+async fn merge_base_ignores_commits_that_landed_on_the_base_after_the_fork() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_merge_base");
+    std::fs::write(repo.join("other.txt"), "1\n2\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "other"]);
+    git(&repo, &["checkout", "-q", "-b", "feature"]);
+    std::fs::write(repo.join("file.txt"), "a\nB\nc\n").unwrap();
+    git(&repo, &["commit", "-q", "-am", "feature work"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    std::fs::write(repo.join("other.txt"), "1\n2\n3\n").unwrap();
+    git(&repo, &["commit", "-q", "-am", "upstream work"]);
+    git(&repo, &["checkout", "-q", "feature"]);
+
+    assert_eq!(
+        status_pairs(&rpc, &repo, r#"{ rev = "main" }"#).await,
+        "file.txt=M ,other.txt=M "
+    );
+    assert_eq!(
+        status_pairs(&rpc, &repo, r#"{ rev = "main", merge_base = true }"#).await,
+        "file.txt=M "
+    );
+    let other = repo.join("other.txt");
+    assert_eq!(
+        diff_summary(&rpc, &repo, &other, r#"{ rev = "main" }"#).await,
+        "0/0/1 3,1,2,0"
+    );
+    assert_eq!(
+        diff_summary(
+            &rpc,
+            &repo,
+            &other,
+            r#"{ rev = "main", merge_base = true }"#
+        )
+        .await,
+        "0/0/0"
+    );
+    assert_eq!(
+        diff_summary(
+            &rpc,
+            &repo,
+            &repo.join("file.txt"),
+            r#"{ rev = "main", merge_base = true }"#
+        )
+        .await,
+        "0/1/0 2,1,2,1"
+    );
+
+    // An orphan branch shares no history with `feature`.
+    git(&repo, &["checkout", "-q", "--orphan", "lonely"]);
+    git(&repo, &["commit", "-q", "-m", "lonely root"]);
+    git(&repo, &["checkout", "-q", "feature"]);
+    assert_eq!(
+        status_pairs(&rpc, &repo, r#"{ rev = "lonely", merge_base = true }"#).await,
+        "err:ENOENT"
+    );
+}
+
+/// A bare relative file name (`file.txt`, what a buffer opened as `bemtvi file.txt` is
+/// named) resolves against the editor's working directory, at the call: the op runs on
+/// another thread, where the process directory is shared and not the editor's to rely
+/// on (every server in this test binary shares one). It used to reject `ENOREPO`.
+#[tokio::test]
+async fn a_bare_relative_file_name_resolves_against_the_cwd() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_relative_name");
+    std::fs::write(repo.join("file.txt"), "a\nB\nc\n").unwrap();
+    bemtvi_test_harness::command(&rpc, &format!("cd {}", repo.display())).await;
+    let rel = Path::new("file.txt");
+    assert_eq!(diff_summary(&rpc, rel, rel, "{}").await, "0/1/0 2,1,2,1");
+    exec_lua(
+        &rpc,
+        r#"_G.__show = nil
+           btv.git.show("file.txt", "HEAD"):next(
+             function(b) _G.__show = b end,
+             function(e) _G.__show = "err:" .. tostring(e.code) end)"#,
+    )
+    .await;
+    settle(&rpc, &["_G.__show"]).await;
+    assert_eq!(
+        exec_lua(&rpc, "return _G.__show").await.as_str(),
+        Some("a\nb\nc\n")
+    );
+}
+
+/// `diff_file` says whether the file is git-ignored: untracked and excluded, itself or
+/// through a directory. A tracked file never is, even one an ignore rule matches, and
+/// neither is a plain untracked file.
+#[tokio::test]
+async fn diff_file_reports_a_git_ignored_file() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_diff_ignored");
+    std::fs::write(repo.join(".gitignore"), "*.log\nbuild/\n").unwrap();
+    std::fs::write(repo.join("kept.log"), "tracked anyway\n").unwrap();
+    git(&repo, &["add", ".gitignore"]);
+    git(&repo, &["add", "-f", "kept.log"]);
+    git(&repo, &["commit", "-q", "-m", "ignore rules"]);
+    std::fs::write(repo.join("noise.log"), "x\n").unwrap();
+    std::fs::create_dir_all(repo.join("build/deep")).unwrap();
+    std::fs::write(repo.join("build/deep/out.txt"), "x\n").unwrap();
+    std::fs::write(repo.join("new.txt"), "x\n").unwrap();
+
+    for (file, want) in [
+        ("noise.log", "true"),
+        ("build/deep/out.txt", "true"),
+        ("new.txt", "false"),
+        ("file.txt", "false"),
+        ("kept.log", "false"),
+    ] {
+        let path = repo.join(file);
+        exec_lua(
+            &rpc,
+            &format!(
+                r#"_G.__ig = nil
+                   btv.git.diff_file({repo:?}, {path:?}):next(
+                     function(r) _G.__ig = tostring(r.ignored) end,
+                     function(e) _G.__ig = "err:" .. tostring(e.code) end)"#,
+            ),
+        )
+        .await;
+        settle(&rpc, &["_G.__ig"]).await;
+        assert_eq!(
+            exec_lua(&rpc, "return _G.__ig").await.as_str(),
+            Some(want),
+            "{file}"
+        );
+    }
+}
+
+/// A worktree file that exists but cannot be read rejects instead of reading as empty:
+/// an unreadable file is not a deleted one, and "every line removed" would be a lie.
+#[cfg(unix)]
+#[tokio::test]
+async fn diff_file_rejects_an_unreadable_worktree_file() {
+    use std::os::unix::fs::PermissionsExt;
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_diff_unreadable");
+    let file = repo.join("file.txt");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&file).is_ok() {
+        // Running as root: permissions do not stop the read.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        eprintln!("skip: permissions do not restrict this user");
+        return;
+    }
+    let got = diff_summary(&rpc, &repo, &file, "{}").await;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(got, "err:EIO");
+    // A file that is really gone is still all removals.
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(
+        diff_summary(&rpc, &repo, &file, "{}").await,
+        "0/0/3 1,3,0,0"
+    );
+}
+
+/// A base blob that cannot be read (a corrupt object) rejects instead of reading as
+/// "the file is new": every line showing as added would hide the corruption.
+#[tokio::test]
+async fn diff_file_rejects_a_base_blob_it_cannot_read() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_diff_corrupt_blob");
+    let file = repo.join("file.txt");
+    let blob = git_out(&repo, &["rev-parse", "HEAD:file.txt"]);
+    let obj = repo.join(".git/objects").join(&blob[..2]).join(&blob[2..]);
+    let mut perms = std::fs::metadata(&obj).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    std::fs::set_permissions(&obj, perms).unwrap();
+    std::fs::write(&obj, b"not a zlib stream").unwrap();
+    assert_eq!(diff_summary(&rpc, &repo, &file, "{}").await, "err:EGIT");
+}
+
+/// The new side goes through the repository's to-git conversion before the diff, as
+/// `git diff` does: with `core.autocrlf=true` (Git for Windows' default) a checkout
+/// holds CRLF while the blob holds LF, and an untouched file is unchanged, not
+/// every line changed. The same holds for a buffer's `text`.
+#[tokio::test]
+async fn diff_file_applies_the_repos_eol_conversion_to_the_new_side() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_diff_autocrlf");
+    git(&repo, &["config", "core.autocrlf", "true"]);
+    let file = repo.join("file.txt");
+    std::fs::write(&file, "a\r\nb\r\nc\r\n").unwrap();
+    assert_eq!(diff_summary(&rpc, &repo, &file, "{}").await, "0/0/0");
+    assert_eq!(
+        diff_summary(&rpc, &repo, &file, r#"{ text = "a\r\nB\r\nc\r\n" }"#).await,
+        "0/1/0 2,1,2,1"
+    );
+}
+
+/// Unmerged paths read as git spells them: each of the seven stage combinations gets
+/// its own `XY` (`DD AU UD UA DU AA UU`), and a path whose deletion is staged while the
+/// file stays on disk (`git rm --cached`) is two entries, `D ` and `??`, as
+/// `git status --porcelain` lists it. Checked against git itself on the same repo.
+#[tokio::test]
+async fn status_spells_conflicts_and_a_staged_delete_like_git() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_status_conflicts");
+    let names = ["dd", "au", "ud", "ua", "du", "aa", "uu"];
+    for n in names {
+        std::fs::write(repo.join(format!("{n}.txt")), format!("{n}\n")).unwrap();
+    }
+    std::fs::write(repo.join("keep.txt"), "keep\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "paths"]);
+    let blob = |s: &str| {
+        let out = Command::new("git")
+            .args(["hash-object", "-w", "--stdin"])
+            .current_dir(&repo)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut c| {
+                use std::io::Write as _;
+                c.stdin.take().unwrap().write_all(s.as_bytes())?;
+                c.wait_with_output()
+            })
+            .expect("hash-object");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let (b, o, t) = (blob("base\n"), blob("ours\n"), blob("theirs\n"));
+    let mut rm = vec!["rm", "-q", "--cached"];
+    let files: Vec<String> = names.iter().map(|n| format!("{n}.txt")).collect();
+    rm.extend(files.iter().map(String::as_str));
+    git(&repo, &rm);
+    // Stage 1 = base, 2 = ours, 3 = theirs: one combination per path.
+    let stages: &[(&str, &[(u8, &str)])] = &[
+        ("dd", &[(1, &b)]),
+        ("au", &[(2, &o)]),
+        ("ud", &[(1, &b), (2, &o)]),
+        ("ua", &[(3, &t)]),
+        ("du", &[(1, &b), (3, &t)]),
+        ("aa", &[(2, &o), (3, &t)]),
+        ("uu", &[(1, &b), (2, &o), (3, &t)]),
+    ];
+    let mut info = String::new();
+    for (n, ss) in stages {
+        for (stage, id) in *ss {
+            info.push_str(&format!("100644 {id} {stage}\t{n}.txt\n"));
+        }
+    }
+    let info_file = repo.parent().unwrap().join("index-info");
+    std::fs::write(&info_file, info).unwrap();
+    let status = Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "git update-index --index-info < {}",
+            info_file.display()
+        ))
+        .current_dir(&repo)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    git(&repo, &["rm", "-q", "--cached", "keep.txt"]);
+
+    let mut want: Vec<String> = git_out(&repo, &["status", "--porcelain"])
+        .lines()
+        .map(|l| format!("{}={}", &l[3..], &l[..2]))
+        .collect();
+    want.sort();
+    let want = want.join(",");
+    assert_eq!(
+        want,
+        "aa.txt=AA,au.txt=AU,dd.txt=DD,du.txt=DU,keep.txt=??,keep.txt=D ,\
+         ua.txt=UA,ud.txt=UD,uu.txt=UU",
+        "the git oracle itself"
+    );
+    assert_eq!(status_pairs(&rpc, &repo, "{}").await, want);
+}
+
+/// `diff_file` reuses a repository's index between calls (reading it is most of a
+/// call's cost), so it must notice when the index changes: an ignored file reads as
+/// ignored until it is added, and as tracked straight after.
+#[tokio::test]
+async fn diff_file_sees_the_index_change_between_calls() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_diff_index_change");
+    std::fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
+    std::fs::write(repo.join("noise.log"), "x\n").unwrap();
+    let file = repo.join("noise.log");
+    let ignored = |rpc: &Rpc| {
+        let (rpc, repo, file) = (rpc.clone(), repo.clone(), file.clone());
+        async move {
+            exec_lua(
+                &rpc,
+                &format!(
+                    r#"_G.__ig = nil
+                       btv.git.diff_file({repo:?}, {file:?}, {{ text = "x\n" }}):next(
+                         function(r) _G.__ig = tostring(r.ignored) .. " " .. r.added end,
+                         function(e) _G.__ig = "err:" .. tostring(e.code) end)"#,
+                ),
+            )
+            .await;
+            settle(&rpc, &["_G.__ig"]).await;
+            exec_lua(&rpc, "return _G.__ig")
+                .await
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+    assert_eq!(ignored(&rpc).await, "true 1");
+    git(&repo, &["add", "-f", "noise.log"]);
+    assert_eq!(ignored(&rpc).await, "false 1");
+    git(&repo, &["commit", "-q", "-m", "noise"]);
+    assert_eq!(ignored(&rpc).await, "false 0");
+    // Untracked again (the deletion staged); HEAD still holds the same text.
+    git(&repo, &["rm", "-q", "--cached", "noise.log"]);
+    assert_eq!(ignored(&rpc).await, "true 0");
+}
+
+/// A buffer's text is not put through the file's external filter driver (it would
+/// run on every edit), and the user is told once that such files compare unfiltered.
+#[tokio::test]
+async fn diff_file_text_skips_the_filter_driver_and_says_so_once() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (repo, marker) = make_filter_repo("git_diff_text_filter");
+    let (rpc, _incoming) = start().await;
+    let file = repo.join("file.txt");
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__d = nil
+               _G.__notes = {{}}
+               local orig = btv.notify
+               btv.notify = function(m, ...)
+                 table.insert(_G.__notes, m)
+                 return orig(m, ...)
+               end
+               local opts = {{ text = "a\nB\nc\n" }}
+               btv.git.diff_file({repo:?}, {file:?}, opts):next(function()
+                 return btv.git.diff_file({repo:?}, {file:?}, opts)
+               end):next(
+                 function(r) _G.__d = r.changed .. " " .. tostring(r.notice) end,
+                 function(e) _G.__d = "err:" .. tostring(e.code) end)"#,
+        ),
+    )
+    .await;
+    settle(&rpc, &["_G.__d"]).await;
+    let d = exec_lua(&rpc, "return _G.__d").await;
+    let d = d.as_str().unwrap();
+    assert!(!marker.exists(), "the filter driver ran on a buffer's text");
+    assert!(d.starts_with("1 ") && d.contains("evil"), "{d}");
+    assert_eq!(
+        exec_lua(&rpc, "return #_G.__notes").await.as_i64(),
+        Some(1),
+        "told once across two diffs"
+    );
+}
+
+/// `opts.mtime` puts each untracked entry's modification time and type on the entry,
+/// so a picker over thousands of new files does not stat each one in its own op. Only
+/// `??` entries carry them, and only when asked.
+#[tokio::test]
+async fn status_mtime_dates_and_types_untracked_entries() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_status_mtime");
+    std::fs::write(repo.join("file.txt"), "changed\n").unwrap(); // ` M`
+    std::fs::write(repo.join("new.txt"), "n\n").unwrap();
+    std::fs::create_dir_all(repo.join("newdir")).unwrap();
+    std::fs::write(repo.join("newdir/inner.txt"), "i\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("does-not-exist", repo.join("link")).unwrap();
+    // A known, distinct mtime on new.txt, to tell a real stat from any clock value.
+    let when = std::time::UNIX_EPOCH + Duration::from_millis(1_500_000_000_250);
+    std::fs::File::options()
+        .write(true)
+        .open(repo.join("new.txt"))
+        .unwrap()
+        .set_modified(when)
+        .unwrap();
+
+    let run = |opts: &str| {
+        format!(
+            "_G.st, _G.sterr = nil, nil\n\
+             btv.git.status({repo:?}, {opts})\n\
+               :next(function(r) _G.st = r end, function(e) _G.sterr = e end)",
+        )
+    };
+    let collect = "return (function()\n\
+           if not _G.st then return tostring(_G.sterr and _G.sterr.message) end\n\
+           local out = {}\n\
+           for _, e in ipairs(_G.st.entries) do\n\
+             out[#out + 1] = e.path .. '=' .. e.index .. e.worktree .. ':'\n\
+               .. tostring(e.type) .. ':' .. (e.mtime and string.format('%.3f', e.mtime) or 'nil')\n\
+           end\n\
+           table.sort(out)\n\
+           return table.concat(out, ',')\n\
+         end)()";
+
+    // Not asked: no entry carries either field.
+    exec_lua(&rpc, &run("{ untracked = 'all' }")).await;
+    settle(&rpc, &["_G.st", "_G.sterr"]).await;
+    let plain = exec_lua(&rpc, collect).await;
+    let plain = plain.as_str().unwrap_or_default();
+    assert!(
+        plain.contains("new.txt=??:nil:nil") && plain.contains("file.txt= M:nil:nil"),
+        "{plain}"
+    );
+
+    // Asked, every file listed: each `??` has its own type and time.
+    exec_lua(&rpc, &run("{ untracked = 'all', mtime = true }")).await;
+    settle(&rpc, &["_G.st", "_G.sterr"]).await;
+    let all = exec_lua(&rpc, collect).await;
+    let all = all.as_str().unwrap_or_default().to_string();
+    assert!(all.contains("new.txt=??:file:1500000000.250"), "{all}");
+    assert!(all.contains("newdir/inner.txt=??:file:"), "{all}");
+    assert!(all.contains("file.txt= M:nil:nil"), "{all}");
+    #[cfg(unix)]
+    assert!(
+        all.contains("link=??:link:"),
+        "a dangling link is the link: {all}"
+    );
+
+    // Collapsed: the untracked directory is one entry, typed as a directory.
+    exec_lua(&rpc, &run("{ mtime = true }")).await;
+    settle(&rpc, &["_G.st", "_G.sterr"]).await;
+    let collapsed = exec_lua(&rpc, collect).await;
+    let collapsed = collapsed.as_str().unwrap_or_default().to_string();
+    assert!(collapsed.contains("newdir=??:directory:"), "{collapsed}");
+}
+
+/// `diff_file(..., { buf = n })` diffs the buffer's content as a write would save it,
+/// built by the server from the buffer itself: unsaved edits, its line endings, and
+/// its file encoding. A caller no longer copies the whole buffer into Lua to send it.
+#[tokio::test]
+async fn diff_file_buf_diffs_the_buffers_unsaved_content() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_diff_buf");
+    let file = repo.join("file.txt");
+    bemtvi_test_harness::command(&rpc, &format!("edit {}", file.display())).await;
+    feed(&rpc, "jcwB<Esc>Gox<Esc>");
+    let buf_diff = |opts: &'static str| {
+        let rpc = &rpc;
+        let repo = repo.clone();
+        let file = file.clone();
+        async move {
+            exec_lua(
+                rpc,
+                &format!(
+                    r#"_G.__b = nil
+                       btv.git.diff_file({repo:?}, {file:?}, {opts}):next(
+                         function(r) _G.__b = r.added .. "/" .. r.changed .. "/" .. r.removed end,
+                         function(e) _G.__b = "err:" .. tostring(e.code) .. ":" .. tostring(e.message) end)"#,
+                ),
+            )
+            .await;
+            settle(rpc, &["_G.__b"]).await;
+            exec_lua(rpc, "return _G.__b")
+                .await
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+    // The file on disk still matches HEAD; the buffer has one changed and one added line.
+    assert_eq!(buf_diff("{ buf = 0 }").await, "1/1/0");
+    assert_eq!(
+        buf_diff("{}").await,
+        "0/0/0",
+        "without buf the disk is diffed"
+    );
+
+    // A dos buffer of an LF-committed file reads as all changed, exactly as its write would.
+    bemtvi_test_harness::command(&rpc, "setlocal fileformat=dos").await;
+    exec_lua(&rpc, "return 1").await;
+    assert_eq!(buf_diff("{ buf = 0 }").await, "0/4/0");
+
+    let bad = buf_diff("{ buf = 9999 }").await;
+    assert!(
+        bad.starts_with("err:EINVAL"),
+        "an unknown buffer rejects: {bad}"
+    );
+    let r = exec_lua(
+        &rpc,
+        r#"local ok, e = pcall(btv.git.diff_file, ".", "x", { buf = 0, text = "y" })
+           return tostring(ok) .. ":" .. tostring(e)"#,
+    )
+    .await;
+    let r = r.as_str().unwrap();
+    assert!(
+        r.starts_with("false:") && r.contains("opts.buf or text"),
+        "got {r}"
+    );
+}
+
+/// A latin1 file's buffer is diffed through its own encoding: an edit to one line is one
+/// changed line, where comparing its UTF-8 text would also count every other accented
+/// line.
+#[tokio::test]
+async fn diff_file_buf_compares_a_latin1_buffer_in_its_encoding() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_diff_buf_latin1");
+    let file = repo.join("l1.txt");
+    std::fs::write(&file, b"caf\xe9\nna\xefve\n").unwrap();
+    git(&repo, &["add", "l1.txt"]);
+    git(&repo, &["commit", "-q", "-m", "latin1"]);
+    bemtvi_test_harness::command(&rpc, &format!("edit ++enc=latin1 {}", file.display())).await;
+    // Edit the first line only: in latin1 bytes the accented second line is untouched,
+    // where comparing its UTF-8 text would count it as changed too.
+    feed(&rpc, "ggA!<Esc>");
+    exec_lua(&rpc, "return 1").await;
+    let file_s = file.to_string_lossy().into_owned();
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"_G.__l = nil
+               btv.git.diff_file({repo:?}, {file_s:?}, {{ buf = 0 }}):next(
+                 function(r) _G.__l = r.added .. "/" .. r.changed .. "/" .. r.removed end,
+                 function(e) _G.__l = "err:" .. tostring(e.code) end)"#,
+        ),
+    )
+    .await;
+    settle(&rpc, &["_G.__l"]).await;
+    assert_eq!(
+        exec_lua(&rpc, "return _G.__l").await.as_str(),
+        Some("0/1/0"),
+        "only the edited line differs, compared in the file's own encoding"
+    );
+}
+
+/// Run `git` in `cwd` as `git()` does, but with a fixed author date too, so commits made
+/// a second apart still get distinct, known times. Returns HEAD's sha.
+fn commit_at(repo: &Path, msg: &str, date: &str) -> String {
+    let status = Command::new("git")
+        .args(["commit", "-q", "-m", msg])
+        .current_dir(repo)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "Ana Autora")
+        .env("GIT_AUTHOR_EMAIL", "ana@bemtvi")
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_NAME", "bemtvi test")
+        .env("GIT_COMMITTER_EMAIL", "test@bemtvi")
+        .env("GIT_COMMITTER_DATE", date)
+        .status()
+        .expect("spawn git");
+    assert!(status.success(), "git commit failed in {repo:?}");
+    git_out(repo, &["rev-parse", "HEAD"])
+}
+
+/// A history to blame: three commits touching different lines of `old.txt`, then a
+/// rename to `new.txt` with one more edit. Returns the repo.
+fn make_blame_repo(tag: &str) -> PathBuf {
+    let repo = temp_dir(tag).join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("old.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    commit_at(&repo, "first", "2026-01-01T10:00:00Z");
+    std::fs::write(repo.join("old.txt"), "one\nTWO\nthree\nfour\nfive\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    commit_at(&repo, "second\n\nwith a body", "2026-01-02T10:00:00Z");
+    std::fs::write(repo.join("old.txt"), "one\nTWO\nthree\nFOUR\nfive\nsix\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    commit_at(&repo, "third", "2026-01-03T10:00:00Z");
+    git(&repo, &["mv", "old.txt", "new.txt"]);
+    git(&repo, &["add", "-A"]);
+    commit_at(&repo, "rename", "2026-01-04T10:00:00Z");
+    std::fs::write(repo.join("new.txt"), "ONE\nTWO\nthree\nFOUR\nfive\nsix\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    commit_at(&repo, "fifth", "2026-01-05T10:00:00Z");
+    repo
+}
+
+/// Each line's full sha, as `git blame --line-porcelain` names it: the oracle
+/// `btv.git.blame` must match line for line. (The plain format shortens a boundary
+/// commit's sha by one character to fit its `^`.)
+fn git_blame_shas(repo: &Path, file: &str, rev: &str) -> Vec<String> {
+    git_out(repo, &["blame", "--line-porcelain", rev, "--", file])
+        .lines()
+        .filter_map(|l| {
+            let sha = l.split(' ').next()?;
+            (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()) && l.contains(' '))
+                .then(|| sha.to_string())
+        })
+        .collect()
+}
+
+/// `btv.git.blame` names, for every line, the commit `git blame` names, across a rename;
+/// the runs cover every line once, in order; and each commit's metadata rides along.
+#[tokio::test]
+async fn blame_matches_git_oracle_across_a_rename() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_blame_repo("git_blame_oracle");
+    let file = repo.join("new.txt");
+    exec_lua(
+        &rpc,
+        &format!(
+            "_G.b = nil\n\
+             btv.git.blame({file:?}):next(function(r) _G.b = r end, function(e) _G.berr = e end)",
+        ),
+    )
+    .await;
+    settle(&rpc, &["_G.b", "_G.berr"]).await;
+    let got = exec_lua(
+        &rpc,
+        "if _G.berr then return 'ERR ' .. _G.berr.message end\n\
+         local out, next_line = {}, 1\n\
+         for _, e in ipairs(_G.b.entries) do\n\
+           assert(e.start == next_line, 'runs leave a gap at ' .. next_line)\n\
+           for i = 1, e.count do out[#out + 1] = e.sha end\n\
+           next_line = e.start + e.count\n\
+         end\n\
+         return table.concat(out, ' ')",
+    )
+    .await;
+    let want = git_blame_shas(&repo, "new.txt", "HEAD").join(" ");
+    assert_eq!(got.as_str(), Some(want.as_str()));
+    assert_eq!(
+        exec_lua(&rpc, "return _G.b.text").await.as_str(),
+        Some("ONE\nTWO\nthree\nFOUR\nfive\nsix\n")
+    );
+    // The lines written before the rename name the old path in their commit.
+    assert_eq!(
+        exec_lua(
+            &rpc,
+            "for _, e in ipairs(_G.b.entries) do if e.start == 2 then return e.file end end",
+        )
+        .await
+        .as_str(),
+        Some("old.txt")
+    );
+    assert_eq!(
+        exec_lua(&rpc, "return _G.b.entries[1].file").await.as_str(),
+        Some("new.txt")
+    );
+    // Metadata for the commit of line 2 ("second"), keyed by sha.
+    let meta = exec_lua(
+        &rpc,
+        "local sha\n\
+         for _, e in ipairs(_G.b.entries) do if e.start == 2 then sha = e.sha end end\n\
+         local c = _G.b.commits[sha]\n\
+         return table.concat({ c.author, c.email, c.summary, tostring(c.time), #c.parents }, '|')",
+    )
+    .await;
+    assert_eq!(
+        meta.as_str(),
+        Some("Ana Autora|ana@bemtvi|second|1767348000|1")
+    );
+}
+
+/// `opts.rev` blames the file as it was at that revision, and its text is that version.
+#[tokio::test]
+async fn blame_at_an_older_revision() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_blame_repo("git_blame_rev");
+    let file = repo.join("new.txt");
+    exec_lua(
+        &rpc,
+        &format!(
+            "_G.b = nil\n\
+             btv.git.blame({file:?}, {{ rev = 'HEAD~1' }}):next(function(r) _G.b = r end, function(e) _G.berr = e end)",
+        ),
+    )
+    .await;
+    settle(&rpc, &["_G.b", "_G.berr"]).await;
+    assert_eq!(
+        exec_lua(&rpc, "return _G.b and _G.b.text").await.as_str(),
+        Some("one\nTWO\nthree\nFOUR\nfive\nsix\n")
+    );
+    let got = exec_lua(
+        &rpc,
+        "local out = {}\n\
+         for _, e in ipairs(_G.b.entries) do for i = 1, e.count do out[#out + 1] = e.sha end end\n\
+         return table.concat(out, ' ')",
+    )
+    .await;
+    let want = git_blame_shas(&repo, "new.txt", "HEAD~1").join(" ");
+    assert_eq!(got.as_str(), Some(want.as_str()));
+}
+
+/// A file with no version at the revision, and a revision that doesn't resolve, both
+/// reject `ENOENT` naming what's missing.
+#[tokio::test]
+async fn blame_rejects_a_missing_file_or_revision() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_blame_repo("git_blame_missing");
+    let untracked = repo.join("untracked.txt");
+    std::fs::write(&untracked, "x\n").unwrap();
+    let file = repo.join("new.txt");
+    exec_lua(
+        &rpc,
+        &format!(
+            "_G.e1, _G.e2 = nil, nil\n\
+             btv.git.blame({untracked:?}):next(nil, function(e) _G.e1 = e end)\n\
+             btv.git.blame({file:?}, {{ rev = 'no-such-branch' }}):next(nil, function(e) _G.e2 = e end)",
+        ),
+    )
+    .await;
+    settle(&rpc, &["_G.e1 and _G.e2"]).await;
+    assert_eq!(
+        exec_lua(&rpc, "return _G.e1.code .. ' ' .. tostring(_G.e1.message:find('untracked.txt', 1, true) ~= nil)")
+            .await
+            .as_str(),
+        Some("ENOENT true")
+    );
+    assert_eq!(
+        exec_lua(&rpc, "return _G.e2.code .. ' ' .. tostring(_G.e2.message:find('no-such-branch', 1, true) ~= nil)")
+            .await
+            .as_str(),
+        Some("ENOENT true")
+    );
+}
+
+/// `btv.git.commit` reads a commit's metadata: the parent chain, the summary and whole
+/// message, and the author time `git log` reports.
+#[tokio::test]
+async fn commit_reads_metadata() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_blame_repo("git_commit_meta");
+    let first = git_out(&repo, &["rev-parse", "HEAD~4"]);
+    let second = git_out(&repo, &["rev-parse", "HEAD~3"]);
+    let time = git_out(&repo, &["log", "-1", "--format=%at", "HEAD~3"]);
+    exec_lua(
+        &rpc,
+        &format!(
+            "_G.c1, _G.c2, _G.cerr = nil, nil, nil\n\
+             btv.git.commit({repo:?}, 'HEAD~3'):next(function(r) _G.c2 = r end, function(e) _G.cerr = e end)\n\
+             btv.git.commit({repo:?}, {first:?}):next(function(r) _G.c1 = r end, function(e) _G.cerr = e end)",
+        ),
+    )
+    .await;
+    settle(&rpc, &["_G.c1 and _G.c2", "_G.cerr"]).await;
+    assert_eq!(
+        exec_lua(
+            &rpc,
+            "local c = _G.c2\n\
+             return table.concat({ c.sha, c.parents[1], #c.parents, c.summary, c.message, c.time, c.author }, '|')",
+        )
+        .await
+        .as_str(),
+        Some(format!("{second}|{first}|1|second|second\n\nwith a body\n|{time}|Ana Autora").as_str())
+    );
+    assert_eq!(
+        exec_lua(&rpc, "return #_G.c1.parents").await.as_u64(),
+        Some(0)
+    );
+    exec_lua(
+        &rpc,
+        &format!("btv.git.commit({repo:?}, 'nope'):next(nil, function(e) _G.cerr2 = e end)"),
+    )
+    .await;
+    settle(&rpc, &["_G.cerr2"]).await;
+    assert_eq!(
+        exec_lua(&rpc, "return _G.cerr2.code").await.as_str(),
+        Some("ENOENT")
+    );
+}
+
+/// `btv.git.show` reads the index too: `":2"` / `":3"` / `":1"` are a conflicted file's
+/// ours / theirs / base stages, and `""` a clean file's staged version (stage 0).
+#[tokio::test]
+async fn show_reads_index_stages_of_a_conflict() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_show_stages");
+    git(&repo, &["checkout", "-q", "-b", "theirs"]);
+    commit_file(&repo, "file.txt", "a\nTHEIRS\nc\n", "theirs");
+    git(&repo, &["checkout", "-q", "main"]);
+    commit_file(&repo, "file.txt", "a\nOURS\nc\n", "ours");
+    // The merge stops on the conflict; that's the state under test.
+    let _ = Command::new("git")
+        .args(["merge", "-q", "theirs"])
+        .current_dir(&repo)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_COMMITTER_NAME", "bemtvi test")
+        .env("GIT_COMMITTER_EMAIL", "test@bemtvi")
+        .output()
+        .expect("spawn git");
+    std::fs::write(repo.join("clean.txt"), "staged\n").unwrap();
+    git(&repo, &["add", "clean.txt"]);
+    std::fs::write(repo.join("clean.txt"), "worktree\n").unwrap();
+    let file = repo.join("file.txt");
+    let clean = repo.join("clean.txt");
+    exec_lua(
+        &rpc,
+        &format!(
+            "_G.st = {{}}\n\
+             for _, rev in ipairs({{ ':1', ':2', ':3' }}) do\n\
+               btv.git.show({file:?}, rev):next(function(r) _G.st[rev] = r end, function(e) _G.st[rev] = 'ERR ' .. e.message end)\n\
+             end\n\
+             btv.git.show({clean:?}, ''):next(function(r) _G.st.zero = r end, function(e) _G.st.zero = 'ERR ' .. e.message end)",
+        ),
+    )
+    .await;
+    settle(
+        &rpc,
+        &["_G.st[':1'] and _G.st[':2'] and _G.st[':3'] and _G.st.zero"],
+    )
+    .await;
+    let got = exec_lua(
+        &rpc,
+        "return table.concat({ _G.st[':1'], _G.st[':2'], _G.st[':3'], _G.st.zero }, '|')",
+    )
+    .await;
+    assert_eq!(
+        got.as_str(),
+        Some("a\nb\nc\n|a\nOURS\nc\n|a\nTHEIRS\nc\n|staged\n")
+    );
+}
+
+/// `show(file, rev, { merge_base = true })` reads the file where the current branch
+/// forked from `rev`, not `rev`'s own later version.
+#[tokio::test]
+async fn show_reads_the_merge_base() {
+    if !have_git() {
+        eprintln!("skip: git not on PATH");
+        return;
+    }
+    let (rpc, _incoming) = start().await;
+    let repo = make_repo("git_show_merge_base");
+    git(&repo, &["checkout", "-q", "-b", "feature"]);
+    commit_file(&repo, "other.txt", "feature work\n", "feature");
+    git(&repo, &["checkout", "-q", "main"]);
+    commit_file(&repo, "file.txt", "a\nLANDED LATER\nc\n", "main moves on");
+    git(&repo, &["checkout", "-q", "feature"]);
+    let file = repo.join("file.txt");
+    exec_lua(
+        &rpc,
+        &format!(
+            "_G.mb, _G.tip = nil, nil\n\
+             btv.git.show({file:?}, 'main', {{ merge_base = true }}):next(function(r) _G.mb = r end, function(e) _G.mb = 'ERR ' .. e.message end)\n\
+             btv.git.show({file:?}, 'main'):next(function(r) _G.tip = r end, function(e) _G.tip = 'ERR ' .. e.message end)",
+        ),
+    )
+    .await;
+    settle(&rpc, &["_G.mb and _G.tip"]).await;
+    assert_eq!(
+        exec_lua(&rpc, "return _G.mb .. '|' .. _G.tip")
+            .await
+            .as_str(),
+        Some("a\nb\nc\n|a\nLANDED LATER\nc\n")
     );
 }

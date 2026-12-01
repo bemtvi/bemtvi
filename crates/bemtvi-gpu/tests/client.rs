@@ -797,3 +797,67 @@ async fn a_directory_to_edit_opens_the_dialog_there() {
         f.effects
     );
 }
+
+/// The host's focus reaches the server: each change fires `FocusGained` /
+/// `FocusLost`.
+#[tokio::test]
+async fn the_hosts_focus_fires_focus_gained_and_lost() {
+    let mut f = start(None, Launch::default());
+    f.framed().await;
+    f.lua(
+        "_G.seen = {}\n\
+         btv.on('FocusGained', function() table.insert(_G.seen, 'gained') end)\n\
+         btv.on('FocusLost', function() table.insert(_G.seen, 'lost') end)",
+    )
+    .await;
+    f.client.set_focus(false);
+    f.client.set_focus(true);
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let seen = f.lua("return table.concat(_G.seen, ',')").await;
+        if seen == Value::from("lost,gained") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "focus changes reached the server: {seen:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// A focus change the host reports before the client has attached is not sent ahead
+/// of the attach: the attach reports the focus as it then stands, so the server hears
+/// it once. Sent early, the server fired `FocusLost`, the attach reset its record,
+/// and the attach's own report fired `FocusLost` a second time.
+#[tokio::test]
+async fn a_focus_change_before_the_attach_fires_once() {
+    let launch = Launch {
+        config: Config::None,
+        shada: Shada::Off,
+        ..Launch::default()
+    };
+    let session =
+        spawn_session_with(None, None, ConfigSource::Local, launch).expect("start a session");
+    let (client, io) = Client::new(session, ClientOptions::default(), Arc::new(|| {}));
+    let mut f = Fixture {
+        client,
+        io: Some(io),
+        effects: Vec::new(),
+    };
+    f.lua(
+        "_G.seen = {}\n\
+         btv.on('FocusGained', function() table.insert(_G.seen, 'gained') end)\n\
+         btv.on('FocusLost', function() table.insert(_G.seen, 'lost') end)",
+    )
+    .await;
+    f.client.set_focus(false);
+    f.client.attach_headless(80, 24);
+    f.framed().await;
+    f.idle(Duration::from_millis(200)).await;
+    assert_eq!(
+        f.lua("return table.concat(_G.seen, ',')").await,
+        Value::from("lost"),
+        "the server heard the pre-attach focus once"
+    );
+}

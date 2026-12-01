@@ -340,6 +340,52 @@ fn typing_appears_on_screen_and_mode_flips() {
 
 #[test]
 #[ignore = "PTY/terminal e2e; needs a real controlling terminal. Run with --ignored. See module header."]
+fn terminal_focus_reports_fire_focus_gained_and_lost() {
+    // The client turns focus reporting on (`CSI ? 1004 h`), and the terminal's focus-in
+    // (`CSI I`) / focus-out (`CSI O`) reports reach a config's FocusGained / FocusLost.
+    let cfg = empty_config_dir();
+    std::fs::write(
+        cfg.join("init.lua"),
+        "btv.on('FocusGained', function() btv.cmd('echo \"focus-in\"') end)\n\
+         btv.on('FocusLost', function() btv.cmd('echo \"focus-out\"') end)\n",
+    )
+    .expect("write init.lua");
+    let cfg = cfg.to_string_lossy().into_owned();
+    let mut s = Session::spawn_with_env(&[], &[("BEMTVI_CONFIG", cfg.as_str())], 80, 24);
+    assert!(
+        s.wait_for_raw(Duration::from_secs(5), b"\x1b[?1004h"),
+        "the client never enabled focus reporting"
+    );
+    assert!(
+        s.wait_until(Duration::from_secs(5), |scr| scr
+            .contents()
+            .contains("NORMAL")),
+        "no NORMAL status at startup:\n{}",
+        s.screen_text()
+    );
+
+    s.send(b"\x1b[O");
+    assert!(
+        s.wait_until(Duration::from_secs(5), |scr| scr
+            .contents()
+            .contains("focus-out")),
+        "focus-out did not fire FocusLost:\n{}",
+        s.screen_text()
+    );
+    s.send(b"\x1b[I");
+    assert!(
+        s.wait_until(Duration::from_secs(5), |scr| scr
+            .contents()
+            .contains("focus-in")),
+        "focus-in did not fire FocusGained:\n{}",
+        s.screen_text()
+    );
+
+    s.send(b":q!\r");
+}
+
+#[test]
+#[ignore = "PTY/terminal e2e; needs a real controlling terminal. Run with --ignored. See module header."]
 fn client_stays_responsive_while_the_editor_sleeps() {
     let mut s = Session::spawn(&[], 80, 24);
     assert!(s.wait_until(Duration::from_secs(5), |scr| scr

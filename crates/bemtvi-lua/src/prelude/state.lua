@@ -141,6 +141,12 @@ local O_GLOBAL = {
   guihlopacity = "guihlopacity",
   imdisable = "imdisable",
   imd = "imdisable",
+  mouse = "mouse",
+  mousemodel = "mousemodel",
+  mousem = "mousemodel",
+  mousescroll = "mousescroll",
+  mousetime = "mousetime",
+  mouset = "mousetime",
   regexsyntax = "regexsyntax",
   rxs = "regexsyntax",
   fileencodings = "fileencodings",
@@ -216,6 +222,10 @@ local O_GLOBAL_DEFAULT = {
   guiopacity = 100,
   guihlopacity = 100,
   imdisable = false,
+  mouse = "nvi",
+  mousemodel = "popup_setpos",
+  mousescroll = "ver:3,hor:6",
+  mousetime = 500,
   regexsyntax = "pcre",
   fileencodings = "ucs-bom,utf-8,latin1",
   errorformat = "",
@@ -241,6 +251,106 @@ local O_GLOBAL_DEFAULT = {
   lines = 24,
 }
 
+-- ----- OptionSet ------------------------------------------------------------------
+--
+-- `OptionSet` fires after an option's value changes, whichever way it changed: `:set`,
+-- `:setlocal`, a Lua write, a workspace override, the core itself. The option mirrors
+-- below are where every change lands, so each setter compares what the server pushes
+-- with what it pushed last, for the names the core's option catalog lists under that
+-- scope, and queues an event per real change; a write of the value already held fires
+-- nothing. The comparison is against a shadow of the last push, not the mirror itself:
+-- a Lua write updates the mirror at once (write-through), so by the time the server's
+-- push arrives the mirror already holds the new value.
+-- The events fire on the next loop turn, never inside the server's push (plugin code
+-- must not run there), and not before startup is over (`vim_did_enter`), as in neovim.
+-- Plugin options (`btv.option.define`) queue theirs from their own change path.
+--
+-- Each fires with the option name as its pattern (`btv.on("OptionSet", { pattern =
+-- "tabstop" }, fn)`) and `args.data = { name, old, new, scope, buf?, win? }`: `scope` is
+-- `"global"` for a global option or the global tier of a local one, `"local"` for one
+-- buffer's or window's value, which `buf` / `win` name.
+-- `shadow[key]` = the option fields of the last push for one mirror row (`"go"`,
+-- `"bo_global"`, `"wo_global"`, `"bo:<bufnr>"`, `"win:<winid>"`).
+local optset = { queue = {}, pending = false, names = nil, shadow = {} }
+
+-- The catalog's option names for a mirror scope (`"global"`, `"buffer"`, `"window"`),
+-- built once the catalog is there.
+local function optset_names(scope)
+  local cat = btv._options_catalog
+  if not cat then
+    return {}
+  end
+  if not optset.names then
+    optset.names = { global = {}, buffer = {}, window = {} }
+    for _, row in ipairs(cat) do
+      local list = optset.names[row.scope]
+      if list then
+        list[#list + 1] = row.name
+      end
+    end
+  end
+  return optset.names[scope] or {}
+end
+
+local function optset_flush()
+  optset.pending = false
+  local q = optset.queue
+  optset.queue = {}
+  for _, ev in ipairs(q) do
+    btv.autocmd.exec("OptionSet", { pattern = ev.name, buffer = ev.buf, data = ev })
+  end
+end
+
+-- Queue one `OptionSet` (deferred to the next turn; see above).
+function btv._optset_queue(ev)
+  if (btv._v_mirror or {}).vim_did_enter ~= 1 then
+    return
+  end
+  optset.queue[#optset.queue + 1] = ev
+  if not optset.pending then
+    optset.pending = true
+    btv.on_next_tick(optset_flush)
+  end
+end
+
+-- Compare the pushed row `new` with the shadow of the last push under `key`, queue an
+-- event for each catalog option of `catalog_scope` whose value moved, and keep `new`'s
+-- option fields as the next shadow. A row with no shadow yet (the first push, a buffer
+-- or window that just appeared) changed nothing. `scope`, `buf`, `win` go into the
+-- event as they are.
+local function optset_diff(key, new, catalog_scope, scope, buf, win)
+  if not new then
+    return
+  end
+  local names = optset_names(catalog_scope)
+  local prev = optset.shadow[key]
+  local armed = (btv._v_mirror or {}).vim_did_enter == 1
+  local next_shadow = {}
+  for _, name in ipairs(names) do
+    local cur = new[name]
+    if type(cur) ~= "table" then
+      next_shadow[name] = cur
+      local old = prev and prev[name]
+      if prev and armed and cur ~= nil and old ~= cur then
+        btv._optset_queue({
+          name = name,
+          old = old,
+          new = cur,
+          scope = scope,
+          buf = buf,
+          win = win,
+        })
+      end
+    end
+  end
+  optset.shadow[key] = next_shadow
+end
+
+-- Drop the shadow of a row that is gone (a deleted buffer, a closed window).
+local function optset_forget(key)
+  optset.shadow[key] = nil
+end
+
 -- Rust→Lua mirror of the core's global option values, refreshed by the server
 -- (`btv._set_go_mirror`) before any Lua that can read options. Authoritative for
 -- the wired global options, so a read reflects the core default until set and a
@@ -248,6 +358,7 @@ local O_GLOBAL_DEFAULT = {
 btv._go_mirror = btv._go_mirror or {}
 function btv._set_go_mirror(t)
   btv._go_mirror = t or {}
+  optset_diff("go", btv._go_mirror, "global", "global")
 end
 
 -- Rust→Lua mirror of the keyboard-macro state, refreshed by the server each tick:
@@ -338,7 +449,6 @@ btv._o_store = btv._o_store
     eventignore = "",
     ambiwidth = "single",
     helplang = "en",
-    mouse = "",
     guicursor = "",
     shell = os.getenv("SHELL") or "/bin/sh",
     -- On by default in vim/neovim. Plugin managers gate their own startup on it
@@ -415,7 +525,312 @@ local function warn_no_global_value(name)
   )
 end
 
+-- ----- plugin-defined options ------------------------------------------------------
+--
+-- `btv.option.define` registers an option a plugin owns. Its schema and global value
+-- live here; a workspace override rides the core's workspace overlay (so it persists in
+-- the workspace shada like any `btv.wso` override) and comes back through
+-- `btv._wso_mirror`. The name is dotted, which no core option is, so the two never
+-- collide and core `:set` stays strict.
+--
+-- `btv._plugin_opts[name]` = { type, default, desc, value (global; nil = default),
+-- on_change, notified (the effective value `on_change` last saw), pending }.
+btv._plugin_opts = btv._plugin_opts or {}
+
+local PLUGIN_OPT_TYPES = { string = true, number = true, boolean = true }
+
+-- The type error for `v` against `opt`, or nil when it fits. A `number` option takes an
+-- integer, the only number the core's workspace overlay stores.
+local function plugin_opt_type_error(name, opt, v)
+  if type(v) ~= opt.type then
+    return name .. " expects a " .. opt.type .. ", got " .. type(v)
+  end
+  if opt.type == "number" and math.type(v) ~= "integer" then
+    return name .. " expects an integer, got " .. tostring(v)
+  end
+  return nil
+end
+
+-- A workspace override of the wrong type (a session that defined the option otherwise,
+-- a hand-edited shada) is dropped and said so, rather than handed to the plugin as a
+-- value it never accepts: cleared in the core's overlay and out of the mirror.
+-- The warning goes out on the next loop turn: this runs inside the server's mirror push,
+-- where a `btv.notify` a user replaced must not run (one that raised there aborted the
+-- push and left the override in the mirror).
+local function plugin_opt_drop_override(name, opt, v)
+  local msg = "btv.option: dropped the workspace override of "
+    .. name
+    .. " ("
+    .. plugin_opt_type_error(name, opt, v)
+    .. ")"
+  btv._set_workspace_option(name, nil)
+  btv._wso_mirror[name] = nil
+  btv.on_next_tick(function()
+    btv.notify(msg, btv.log.levels.WARN)
+  end)
+end
+
+-- The effective value: the workspace override, else the global value, else the default.
+local function plugin_opt_effective(name, opt)
+  local v = btv._wso_mirror[name]
+  if v ~= nil then
+    return v
+  end
+  if opt.value ~= nil then
+    return opt.value
+  end
+  return opt.default
+end
+
+-- After any write that can move `name`'s effective value, let its `on_change` know on
+-- the next loop turn. Deferred because a write can land mid-chunk or during the
+-- server's mirror push, where plugin code must not run; coalesced, so a burst of writes
+-- calls it once, with the value in effect when it runs, and not at all when the value
+-- came back to what `on_change` last saw.
+-- The `OptionSet` half of a plugin option's change check: on the next turn, an event if
+-- the value in effect moved since the last one reported (`optset_seen`), on its own
+-- baseline because an option without an `on_change` still fires `OptionSet`.
+local function plugin_opt_optset(name, opt)
+  if opt.optset_pending then
+    return
+  end
+  opt.optset_pending = true
+  btv.on_next_tick(function()
+    opt.optset_pending = false
+    if btv._plugin_opts[name] ~= opt then
+      return
+    end
+    local now = plugin_opt_effective(name, opt)
+    if now == opt.optset_seen then
+      return
+    end
+    local old = opt.optset_seen
+    opt.optset_seen = now
+    btv._optset_queue({ name = name, old = old, new = now, scope = "global" })
+  end)
+end
+
+local function plugin_opt_touch(name)
+  local opt = btv._plugin_opts[name]
+  if opt then
+    plugin_opt_optset(name, opt)
+  end
+  if not opt or not opt.on_change or opt.pending then
+    return
+  end
+  opt.pending = true
+  btv.on_next_tick(function()
+    opt.pending = false
+    -- The `on_change` can be gone by now: the `btv.test` baseline undefines a test's
+    -- option, or puts back a definition without one.
+    if not opt.on_change then
+      return
+    end
+    local now = plugin_opt_effective(name, opt)
+    if now == opt.notified then
+      return
+    end
+    opt.notified = now
+    local ok, err = xpcall(opt.on_change, debug.traceback, now)
+    if not ok then
+      btv.notify(
+        "btv.option: on_change of " .. name .. " failed: " .. tostring(err),
+        btv.log.levels.ERROR
+      )
+    end
+  end)
+end
+-- For the `btv.test` baseline restore, which puts a definition back directly.
+btv._plugin_opt_touch = plugin_opt_touch
+
+local function plugin_opt_get(name)
+  return plugin_opt_effective(name, btv._plugin_opts[name])
+end
+
+-- The global value alone (`btv.go[name]`, `btv.option.get(name, { scope = "global" })`):
+-- the value set with `btv.o`, else the default, whatever a workspace overrides it with.
+local function plugin_opt_get_global(name)
+  local opt = btv._plugin_opts[name]
+  if opt.value ~= nil then
+    return opt.value
+  end
+  return opt.default
+end
+
+-- The global value (`btv.o[name] = v`); `nil` resets it to the default.
+local function plugin_opt_set(name, v, level)
+  local opt = btv._plugin_opts[name]
+  if v ~= nil then
+    local e = plugin_opt_type_error(name, opt, v)
+    if e then
+      error("btv.o: " .. e, level + 1)
+    end
+  end
+  opt.value = v
+  plugin_opt_touch(name)
+end
+
+-- The workspace override (`btv.wso[name] = v`); `nil` clears it.
+local function plugin_opt_set_wso(name, v, level)
+  local opt = btv._plugin_opts[name]
+  if v ~= nil then
+    local e = plugin_opt_type_error(name, opt, v)
+    if e then
+      error("btv.wso: " .. e, level + 1)
+    end
+  end
+  btv._set_workspace_option(name, v)
+  btv._wso_mirror[name] = v
+  plugin_opt_touch(name)
+end
+
+-- A dotted name nobody defined fails loud on every surface: a typo must not read as
+-- `nil` or be stored where nothing will ever look.
+local function plugin_opt_check(name, where, level)
+  if not btv._plugin_opts[name] then
+    error(
+      where
+        .. ": '"
+        .. name
+        .. "' is not a defined option (a dotted name is a plugin option; "
+        .. "define it with btv.option.define)",
+      level + 1
+    )
+  end
+end
+
+local function is_plugin_opt_name(k)
+  return type(k) == "string" and k:find(".", 1, true) ~= nil
+end
+
+-- `btv.option.get/set`'s `opts` for a plugin option, which has one global value (and a
+-- workspace override): `scope = "global"` is that value, no scope is `btv.o`'s meaning.
+-- A plugin option is a global option, and a global option has one value, so
+-- `scope = "local"` reaches the same place no scope does, as `:setlocal` and
+-- `btv.opt_local` do for any global option. `buf` and `win` name an instance it does
+-- not have, so they fail loud rather than being ignored. Returns `"global"` or nil.
+local function plugin_opt_scope_check(opts, where, level)
+  if opts.buf ~= nil or opts.win ~= nil then
+    error(where .. ": a plugin option has no buffer or window value (no buf or win)", level + 1)
+  end
+  if opts.scope ~= nil and opts.scope ~= "global" and opts.scope ~= "local" then
+    error(
+      where .. ": invalid scope '" .. tostring(opts.scope) .. "' (expected 'local' or 'global')",
+      level + 1
+    )
+  end
+  return opts.scope == "global" and "global" or nil
+end
+
+-- `btv.option.define(name, spec)`: register an option a plugin owns, so users set it the
+-- way they set any option and a workspace can override it.
+--
+-- ```lua
+-- btv.option.define("git.base", {
+--   type = "string",           -- "string" | "number" (an integer) | "boolean"
+--   default = "HEAD",
+--   desc = "revision the git plugin compares against",
+--   on_change = function(value) ... end,   -- optional
+-- })
+-- btv.o["git.base"] = "main"           -- the global value
+-- btv.wso["git.base"] = "origin/main"  -- this workspace's override
+-- btv.o["git.base"]                    -- the value in effect
+-- ```
+--
+-- `name` must be namespaced with a dot (`<plugin>.<option>`), so it can never clash with
+-- an editor option. Reading `btv.o[name]` gives the effective value: the workspace
+-- override, else the global value, else `default`. Writing `btv.o[name]` sets the global
+-- value (`nil` resets it to `default`); `btv.wso[name]` sets or clears (`nil`) the
+-- workspace override, which persists in the workspace shada like any other.
+-- `btv.go[name]` and `btv.option.get(name, { scope = "global" })` read the global value
+-- alone. `btv.option.get` / `btv.option.set` take the name too. A plugin option is a
+-- global option, so `scope = "local"` reaches its one value, as `btv.opt_local` and
+-- `:setlocal` do; it has no buffer or window value, so `buf` and `win` fail loud. Every
+-- write is type-checked and fails loud, as does any use of a dotted name that was never
+-- defined, except clearing its workspace override (`btv.wso[name] = nil`), which removes
+-- one a since-uninstalled plugin left behind. `:set` does not take plugin options.
+--
+-- `on_change(value)` runs on the next loop turn after the effective value changes,
+-- whichever layer moved it, including a workspace override restored at startup. A
+-- burst of writes calls it once.
+--
+-- Defining an existing option again (a plugin's `setup()` running twice) keeps its
+-- current value and replaces `default`, `desc` and `on_change`; changing its `type`
+-- fails loud. A new `default` that moves the value in effect calls `on_change` too.
+function btv.option.define(name, spec)
+  if not is_plugin_opt_name(name) or not name:match("^[%w_]+%.[%w_%.]*[%w_]$") then
+    error(
+      "btv.option.define: name must be '<namespace>.<option>' (letters, digits, _ and "
+        .. "dots), got "
+        .. tostring(name),
+      2
+    )
+  end
+  if type(spec) ~= "table" then
+    error("btv.option.define: spec must be a table", 2)
+  end
+  if not PLUGIN_OPT_TYPES[spec.type] then
+    error(
+      "btv.option.define: "
+        .. name
+        .. ": type must be 'string', 'number' or 'boolean', got "
+        .. tostring(spec.type),
+      2
+    )
+  end
+  if spec.on_change ~= nil and type(spec.on_change) ~= "function" then
+    error("btv.option.define: " .. name .. ": on_change must be a function", 2)
+  end
+  local opt = btv._plugin_opts[name]
+  if opt and opt.type ~= spec.type then
+    error("btv.option.define: " .. name .. " is already defined as a " .. opt.type .. " option", 2)
+  end
+  opt = opt or { type = spec.type }
+  if spec.default == nil then
+    error("btv.option.define: " .. name .. ": a default is required", 2)
+  end
+  local e = plugin_opt_type_error(name, opt, spec.default)
+  if e then
+    error("btv.option.define: default of " .. e, 2)
+  end
+  -- A restored workspace override already in the mirror: drop it now if its type is
+  -- wrong. One that lands later (the first push after `init.lua`) is checked by
+  -- `btv._set_wso_mirror`; `pushed` keeps that from dropping (and warning) twice.
+  local restored = btv._wso_mirror[name]
+  opt.pushed = restored
+  if restored ~= nil and plugin_opt_type_error(name, opt, restored) then
+    plugin_opt_drop_override(name, opt, restored)
+  end
+  local redefined = btv._plugin_opts[name] ~= nil
+  -- What `on_change` has seen. A first define starts it at the value in effect now (the
+  -- plugin reads that itself). A redefine keeps it while an `on_change` was listening, so
+  -- a write still waiting for its check is not swallowed; without one listening it was
+  -- never kept up, so it starts from the value in effect before the redefine.
+  -- (A first define takes it after `default` is set: before, the value in effect is
+  -- nil, and the first write of the default would read as a change.)
+  if redefined and not opt.on_change then
+    opt.notified = plugin_opt_effective(name, opt)
+  end
+  opt.default = spec.default
+  opt.desc = spec.desc
+  opt.on_change = spec.on_change
+  if not redefined then
+    opt.notified = plugin_opt_effective(name, opt)
+    opt.optset_seen = opt.notified
+  end
+  btv._plugin_opts[name] = opt
+  -- A new `default` can move the effective value; the check calls `on_change` only if
+  -- it did (or a pending write did).
+  if redefined then
+    plugin_opt_touch(name)
+  end
+end
+
 local function o_get(k)
+  if is_plugin_opt_name(k) then
+    plugin_opt_check(k, "btv.o", 3)
+    return plugin_opt_get(k)
+  end
   if O_WIN[k] then
     return vim.wo[k]
   end
@@ -465,6 +880,11 @@ local function gui_window_value(canon, v, level)
 end
 
 local function o_set(k, v)
+  if is_plugin_opt_name(k) then
+    plugin_opt_check(k, "btv.o", 3)
+    plugin_opt_set(k, v, 3)
+    return
+  end
   if O_WIN[k] then
     vim.wo[k] = v
     -- …and the option's GLOBAL value, as `:set` does: the tier `:setglobal` reads and
@@ -526,7 +946,27 @@ vim.o = btv.o
 -- the workspace shada). Empty outside a --workspace session / before any override.
 btv._wso_mirror = btv._wso_mirror or {}
 function btv._set_wso_mirror(t)
+  local old = btv._wso_mirror
   btv._wso_mirror = t or {}
+  -- A pushed overlay can move a plugin option (an override restored from the workspace
+  -- shada lands here first). This runs on every frame, so only an override that differs
+  -- from the last push is touched: scheduling a check per option per frame would wake
+  -- the loop for nothing, forever.
+  for name, opt in pairs(btv._plugin_opts) do
+    local v = btv._wso_mirror[name]
+    if v ~= nil and plugin_opt_type_error(name, opt, v) then
+      -- Never let a mistyped override into the mirror. The clear is queued once per
+      -- pushed value (`pushed`); until the core applies it, later pushes still carry it.
+      if v ~= opt.pushed then
+        plugin_opt_drop_override(name, opt, v)
+      end
+      btv._wso_mirror[name] = nil
+    end
+    opt.pushed = v
+    if btv._wso_mirror[name] ~= old[name] then
+      plugin_opt_touch(name)
+    end
+  end
 end
 
 -- `btv.wso` — per-workspace option overrides that take PRECEDENCE over the global value
@@ -550,9 +990,25 @@ local function wso_canon(k)
 end
 btv.wso = setmetatable({}, {
   __index = function(_, k)
+    if is_plugin_opt_name(k) then
+      plugin_opt_check(k, "btv.wso", 2)
+      return btv._wso_mirror[k]
+    end
     return btv._wso_mirror[wso_canon(k)]
   end,
   __newindex = function(_, k, v)
+    if is_plugin_opt_name(k) then
+      -- Clearing needs no definition: an override left by a plugin since removed (or
+      -- an option since renamed) must stay removable, and a clear stores nothing.
+      if v == nil and not btv._plugin_opts[k] then
+        btv._set_workspace_option(k, nil)
+        btv._wso_mirror[k] = nil
+        return
+      end
+      plugin_opt_check(k, "btv.wso", 2)
+      plugin_opt_set_wso(k, v, 2)
+      return
+    end
     local canon = wso_canon(k)
     v = gui_window_value(canon, v, 2)
     -- Queue the override (v == nil clears it) and write through the mirror so a
@@ -1029,6 +1485,10 @@ vim.opt_global = btv.opt_global
 -- (`btv._go_mirror`, the same home `vim.o`'s global branch uses); any other option
 -- lands in the plain `btv._o_store` (observable read/write, not yet honored).
 local function go_get(k)
+  if is_plugin_opt_name(k) then
+    plugin_opt_check(k, "btv.go", 3)
+    return plugin_opt_get_global(k)
+  end
   -- A buffer-local option read through `vim.go` means its *global value* — the tier a
   -- new buffer is born from — not the current buffer's (that is `vim.bo` / `vim.o`).
   local tiered = btv._bo_global_get(k)
@@ -1050,6 +1510,11 @@ local function go_get(k)
   return btv._o_store[k]
 end
 local function go_set(k, v)
+  if is_plugin_opt_name(k) then
+    plugin_opt_check(k, "btv.go", 3)
+    plugin_opt_set(k, v, 3)
+    return
+  end
   -- `vim.go.tabstop = 3` writes the buffer-local option's global value only, leaving
   -- the current buffer alone — vim's `:setglobal`.
   if btv._bo_global_set(k, v) or btv._wo_global_set(k, v) then
@@ -1258,7 +1723,25 @@ function btv._bo_global_set(opt, value)
   return true
 end
 
+-- A dotted name on `btv.bo` / `btv.wo` is a plugin option, which has one global value
+-- and no buffer or window one; storing it in the per-buffer catch-all would be read by
+-- nothing. (No vim option is dotted, so the catch-all's leniency never needed it.)
+local function plugin_opt_no_local(opt, where)
+  if is_plugin_opt_name(opt) then
+    error(
+      where
+        .. ": '"
+        .. opt
+        .. "' is a plugin option, which has no "
+        .. (where == "btv.bo" and "buffer" or "window")
+        .. " value (use btv.o)",
+      3
+    )
+  end
+end
+
 local function bo_get(bufnr, opt)
+  plugin_opt_no_local(opt, "btv.bo")
   local canon = BUF_OPT_CANON[opt]
   if canon then
     local mirror = btv._bo_mirror[bufnr]
@@ -1306,6 +1789,7 @@ local function bo_get(bufnr, opt)
   return nil
 end
 local function bo_set(bufnr, opt, value)
+  plugin_opt_no_local(opt, "btv.bo")
   local canon = BUF_OPT_CANON[opt]
   if canon then
     -- Queue the change for the core and update the mirror so a read-after-write
@@ -1486,6 +1970,7 @@ function btv._wo_global_set(opt, value)
 end
 
 local function wo_get(win, opt)
+  plugin_opt_no_local(opt, "btv.wo")
   local canon = WIN_OPT_CANON[opt]
   if canon then
     local w = (btv._wins or {})[win]
@@ -1501,6 +1986,7 @@ local function wo_get(win, opt)
   return nil
 end
 local function wo_set(win, opt, value)
+  plugin_opt_no_local(opt, "btv.wo")
   local canon = WIN_OPT_CANON[opt]
   if canon then
     -- Queue the change for the core and update the mirror so a read-after-write
@@ -1768,10 +2254,12 @@ btv._bo_mirror = btv._bo_mirror or {}
 
 function btv._set_bo_mirror(entries, removed)
   for bufnr, row in pairs(entries or {}) do
+    optset_diff("bo:" .. bufnr, row, "buffer", "local", bufnr)
     btv._bo_mirror[bufnr] = row
   end
   for _, bufnr in ipairs(removed or {}) do
     btv._bo_mirror[bufnr] = nil
+    optset_forget("bo:" .. bufnr)
   end
 end
 
@@ -1783,6 +2271,7 @@ btv._bo_global = btv._bo_global or {}
 
 function btv._set_bo_global(entry)
   btv._bo_global = entry or {}
+  optset_diff("bo_global", btv._bo_global, "buffer", "global")
 end
 
 -- The window twin of `btv._bo_global`: the GLOBAL values of the window-local options,
@@ -1791,6 +2280,7 @@ btv._wo_global = btv._wo_global or {}
 
 function btv._set_wo_global(entry)
   btv._wo_global = entry or {}
+  optset_diff("wo_global", btv._wo_global, "window", "global")
 end
 
 btv._wins = btv._wins or {}
@@ -1844,6 +2334,11 @@ local function extmark_row(m)
   if m.gutter_text ~= nil then
     decoration = decoration or {}
     decoration.gutter_text = m.gutter_text
+  end
+  if m.virt_lines ~= nil then
+    decoration = decoration or {}
+    decoration.virt_lines = m.virt_lines
+    decoration.virt_lines_above = m.virt_lines_above == true or nil
   end
   return {
     row = m.row,
@@ -2081,8 +2576,14 @@ function btv._set_buf_mirror(entries, row, col, win, wins, cur_wins, next_win, m
     if prev and w.jump_gen == prev.jump_gen then
       w.jumps = prev.jumps
     end
+    optset_diff("win:" .. w.id, w, "window", "local", w.buffer, w.id)
     by_id[w.id] = w
     order[#order + 1] = w.id
+  end
+  for id in pairs(btv._wins) do
+    if not by_id[id] then
+      optset_forget("win:" .. id)
+    end
   end
   btv._wins = by_id
   btv._win_all = order
@@ -2220,6 +2721,12 @@ end
 -- `buf` / `win` narrows it back to that instance.
 function btv.option.set(name, value, opts)
   opts = opts or {}
+  if is_plugin_opt_name(name) then
+    plugin_opt_check(name, "btv.option.set", 2)
+    plugin_opt_scope_check(opts, "btv.option.set", 2)
+    plugin_opt_set(name, value, 2)
+    return
+  end
   btv._refuse_pending_buffer(opts.buf, "btv.option.set")
   local scope = opt_scope_of(opts, "nvim_set_option_value", true)
   if scope == "global" then
@@ -2247,6 +2754,13 @@ end
 -- default for the getter, where the setter's is `:set`).
 function btv.option.get(name, opts)
   opts = opts or {}
+  if is_plugin_opt_name(name) then
+    plugin_opt_check(name, "btv.option.get", 2)
+    if plugin_opt_scope_check(opts, "btv.option.get", 2) == "global" then
+      return plugin_opt_get_global(name)
+    end
+    return plugin_opt_get(name)
+  end
   btv._refuse_pending_buffer(opts.buf, "btv.option.get")
   if opt_scope_of(opts, "nvim_get_option_value", false) == "global" then
     return btv.go[name]

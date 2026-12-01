@@ -152,6 +152,12 @@ pub struct Buffer {
     /// Set when the entire rope was replaced (undo/redo/reload), so deltas are
     /// meaningless and a full re-sync is required.
     resync: bool,
+    /// The buffer has **no lines**: a removal of whole lines took its last one (`ggdG`,
+    /// `dd` on the only line, `:%d`). vim's `ML_EMPTY`, a state of its own beside
+    /// `'endofline'`: the rope still holds one empty line, but the document is empty
+    /// and a write produces 0 bytes. Only meaningful while the rope is that one empty
+    /// line; any insertion leaves it. Read through [`Buffer::has_no_lines`].
+    pub no_lines: bool,
     /// A **second**, independent edit journal drained by [`Buffer::take_lsp_edits`]
     /// for the LSP `didChange` stream. The treesitter worker and the LSP client
     /// consume edits at different rates — the worker coalesces while a parse is in
@@ -365,6 +371,7 @@ impl Buffer {
             save_tick: 0,
             edits: Vec::new(),
             resync: false,
+            no_lines: false,
             lsp_edits: Vec::new(),
             lsp_resync: false,
             lua_ts_edits: Vec::new(),
@@ -906,6 +913,7 @@ impl Buffer {
         }
         let start_point = self.point_at(byte);
         self.text.insert(byte, s);
+        self.no_lines = false;
         let new_end_byte = byte + s.len();
         let new_end_point = self.point_at(new_end_byte);
         self.record(BufferEdit {
@@ -934,7 +942,15 @@ impl Buffer {
         let start_point = self.point_at(range.start);
         let old_end_point = self.point_at(range.end);
         let (start, end) = (range.start, range.end);
+        // Removing whole lines down to nothing leaves the buffer with no lines, as
+        // vim's `ml_delete` of the last line does: the removal takes the whole rope,
+        // phantom newline included (`normalize` puts that back). One that leaves a
+        // byte behind leaves a line: the characters of the only line (`x`, `D`), or
+        // one of two empty lines (`dd`, `J`, a backspace over the break), whose rope
+        // is the same `"\n"` an emptied buffer's is.
+        let empties = end - start == self.text.len();
         self.text.remove(range);
+        self.no_lines = empties;
         self.record(BufferEdit {
             start_byte: start,
             old_end_byte: end,
@@ -971,6 +987,7 @@ impl Buffer {
         let old_end_point = self.point_at(range.end);
         self.text.remove(range.clone());
         self.text.insert(range.start, s);
+        self.no_lines = false;
         let new_end_byte = range.start + s.len();
         let new_end_point = self.point_at(new_end_byte);
         self.record(BufferEdit {
@@ -1168,11 +1185,15 @@ impl Buffer {
         // (and its nav pointer) and put it back afterward, as we do for `'.'`.
         let saved_changelist = (self.changelist.clone(), self.changelistidx);
         let saved_span = self.change_span;
+        // Nor does it end the "no lines" state a removal of every line just entered:
+        // the phantom is the one empty line that state stands on.
+        let saved_no_lines = self.no_lines;
         if n == 0 {
             self.insert(0, "\n");
         } else {
             self.insert(n, "\n");
         }
+        self.no_lines = saved_no_lines;
         match saved_dot {
             Some(p) => self.marks.insert('.', p),
             None => self.marks.remove(&'.'),
@@ -1256,6 +1277,17 @@ impl Buffer {
         self.len_bytes() - usize::from(!self.options.endofline)
     }
 
+    /// Whether the buffer is in its "no lines" state ([`Buffer::no_lines`]): whole-line
+    /// removals took every line and nothing was inserted since. A write then produces 0
+    /// bytes whatever `'endofline'` says, as vim's does after `ggdG`
+    /// ([`save_text`](Buffer::save_text)). The [`document_text`](Buffer::document_text)
+    /// the LSP layer syncs stays the one empty line: that is what neovim sends for such
+    /// a buffer, and what the incremental journal leaves a server holding, so a
+    /// whole-document push in this state must not tell it otherwise.
+    pub fn has_no_lines(&self) -> bool {
+        self.no_lines && self.len_bytes() == 1
+    }
+
     /// Whether this buffer's document holds no bytes at all — a 0-byte file, or a
     /// buffer that has never had content. Not the same as "the rope is empty" (it
     /// never is) nor "one empty line": a file holding exactly `"\n"` is a one-empty-line
@@ -1302,6 +1334,9 @@ impl Buffer {
     ///
     /// [`document_text`]: Buffer::document_text
     pub fn save_text(&self) -> String {
+        if self.has_no_lines() {
+            return String::new();
+        }
         let mut text = self.document_text();
         if self.options.fixendofline && !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');

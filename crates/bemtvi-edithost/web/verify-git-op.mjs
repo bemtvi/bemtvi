@@ -14,7 +14,12 @@
 //       worktree on the daemon's disk with the committed HEAD content — proving the mutation
 //       verbs ride the same git_op leg as the reads;
 //   (5) btv.git.status carries its `ignored` OPT-IN over the wire — off, no `!!` entries; on, the
-//       ignored file and the collapsed ignored directory both arrive.
+//       ignored file and the collapsed ignored directory both arrive;
+//   (9) btv.git.blame and btv.git.commit return the daemon's history over the wire;
+//  (10) btv.git.show's merge_base flag reaches the daemon;
+//  (11) btv.git.diff_file's `binary` flag (from disk and from sent text) and btv.git.blame's
+//       `previous_file` (a rename's source; nil for the adding commit) cross the wire.
+//  (12) btv.git.diff_file's `untracked` flag, and a path inside .git rejecting ENOREPO.
 //
 // Prereqs: ./build.sh (dist/eh.mjs + eh.wasm + vendor/msgpack), `cargo build -p bemtvi`
 // (target/debug/bemtvi), a Chromium for Playwright, and `git` on PATH. Run: node verify-git-op.mjs
@@ -22,7 +27,7 @@ import { chromium } from "playwright";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
-import { globSync, mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync } from "node:fs";
+import { globSync, mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { APPROVALS_KEY, approvalEntry, daemonIdentity } from "./daemon-trust.mjs";
@@ -87,6 +92,12 @@ const trackedFile = join(root, "file.txt");
 writeFileSync(trackedFile, "a\nb\nc\n");
 git(root, ["add", "-A"]);
 git(root, ["commit", "-q", "-m", "initial"]);
+// A branch that forks at "initial" and changes file.txt, for `show { merge_base }`: its
+// merge base with main is "initial" (a b c), its own version "SIDE".
+git(root, ["checkout", "-q", "-b", "side"]);
+writeFileSync(trackedFile, "SIDE\n");
+git(root, ["commit", "-q", "-am", "side"]);
+git(root, ["checkout", "-q", "main"]);
 // Diverge the working tree from HEAD so `show` proving it read the object store is meaningful.
 writeFileSync(trackedFile, "EDITED-IN-WORKTREE\n");
 // A committed .gitignore plus an ignored file + a wholly-ignored directory, for the
@@ -99,6 +110,22 @@ writeFileSync(join(root, "noise.log"), "noise\n");
 mkdirSync(join(root, "build"), { recursive: true });
 writeFileSync(join(root, "build", "a.o"), "x");
 writeFileSync(join(root, "build", "b.o"), "x");
+// A second repo for (11): a binary file changed in the worktree, and a file renamed (with an
+// edit) in its second commit, so blame has a run whose `previous_file` is the old name.
+const repo2 = mkdtempSync(join(tmpdir(), "bemtvi-gitop2-"));
+git(repo2, ["init", "-q", "-b", "main"]);
+const longLines = Array.from({ length: 10 }, (_, i) => `line number ${i + 1} of the file`);
+writeFileSync(join(repo2, "a.txt"), longLines.join("\n") + "\n");
+writeFileSync(join(repo2, "bin.dat"), Buffer.from("head\0one\n"));
+git(repo2, ["add", "-A"]);
+git(repo2, ["commit", "-q", "-m", "one"]);
+git(repo2, ["mv", "a.txt", "b.txt"]);
+writeFileSync(join(repo2, "b.txt"), longLines.map((l, i) => (i === 1 ? "renamed here" : l)).join("\n") + "\n");
+git(repo2, ["add", "-A"]);
+git(repo2, ["commit", "-q", "-m", "two"]);
+writeFileSync(join(repo2, "bin.dat"), Buffer.from("head\0two\nthree\n"));
+// (12): an untracked file, and the repo's own .git/config.
+writeFileSync(join(repo2, "new.txt"), "fresh\n");
 // A non-repo directory (outside the repo) for the ENOREPO reject.
 const noRepo = mkdtempSync(join(tmpdir(), "bemtvi-norepo-"));
 // A fresh (non-existent) destination the browser will clone the daemon repo INTO, over the
@@ -197,7 +224,7 @@ try {
   // The clone checked out HEAD (committed "a\nb\nc\n"), NOT the daemon repo's edited worktree.
   const content = fileOnDisk ? readFileSync(join(cloneDir, "file.txt"), "utf8") : "";
   check("btv.git.clone (mutation verb) resolves over the wire + lands the worktree on the daemon disk",
-    fileOnDisk && content === "a\nb\nc\n" && !/E[A-Z]/.test(String(cloned)),
+    fileOnDisk && content === "a\nb\nc\n" && String(cloned).includes(cloneDir),
     `cloned=${JSON.stringify(cloned)} fileOnDisk=${fileOnDisk} content=${JSON.stringify(content)}`);
 
   // ── 5. status { ignored = true }: the opt-in flag crosses the wire ────────────────────────
@@ -232,6 +259,135 @@ try {
       !/build\/a\.o/.test(withIgnored),
     `status=${JSON.stringify(withIgnored)}`);
 
+  // ── 6. diff_file { text, rev }: the buffer's text crosses the wire and is what is diffed ──
+  // The worktree file holds "EDITED-IN-WORKTREE"; the text says otherwise, so counts that
+  // match the text prove the text (not the disk) reached the daemon intact — including a
+  // non-ASCII line, which the browser leg sends as a JSON string.
+  const diffCall = (text) => `_G.__d, _G.__derr = nil, nil
+     btv.git.diff_file("${root}", "${trackedFile}", { rev = "HEAD", text = ${JSON.stringify(text)} }):next(
+       function(r) _G.__d = r.added .. "/" .. r.changed .. "/" .. r.removed .. "/" .. tostring(r.ignored) end,
+       function(e) _G.__derr = e.code end)
+     return 1`;
+  const readDiff = () => until(page,
+    () => window.__bemtvi.execLua("return tostring(_G.__d or _G.__derr)").then((r) => r.result),
+    (v) => !/^nil$/.test(String(v)), 15000);
+  await luaResult(page, diffCall("a\nB\nc\nd\n"));
+  const d1 = String(await readDiff());
+  check("btv.git.diff_file { text } diffs the sent text, not the worktree (over the wire)",
+    /1\/1\/0\/false/.test(d1), `diff=${JSON.stringify(d1)}`);
+  await luaResult(page, diffCall("a\nbé\nc\n"));
+  const d2 = String(await readDiff());
+  check("btv.git.diff_file { text } carries non-ASCII text intact",
+    /0\/1\/0\/false/.test(d2), `diff=${JSON.stringify(d2)}`);
+
+  // ── 7. status { untracked = "all", rev }: the new options cross the wire ────────────────
+  await luaResult(page, statusCall(', { untracked = "all", rev = "HEAD~1" }'));
+  const vsPrev = String(await readStatus());
+  check("btv.git.status { untracked = \"all\", rev } crosses the wire",
+    /\.gitignore=A /.test(vsPrev) && /file\.txt= M/.test(vsPrev),
+    `status=${JSON.stringify(vsPrev)}`);
+
+  // ── 8. status { mtime = true }: each untracked entry's time and type ride the reply ────
+  // A fresh untracked file with a known mtime; a whole-second one too, which a re-encoding
+  // leg may turn into an integer.
+  writeFileSync(join(root, "dated.txt"), "d\n");
+  utimesSync(join(root, "dated.txt"), 1500000000.25, 1500000000.25);
+  writeFileSync(join(root, "whole.txt"), "w\n");
+  utimesSync(join(root, "whole.txt"), 1600000000, 1600000000);
+  await luaResult(page, `_G.__st, _G.__sterr = nil, nil
+     btv.git.status("${root}", { mtime = true }):next(
+       function(r)
+         local out = {}
+         for _, e in ipairs(r.entries) do
+           out[#out + 1] = e.path .. "=" .. tostring(e.type) .. ":"
+             .. (e.mtime and string.format("%.3f", e.mtime) or "nil")
+         end
+         table.sort(out)
+         _G.__st = table.concat(out, ",")
+       end,
+       function(e) _G.__sterr = e.code end)
+     return 1`);
+  const dated = String(await readStatus());
+  check("btv.git.status { mtime = true } carries untracked mtime + type over the wire",
+    /dated\.txt=file:1500000000\.250/.test(dated) &&
+      /whole\.txt=file:1600000000\.000/.test(dated) &&
+      /file\.txt=nil:nil/.test(dated),
+    `status=${JSON.stringify(dated)}`);
+
+  // ── 9. blame + commit: the runs, the blamed text and the keyed commit metadata ─────────
+  // HEAD's file.txt was written by "initial"; HEAD itself is "ignore", one parent.
+  await luaResult(page, `_G.__bl = nil
+     btv.async(function()
+       local b = btv.await(btv.git.blame("${trackedFile}"))
+       local c = btv.await(btv.git.commit("${root}", "HEAD"))
+       local runs = {}
+       for _, e in ipairs(b.entries) do
+         runs[#runs + 1] = e.start .. "+" .. e.count .. ":" .. b.commits[e.sha].summary .. ":" .. e.file
+       end
+       _G.__bl = b.text:gsub("\\n", "/") .. "|" .. table.concat(runs, ",") .. "|" .. c.summary .. "|" .. #c.parents
+     end)():catch(function(e) _G.__bl = "err:" .. tostring(e.code or e) end)
+     return 1`);
+  const blamed = await until(page,
+    () => window.__bemtvi.execLua("return tostring(_G.__bl)").then((r) => r.result),
+    (v) => /\|ignore\||err:/.test(String(v)));
+  check("btv.git.blame + btv.git.commit cross the wire",
+    String(blamed).includes("a/b/c/|1+3:initial:file.txt|ignore|1"), `blame=${JSON.stringify(blamed)}`);
+
+  // ── 10. show { merge_base }: the flag crosses the wire ──────────────────────────────────
+  await luaResult(page, `_G.__mb = nil
+     btv.async(function()
+       local mb = btv.await(btv.git.show("${trackedFile}", "side", { merge_base = true }))
+       local tip = btv.await(btv.git.show("${trackedFile}", "side"))
+       _G.__mb = mb:gsub("\\n", "/") .. "|" .. tip:gsub("\\n", "/")
+     end)():catch(function(e) _G.__mb = "err:" .. tostring(e.code or e) end)
+     return 1`);
+  const mb = await until(page,
+    () => window.__bemtvi.execLua("return tostring(_G.__mb)").then((r) => r.result),
+    (v) => /\||err:/.test(String(v)));
+  check("btv.git.show { merge_base } reads the fork point over the wire",
+    String(mb).includes("a/b/c/|SIDE/"), `show=${JSON.stringify(mb)}`);
+
+  // ── 11. diff_file's `binary` and blame's `previous_file` cross the wire ─────────────────
+  // Without the 8th diff element a browser session reads a changed binary file as "no
+  // change"; without the 6th blame element it cannot follow a rename to the parent.
+  await luaResult(page, `_G.__bp = nil
+     btv.async(function()
+       local disk = btv.await(btv.git.diff_file("${repo2}", "${join(repo2, "bin.dat")}"))
+       local sent = btv.await(btv.git.diff_file("${repo2}", "${join(repo2, "b.txt")}", { text = "x\\0y\\n" }))
+       local plain = btv.await(btv.git.diff_file("${repo2}", "${join(repo2, "b.txt")}", { text = "x\\n" }))
+       local b = btv.await(btv.git.blame("${join(repo2, "b.txt")}"))
+       local runs = {}
+       for _, e in ipairs(b.entries) do
+         runs[#runs + 1] = e.start .. ":" .. b.commits[e.sha].summary .. ":" .. e.file .. "<" .. tostring(e.previous_file)
+       end
+       _G.__bp = tostring(disk.binary) .. "/" .. #disk.hunks .. "|" .. tostring(sent.binary) .. "|"
+         .. tostring(plain.binary) .. "/" .. #plain.hunks .. "|" .. table.concat(runs, ",")
+     end)():catch(function(e) _G.__bp = "err:" .. tostring(e.code or e) .. ":" .. tostring(e.message) end)
+     return 1`);
+  const bp = String(await until(page,
+    () => window.__bemtvi.execLua("return tostring(_G.__bp)").then((r) => r.result),
+    (v) => /\|.*\||err:/.test(String(v)), 15000));
+  check("btv.git.diff_file's `binary` crosses the wire (disk and sent text; false for text)",
+    bp.includes("true/0|true|false/1|"), `got=${JSON.stringify(bp)}`);
+  check("btv.git.blame's `previous_file` crosses the wire (rename source; nil for the adder)",
+    bp.includes("1:one:a.txt<nil") && bp.includes("2:two:b.txt<a.txt"), `got=${JSON.stringify(bp)}`);
+
+  // ── 12. diff_file's `untracked`, and a path inside .git rejects ENOREPO over the wire ────
+  await luaResult(page, `_G.__ut = nil
+     btv.async(function()
+       local n = btv.await(btv.git.diff_file("${repo2}", "${join(repo2, "new.txt")}"))
+       local t = btv.await(btv.git.diff_file("${repo2}", "${join(repo2, "b.txt")}"))
+       local cfg = "${join(repo2, ".git", "config")}"
+       local ok, e = pcall(btv.await, btv.git.diff_file(cfg, cfg))
+       _G.__ut = tostring(n.untracked) .. "|" .. tostring(t.untracked) .. "|" .. (ok and "ok" or tostring(e.code))
+     end)():catch(function(e) _G.__ut = "err:" .. tostring(e.code or e) .. ":" .. tostring(e.message) end)
+     return 1`);
+  const ut = String(await until(page,
+    () => window.__bemtvi.execLua("return tostring(_G.__ut)").then((r) => r.result),
+    (v) => /\|.*\||err:/.test(String(v)), 15000));
+  check("btv.git.diff_file's `untracked` crosses the wire, and a .git path rejects ENOREPO",
+    ut.includes("true|false|ENOREPO"), `got=${JSON.stringify(ut)}`);
+
   await browser.close();
 } catch (e) {
   console.error("verify-git-op error:", e);
@@ -242,6 +398,6 @@ try {
 }
 
 console.log(failures === 0
-  ? "\nALL PASS — browser btv.git runs on a real bemtvi --daemon over WebTransport (head, show-from-object-store, ENOREPO reject, clone, status+ignored)"
+  ? "\nALL PASS — browser btv.git runs on a real bemtvi --daemon over WebTransport (head, show-from-object-store, ENOREPO reject, clone, status+ignored, blame, commit, binary, previous_file, untracked, .git paths)"
   : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

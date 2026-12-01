@@ -66,6 +66,7 @@ for _, name in ipairs({
   "confirm_tab",
   "confirm_split",
   "confirm_vsplit",
+  "confirm_alt",
   "cancel",
   "preview_half_down",
   "preview_half_up",
@@ -103,6 +104,7 @@ for _, m in ipairs({
   { "<C-t>", "confirm_tab", "Open in a new tab" },
   { "<C-x>", "confirm_split", "Open in a horizontal split" },
   { "<C-v>", "confirm_vsplit", "Open in a vertical split" },
+  { "<C-o>", "confirm_alt", "The picker's alternate action" },
   { "<Esc>", "cancel", "Cancel" },
   { "<C-d>", "preview_half_down", "Preview half-page down" },
   { "<C-u>", "preview_half_up", "Preview half-page up" },
@@ -557,7 +559,8 @@ end
 -- })
 -- ```
 --
--- The tag is prepended to the head (`"E src/main.rs:12 "`) and *pinned*: a head too
+-- The tag is prepended to the head (`"E src/main.rs:12 "`), or is the head on its own
+-- for a row that declares none (`{ tag = "M", text = "src/main.rs" }`), and *pinned*: a head too
 -- narrow for its path elides around the tag rather than dropping it, so the letter that
 -- says what the row IS survives at any width. Without it the head elides tail-first,
 -- which is right for a pure location (live_grep keeps `file:line`) and wrong for a
@@ -611,6 +614,11 @@ end
 -- still gets its low rows listed last; it just searches them in whatever order it
 -- finds them.
 --
+-- `alt(item, layer)` is the source's alternate action on the chosen item, run by
+-- `confirm_alt` (`<C-o>` by default) instead of `confirm`: bemtvi-git's changed-files
+-- picker opens the file's diff with it. `alt_desc` says what it does, for the help
+-- line. Confirming with `<C-o>` in a picker whose source has no `alt` says so.
+--
 -- `resumable = false` opts the source out of `btv.picker.resume()` (`<leader>fr`):
 -- opening it never overwrites the resume slot, so a transient internal picker (the
 -- cmdline file completer) can't shadow the last user-facing one. Defaults to true.
@@ -629,6 +637,9 @@ function btv.picker.source(spec)
   end
   if spec.filter ~= nil and type(spec.filter) ~= "boolean" then
     error("btv.picker.source('" .. spec.name .. "'): filter must be a boolean", 2)
+  end
+  if spec.alt ~= nil and type(spec.alt) ~= "function" then
+    error("btv.picker.source('" .. spec.name .. "'): alt must be a function", 2)
   end
   btv.picker._sources[spec.name] = spec
 end
@@ -1139,11 +1150,15 @@ function btv._picker_run(gen, query, include, exclude)
       -- inclusive char offsets into `text`) so it can fit the two columns separately and
       -- highlight the hit. A plain row ships the all-zero sentinel when some *other* row
       -- in this batch declared a layout — the array stays dense and parallel.
-      if entry.head then
+      -- An empty `tag` is no tag (it would only push the row right by a space).
+      local tag = entry.tag ~= "" and entry.tag or nil
+      if entry.head or tag then
         -- A `tag` leads the head, separated by one space, and its width travels so the
-        -- widget can pin it through an elision (see `btv.picker.source`).
-        local tagw = entry.tag and (charlen(entry.tag) + 1) or 0
-        local head = tagw > 0 and (entry.tag .. " " .. entry.head) or entry.head
+        -- widget can pin it through an elision (see `btv.picker.source`). A row with a
+        -- tag and no head has the tag as its whole head column.
+        local tagw = tag and (charlen(tag) + 1) or 0
+        local head = entry.head or ""
+        head = tagw > 0 and (tag .. " " .. head) or head
         local h = charlen(head)
         labels[batched] = head .. text
         if not layouts then
@@ -1297,6 +1312,22 @@ function btv._picker_result(key, mode, resume_keys)
     return -- cancelled
   end
   local item = p.items[key]
+  if mode == "alt" then
+    if not p.source.alt then
+      btv.notify(
+        "btv.picker: the " .. p.source.name .. " picker has no alternate action",
+        btv.log.levels.WARN
+      )
+      return
+    end
+    if item then
+      local ok, err = pcall(p.source.alt, item, p.layer)
+      if not ok then
+        btv.notify("btv.picker: alt error: " .. tostring(err), "error")
+      end
+    end
+    return
+  end
   if item and p.source.confirm then
     local ok, err = pcall(p.source.confirm, item, mode, p.layer)
     if not ok then

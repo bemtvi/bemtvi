@@ -115,9 +115,15 @@ pub enum ViewOp {
         side: String,
         size: Option<u64>,
     },
-    /// `v:mount{ split = "vsplit" | "split" }` — show view `id` in a new split of the
-    /// main editor area and focus it (`vertical` for `vsplit`).
-    MountSplit { id: u64, vertical: bool },
+    /// `v:mount{ split = "vsplit" | "split" | "left" | "right" | "above" | "below" }` —
+    /// show view `id` in a new split of the main editor area and focus it (`vertical` for
+    /// a side-by-side split; `after` puts the view right of / below the current window
+    /// instead of vim's default left of / above).
+    MountSplit {
+        id: u64,
+        vertical: bool,
+        after: bool,
+    },
     /// `v:mount{ tab = true }` — show view `id` as the sole window of a fresh tab page
     /// and focus it (no split, no leftover empty window). Closing it closes the tab.
     MountTab { id: u64 },
@@ -691,13 +697,26 @@ pub enum GitJob {
     /// file path: the executor discovers the repo and computes the repo-relative path
     /// itself (the canonical-layer fix — plugins no longer do `--show-prefix` math,
     /// which broke on symlinked dirs). Rejects if the file has no version at `rev`
-    /// (new / untracked file, empty repo).
-    Show { file: String, rev: String },
-    /// `btv.git.diff_file(path, file)` — `file`'s working tree vs its `HEAD` blob:
-    /// `{ added, changed, removed, hunks }`. Replaces `git diff -U0 -- <file>` plus
-    /// the plugins' hunk-count parsing. `file` is any path form the executor can
-    /// resolve against the repo.
-    DiffFile { path: String, file: String },
+    /// (new / untracked file, empty repo). With `merge_base`, the file is read at the
+    /// merge base of `rev` and `HEAD` instead, as `diff_file` compares against.
+    Show {
+        file: String,
+        rev: String,
+        merge_base: bool,
+    },
+    /// `btv.git.diff_file(path, file, opts)` — `file`'s working tree vs its blob at
+    /// `rev` (`None` ⇒ `HEAD`): `{ added, changed, removed, hunks }`. Replaces `git diff
+    /// -U0 -- <file>` plus the plugins' hunk-count parsing. `file` is any path form the
+    /// executor can resolve against the repo. `text`, when set, is the new side instead
+    /// of the bytes on disk — how a caller diffs a buffer's unsaved content.
+    DiffFile {
+        path: String,
+        file: String,
+        rev: Option<String>,
+        /// Compare against the merge base of `rev` and `HEAD` instead of `rev` itself.
+        merge_base: bool,
+        text: Option<Vec<u8>>,
+    },
     /// `btv.git.status(path, opts)` — the repo's working-tree status: `{ dirty, entries }`,
     /// each entry a `{ path, index, worktree, orig_path }` porcelain-`XY` record, ONE
     /// per path (the staged and unstaged halves are folded together). A canonical
@@ -710,7 +729,28 @@ pub enum GitJob {
     /// to one entry (`target`, not its 50k files) — the property that makes this usable
     /// in a file tree; a consumer resolves directory-ness from its own model and matches
     /// descendants by path prefix.
-    Status { path: String, ignored: bool },
+    ///
+    /// `untracked_all` lists each untracked file on its own (git's `-uall`) instead of
+    /// collapsing a wholly-untracked directory into one entry. `rev` (`None` ⇒ `HEAD`)
+    /// is the tree the index column compares against. `mtime` fills
+    /// [`GitStatusEntry::mtime`] and [`GitStatusEntry::kind`] on each untracked entry.
+    Status {
+        path: String,
+        ignored: bool,
+        untracked_all: bool,
+        rev: Option<String>,
+        /// Compare against the merge base of `rev` and `HEAD` instead of `rev` itself.
+        merge_base: bool,
+        mtime: bool,
+    },
+    /// `btv.git.blame(file, opts)` — who last changed each line of `file` as it is at
+    /// `rev` (`None` ⇒ `HEAD`): the blamed text, the runs of lines from one commit, and
+    /// each of those commits' metadata. Follows renames. Committed content only: the
+    /// worktree and a buffer's unsaved text are not blamed.
+    Blame { file: String, rev: Option<String> },
+    /// `btv.git.commit(path, rev)` — one commit's metadata: sha, parents, author, time,
+    /// summary and message. `path` locates the repository.
+    Commit { path: String, rev: String },
 
     // --- Phase 2: mutation / network verbs (plugin-manager backing) ---
     /// `btv.git_local.clone(url, dir, opts)` — clone `url` into `dir` and check out its
@@ -769,7 +809,9 @@ pub enum GitJob {
 ///
 /// Exactly ONE entry per path: the engine folds a path's staged and unstaged halves
 /// together, so a file that is staged and then edited again reads `MM`, as porcelain
-/// spells it — never two entries with one column each.
+/// spells it — never two entries with one column each. The one exception is git's
+/// own: a staged deletion of a file still on disk (`git rm --cached`) is two entries,
+/// `D ` and `??`, as `git status --porcelain` lists it.
 ///
 /// `orig_path` is where the content came from when this is a rename or copy (`R`/`C`
 /// in either column) — porcelain's `R  old -> new` written as fields. Empty otherwise.
@@ -779,6 +821,13 @@ pub struct GitStatusEntry {
     pub index: String,
     pub worktree: String,
     pub orig_path: String,
+    /// With `mtime` asked for, an untracked (`??`) entry's modification time in seconds
+    /// since the Unix epoch, from `lstat` (a symlink's own). `None` otherwise, or when the
+    /// path vanished between the walk and the stat.
+    pub mtime: Option<f64>,
+    /// Alongside [`Self::mtime`]: `"file"`, `"directory"` (a collapsed untracked
+    /// directory) or `"link"`; `"other"` for a fifo, socket or device.
+    pub kind: Option<String>,
 }
 
 /// One hunk of a [`GitValue::Diff`], in `@@ -old_start,old_count +new_start,new_count @@`
@@ -790,6 +839,39 @@ pub struct GitHunk {
     pub old_count: u32,
     pub new_start: u32,
     pub new_count: u32,
+}
+
+/// One run of a [`GitValue::Blame`]: `count` consecutive lines of the blamed file,
+/// starting at line `start` (1-based), last changed by commit `sha`, where they started
+/// at line `orig_start` of `file` (the repo-relative path in that commit, which differs
+/// from the blamed path across a rename).
+///
+/// `previous_file` is that file's path in the commit's first parent, git's porcelain
+/// `previous`: the path to blame or show at the parent, which differs from `file` when
+/// the commit renamed it. `None` when the commit added the file (a root commit, or no
+/// rename source in the parent).
+#[derive(Clone, Debug)]
+pub struct GitBlameEntry {
+    pub start: u32,
+    pub count: u32,
+    pub orig_start: u32,
+    pub sha: String,
+    pub file: String,
+    pub previous_file: Option<String>,
+}
+
+/// A commit's metadata, as [`GitValue::Commit`] and the `commits` of a
+/// [`GitValue::Blame`] carry it. `time` is the author time in seconds since the Unix
+/// epoch, `summary` the message's first line, `parents` the full parent oids in order.
+#[derive(Clone, Debug)]
+pub struct GitCommitInfo {
+    pub sha: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub email: String,
+    pub time: i64,
+    pub summary: String,
+    pub message: String,
 }
 
 /// The typed value a [`GitJob`] resolves with — the union of every `btv.git` read
@@ -829,6 +911,20 @@ pub enum GitValue {
         changed: u32,
         removed: u32,
         hunks: Vec<GitHunk>,
+        /// The file is git-ignored: untracked and excluded by the ignore rules.
+        ignored: bool,
+        /// The file is untracked: not in the index and not ignored (`git status`'s
+        /// `??`). Never set together with `ignored`.
+        untracked: bool,
+        /// Set when the path's filter driver was not run: the repository is not
+        /// trusted, or the new side is caller-supplied text (drivers are external
+        /// processes, too costly to run on every edit). The human message.
+        notice: Option<String>,
+        /// The two sides differ and are binary, git's "Binary files differ": the `diff`
+        /// attribute is unset (`-diff`, `binary`), or with it unspecified a side has a
+        /// NUL in its first 8000 bytes or is larger than `core.bigFileThreshold`. No
+        /// line hunks are computed then, and the counts are zero.
+        binary: bool,
     },
     /// `btv.git.status` — `dirty` (any tracked change; untracked-only is still dirty
     /// here since an entry is emitted) and the per-path porcelain entries: exactly one
@@ -841,6 +937,15 @@ pub enum GitValue {
         entries: Vec<GitStatusEntry>,
         notice: Option<String>,
     },
+    /// `btv.git.blame` — the blamed file's bytes at the revision, its runs in order (they
+    /// cover every line once), and the metadata of each commit the runs name, once each.
+    Blame {
+        text: Vec<u8>,
+        entries: Vec<GitBlameEntry>,
+        commits: Vec<GitCommitInfo>,
+    },
+    /// `btv.git.commit` — the commit's metadata.
+    Commit(GitCommitInfo),
 }
 
 /// The error a [`GitJob`] rejects with — the `{ code, message }` table the `btv.git`
@@ -1184,7 +1289,17 @@ pub enum LoopOp {
     /// (`btv._local_git_op` → `btv.git_local.*`), the git twin of the [`Fs`](LoopOp::Fs)
     /// `local` flag: the plugin manager operates on the client's on-disk plugin repos
     /// (which load into the local Lua VM), so it must see local disk, not the remote's.
-    Git { id: u64, job: GitJob, local: bool },
+    ///
+    /// `buf` (only on a `diff_file` job, from `btv.git.diff_file`'s `opts.buf`) names a
+    /// buffer whose content is the new side: the server fills the job's `text` with the
+    /// bytes a write of that buffer would save, before the job leaves for the actor or the
+    /// daemon, so it never crosses a wire and the Lua caller never copies the buffer.
+    Git {
+        id: u64,
+        job: GitJob,
+        local: bool,
+        buf: Option<u64>,
+    },
     /// An `btv.http.fetch` request (`btv._http_fetch`) — run the round-trip off the editor
     /// tick and resolve / reject the promise registered under `id` when it settles.
     /// `local` forces it onto the **local** network (the actor's `ureq`, or the browser's
@@ -1982,6 +2097,10 @@ pub enum CallbackArgs {
         /// `(line, col_start_byte, col_end_byte, group)` per span, in snippet
         /// coordinates — the engine's raw byte offsets, mapped to columns by the caller.
         spans: Vec<(usize, usize, usize, String)>,
+        /// The 0-based snippet lines a full-line-background capture covers (a markdown
+        /// fenced code block's `@markup.raw.block`): what a buffer paints as its
+        /// `line_bg` layer, so a caller can paint the same.
+        line_bg: Vec<usize>,
     },
     /// A `btv.treesitter.installed` settle: the languages, or why there's no answer.
     TsInstalled { result: Result<Vec<String>, String> },

@@ -294,6 +294,14 @@ pub struct ExtmarkMirror {
     /// optional group so an absent group reads back `nil`, not a `null` sentinel.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gutter_text: Option<Vec<Vec<String>>>,
+    /// The virtual lines (`virt_lines`), each a list of `[text]` / `[text, hl_group]`
+    /// chunks, and whether they sit above the line (`virt_lines_above`) — round-tripped
+    /// like the signs, so a details read after the tick still sees what the mark draws
+    /// (a plugin reading back its own alignment fillers found them gone).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub virt_lines: Option<Vec<Vec<Vec<String>>>>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub virt_lines_above: bool,
     /// Anchor gravity — round-tripped so a `get_extmarks(details=true)` after the tick
     /// surfaces the same flags the write-through stored. Only the *non-default* value
     /// rides the wire (start defaults right-gravity `true`, end defaults left-gravity,
@@ -616,6 +624,13 @@ pub struct GoMirror {
     /// `'imdisable'` — whether the GUI keeps its input method (IME) off. Backs
     /// `vim.o.imdisable` / `btv.o.imdisable`.
     pub imdisable: bool,
+    /// The mouse options: `'mouse'` (the modes it is enabled in), `'mousemodel'`
+    /// (what right-click does), `'mousescroll'` (the wheel step) and `'mousetime'` (the
+    /// multi-click interval in ms). Back `btv.o.mouse` & co., and `OptionSet` for them.
+    pub mouse: String,
+    pub mousemodel: String,
+    pub mousescroll: String,
+    pub mousetime: u64,
     /// The `'regexsyntax'` dialect (`"pcre"`/`"vim"`) backing `vim.o.regexsyntax`.
     pub regexsyntax: String,
     /// The `'fileencodings'` read-detection list (comma-separated) backing
@@ -1580,8 +1595,18 @@ fn git_value_to_lua(lua: &Lua, value: GitValue) -> mlua::Result<mlua::Value> {
             changed,
             removed,
             hunks,
+            ignored,
+            untracked,
+            notice,
+            binary,
         } => {
             let t = lua.create_table()?;
+            t.set("ignored", ignored)?;
+            t.set("untracked", untracked)?;
+            t.set("binary", binary)?;
+            if let Some(n) = notice {
+                t.set("notice", n)?;
+            }
             t.set("added", added)?;
             t.set("changed", changed)?;
             t.set("removed", removed)?;
@@ -1614,12 +1639,63 @@ fn git_value_to_lua(lua: &Lua, value: GitValue) -> mlua::Result<mlua::Value> {
                 et.set("index", e.index)?;
                 et.set("worktree", e.worktree)?;
                 et.set("orig_path", e.orig_path)?;
+                if let Some(m) = e.mtime {
+                    et.set("mtime", m)?;
+                }
+                if let Some(k) = e.kind {
+                    et.set("type", k)?;
+                }
                 list.push(et)?;
             }
             t.set("entries", list)?;
             mlua::Value::Table(t)
         }
+        GitValue::Blame {
+            text,
+            entries,
+            commits,
+        } => {
+            let t = lua.create_table()?;
+            t.set("text", lua.create_string(text)?)?;
+            let list = lua.create_table()?;
+            for e in entries {
+                let et = lua.create_table()?;
+                et.set("start", e.start)?;
+                et.set("count", e.count)?;
+                et.set("orig_start", e.orig_start)?;
+                et.set("sha", e.sha)?;
+                et.set("file", e.file)?;
+                if let Some(p) = e.previous_file {
+                    et.set("previous_file", p)?;
+                }
+                list.push(et)?;
+            }
+            t.set("entries", list)?;
+            // Keyed by sha: a run looks its commit up as `commits[entry.sha]`.
+            let by_sha = lua.create_table()?;
+            for c in commits {
+                let sha = c.sha.clone();
+                by_sha.set(sha, git_commit_to_lua(lua, c)?)?;
+            }
+            t.set("commits", by_sha)?;
+            mlua::Value::Table(t)
+        }
+        GitValue::Commit(c) => mlua::Value::Table(git_commit_to_lua(lua, c)?),
     })
+}
+
+/// A [`GitCommitInfo`](crate::ops::GitCommitInfo) as the `{ sha, parents, author, email,
+/// time, summary, message }` table `btv.git.commit` and blame's `commits` hold.
+fn git_commit_to_lua(lua: &Lua, c: crate::ops::GitCommitInfo) -> mlua::Result<mlua::Table> {
+    let t = lua.create_table()?;
+    t.set("sha", c.sha)?;
+    t.set("parents", lua.create_sequence_from(c.parents)?)?;
+    t.set("author", c.author)?;
+    t.set("email", c.email)?;
+    t.set("time", c.time)?;
+    t.set("summary", c.summary)?;
+    t.set("message", c.message)?;
+    Ok(t)
 }
 
 /// One option's documented metadata, as plain strings for
@@ -3460,7 +3536,7 @@ impl LuaRuntime {
                     }
                 }
             }
-            CallbackArgs::TsHighlight { spans } => {
+            CallbackArgs::TsHighlight { spans, line_bg } => {
                 // `btv.treesitter.highlight` settle: fire `btv._run_cb(id, false, nil,
                 // spans)` with an array of `{ line, col_start, col_end, group }` tables
                 // (0-based line, byte columns). Resolve-only — an ungrammar'd snippet
@@ -3474,6 +3550,9 @@ impl LuaRuntime {
                     t.set("group", self.lua.create_string(&group)?)?;
                     arr.set(i + 1, t)?;
                 }
+                // The full-line backgrounds ride as a field beside the array part, so a
+                // caller iterating the spans with `ipairs` reads them as before.
+                arr.set("line_bg", self.lua.create_sequence_from(line_bg)?)?;
                 run.call::<()>((id, keep, mlua::Value::Nil, mlua::Value::Table(arr)))
             }
             CallbackArgs::TsInstalled { result } => match result {
@@ -5025,10 +5104,16 @@ impl LuaRuntime {
     /// carried no address) and `cursor_line` the 0-based cursor line; the callback's
     /// `opts` gets neovim's 1-based `line1`/`line2` and the address count `range`
     /// (`0` without one, when both lines are the cursor's).
+    ///
+    /// `fargs` is `opts.fargs` when the caller split the words itself (a file-completing
+    /// command expands each word on its own, so an expanded name holding a space stays
+    /// one argument); `None` splits `args` on whitespace.
+    #[allow(clippy::too_many_arguments)]
     pub fn run_user_command_bang(
         &self,
         name: &str,
         args: &str,
+        fargs: Option<&[String]>,
         bufnr: u64,
         bang: bool,
         range: Option<(usize, usize)>,
@@ -5039,10 +5124,12 @@ impl LuaRuntime {
                 let opts = self.lua.create_table()?;
                 opts.set("name", name)?;
                 opts.set("args", args)?;
-                let fargs = self.lua.create_table()?;
-                for (i, a) in args.split_whitespace().enumerate() {
-                    fargs.set(i + 1, a)?;
-                }
+                let fargs = match fargs {
+                    Some(words) => self
+                        .lua
+                        .create_sequence_from(words.iter().map(String::as_str))?,
+                    None => self.lua.create_sequence_from(args.split_whitespace())?,
+                };
                 opts.set("fargs", fargs)?;
                 opts.set("bang", bang)?;
                 let (line1, line2, count) = match range {
@@ -5064,6 +5151,14 @@ impl LuaRuntime {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Whether the user command `name` (resolved for buffer `bufnr`) completes file or
+    /// directory names (`complete = "file"` / `"dir"`), so its argument gets vim's
+    /// filename expansion (`%`, `#`, `~`) before dispatch.
+    pub fn user_command_expands_files(&self, name: &str, bufnr: u64) -> mlua::Result<bool> {
+        let f: mlua::Function = self.btv()?.get("_user_command_expands_files")?;
+        f.call((name, bufnr))
     }
 
     /// Resolve `name` to its command entry (function or string) for buffer

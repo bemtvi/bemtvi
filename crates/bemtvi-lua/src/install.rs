@@ -1058,10 +1058,12 @@ pub(crate) fn install_vim(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Resu
     let sh = shared.clone();
     view.set(
         "_mount_split",
-        lua.create_function(move |_, (id, vertical): (u64, bool)| {
-            sh.borrow_mut()
-                .view_ops
-                .push(ViewOp::MountSplit { id, vertical });
+        lua.create_function(move |_, (id, vertical, after): (u64, bool, Option<bool>)| {
+            sh.borrow_mut().view_ops.push(ViewOp::MountSplit {
+                id,
+                vertical,
+                after: after.unwrap_or(false),
+            });
             Ok(())
         })?,
     )?;
@@ -2162,10 +2164,12 @@ pub(crate) fn install_runtime_api(
         "_git_op",
         lua.create_function(move |_, (job, cb_id): (Table, u64)| {
             let git_job = git_job_from_table(&job)?;
+            let buf = job.get::<Option<u64>>("buf")?;
             sh.borrow_mut().loop_ops.push(LoopOp::Git {
                 id: cb_id,
                 job: git_job,
                 local: false,
+                buf,
             });
             Ok(())
         })?,
@@ -2179,10 +2183,12 @@ pub(crate) fn install_runtime_api(
         "_local_git_op",
         lua.create_function(move |_, (job, cb_id): (Table, u64)| {
             let git_job = git_job_from_table(&job)?;
+            let buf = job.get::<Option<u64>>("buf")?;
             sh.borrow_mut().loop_ops.push(LoopOp::Git {
                 id: cb_id,
                 job: git_job,
                 local: true,
+                buf,
             });
             Ok(())
         })?,
@@ -2820,13 +2826,17 @@ pub(crate) fn install_runtime_api(
         "_set_workspace_option",
         lua.create_function(move |_, (name, value): (String, mlua::Value)| {
             // An explicit `nil` clears the override (back to the global value); a
-            // supported scalar sets it; any other type is a no-op (not a clear).
+            // supported scalar sets it; any other type fails loud — no option takes it,
+            // and the caller would otherwise write it through to the mirror.
             let value = if value.is_nil() {
                 None
             } else if let Some(value) = value_to_option(&value)? {
                 Some(value)
             } else {
-                return Ok(());
+                return Err(mlua::Error::runtime(format!(
+                    "btv.wso: {name} takes a boolean, number or string, got a {}",
+                    value.type_name()
+                )));
             };
             sh.borrow_mut()
                 .workspace_option_ops
@@ -5221,15 +5231,33 @@ fn git_job_from_table(job: &Table) -> mlua::Result<GitJob> {
         "show" => GitJob::Show {
             file: job.get("file")?,
             rev: job.get("rev")?,
+            merge_base: job.get::<Option<bool>>("merge_base")?.unwrap_or(false),
         },
         "diff_file" => GitJob::DiffFile {
             path: job.get("path")?,
             file: job.get("file")?,
+            rev: job.get::<Option<String>>("rev")?,
+            merge_base: job.get::<Option<bool>>("merge_base")?.unwrap_or(false),
+            text: job
+                .get::<Option<mlua::LuaString>>("text")?
+                .map(|s| s.as_bytes().to_vec()),
         },
         "status" => GitJob::Status {
             path: job.get("path")?,
             // Absent ⇒ false: the default status never pays for the ignored dirwalk.
             ignored: job.get::<Option<bool>>("ignored")?.unwrap_or(false),
+            untracked_all: job.get::<Option<bool>>("untracked_all")?.unwrap_or(false),
+            rev: job.get::<Option<String>>("rev")?,
+            merge_base: job.get::<Option<bool>>("merge_base")?.unwrap_or(false),
+            mtime: job.get::<Option<bool>>("mtime")?.unwrap_or(false),
+        },
+        "blame" => GitJob::Blame {
+            file: job.get("file")?,
+            rev: job.get::<Option<String>>("rev")?,
+        },
+        "commit" => GitJob::Commit {
+            path: job.get("path")?,
+            rev: job.get("rev")?,
         },
         // Mutation / network verbs. Optional fields (`depth`/`branch`/`detach`/`init`/
         // `recursive`) come through as `nil` → the Rust `Option`/`bool` default when the

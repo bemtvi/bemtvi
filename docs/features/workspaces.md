@@ -97,6 +97,20 @@ buffer-local ones), and the name and value type are validated on write. The
 resolution order is simply: the **`btv.wso`** overlay when present, otherwise the
 **global** value (`btv.o` / `:set`).
 
+Plugins take part through **plugin-defined options**. A plugin registers a
+dotted, namespaced name with `btv.option.define`, and from then on it reads and
+writes like any global option, including a workspace override:
+
+```lua
+btv.option.define("git.base", { type = "string", default = "HEAD" })
+
+btv.o["git.base"] = "main"            -- your global value
+btv.wso["git.base"] = "origin/main"   -- this workspace compares against origin/main
+```
+
+The override persists with the workspace like any other. Plugin options are a
+Lua surface; `:set` does not take them.
+
 ## Workspaces and the remote daemon
 
 A workspace pairs with the [edit-host split](../edit-host-split.md): launch

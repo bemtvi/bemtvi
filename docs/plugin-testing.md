@@ -41,6 +41,11 @@ The runner boots an embedded editor with your plugin on the runtimepath (so
 `require("<your-plugin>")` resolves), runs every spec, prints a report, and exits
 **`0`** (all pass) / **`1`** (any fail) — drop it straight into CI.
 
+A test that runs longer than 30 seconds is taken to be hung (a `t:wait_for` or an
+`await` that never resolves): the run stops, reports the tests that finished, names the
+stuck one, and exits `1`. The cap is per test, so a suite can take as long as its tests
+need in total; set `BEMTVI_TEST_TIMEOUT` (whole seconds) to change it.
+
 ## The hermetic slate
 
 Each plugin runs in isolation: **no** user `init.lua`, an in-memory clipboard, no

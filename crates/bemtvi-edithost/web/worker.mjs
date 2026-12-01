@@ -40,6 +40,7 @@ const eh_apply_remote_config = M.cwrap("eh_apply_remote_config", "number", ["num
 const eh_seed_remote_cwd = M.cwrap("eh_seed_remote_cwd", null, ["number", "string"]);
 const eh_boot_finish = M.cwrap("eh_boot_finish", null, ["number"]);
 const eh_attach = M.cwrap("eh_attach", null, ["number", "number", "number"]);
+const eh_focus = M.cwrap("eh_focus", null, ["number", "number"]);
 const eh_set_clock = M.cwrap("eh_set_clock", null, ["number", "number"]);
 const eh_next_deadline = M.cwrap("eh_next_deadline", "number", ["number"]);
 const eh_tick_timers = M.cwrap("eh_tick_timers", "number", ["number", "number"]);
@@ -2440,6 +2441,10 @@ async function runLoopSAB(ctrl, data) {
         const r = JSON.parse(utf8(payload));
         eh_http_mount_result(h, r.id, r.ok ? 1 : 0, String(r.text || ""));
         continue;
+      } else if (type === 12) {
+        // focus: the page's window gained (1) or lost (0) the focus. Fires FocusGained /
+        // FocusLost; acked like input, so whatever the handlers queued drains and paints.
+        eh_focus(h, payload[0] | 0);
       } else if (type === 11) {
         // clipboard_op_result: the window ran a `btv.clipboard` op against
         // `navigator.clipboard`. Settles the plugin's promise; its reaction may touch the
@@ -2803,6 +2808,24 @@ onmessage = async (ev) => {
       eh_input_mouse(h, String(msg.button), String(msg.action), String(msg.modifier), msg.row | 0, msg.col | 0);
       await fulfillFsRequests();
       await drainFsOpRequests();
+      await drainHttpRequests();
+      await drainWatchRequests();
+      await drainFsWatchRequests();
+      await drainProcRequests();
+      await drainTerminalRequests();
+      await drainLspRequests();
+      await drainDprocRequests();
+      await drainSockRequests();
+      drainTsRequests();
+      drainClipboard();
+      postFrame(msg.id);
+      await maybeCheckpoint5c();
+      break;
+    case "focus":
+      eh_focus(h, msg.gained ? 1 : 0);
+      await fulfillFsRequests();
+      await drainFsOpRequests();
+      await drainGitOpRequests();
       await drainHttpRequests();
       await drainWatchRequests();
       await drainFsWatchRequests();

@@ -102,17 +102,23 @@ fn grammar_dir() -> Option<&'static Path> {
     .as_deref()
 }
 
-/// Clears `BEMTVI_DATA_DIR` when the test ends, so another test binary's server never
-/// sees this one's.
-struct EnvKeep;
+/// Holds the `serial_lock` for the test and clears `BEMTVI_DATA_DIR` when the test
+/// ends, *before* releasing the lock. The order is the point: the next test takes the
+/// lock and sets its own data dir, so a clear that lands after the lock is released
+/// wipes that test's setting mid-run, and its server then resolves grammars from the
+/// real `stdpath("data")` (where a developer's rust grammar makes
+/// `a_language_with_no_grammar_rejects` find one). Owning the guard makes the order
+/// structural rather than a matter of how a test declares its bindings.
+struct EnvKeep(#[allow(dead_code)] tokio::sync::MutexGuard<'static, ()>);
 impl Drop for EnvKeep {
     fn drop(&mut self) {
+        // Runs before the field (the guard) is dropped.
         std::env::remove_var("BEMTVI_DATA_DIR");
     }
 }
 
 /// Take the `serial_lock`, point `BEMTVI_DATA_DIR` at the shared grammar dir, and
-/// open `content` as a `.<ext>` file — binding `(rpc, _incoming, _guard, _keep)`.
+/// open `content` as a `.<ext>` file — binding `(rpc, _incoming, _keep)`.
 /// `return`s early (skips the test) when there is no C compiler.
 macro_rules! open_file {
     ($tag:expr, $ext:expr, $content:expr) => {{
@@ -132,7 +138,7 @@ macro_rules! open_file {
             24,
         )
         .await;
-        (rpc, incoming, guard, EnvKeep)
+        (rpc, incoming, EnvKeep(guard))
     }};
 }
 
@@ -180,14 +186,14 @@ async fn query(rpc: &Rpc, args: &str) -> Result<(String, u64), String> {
 
 #[tokio::test]
 async fn finds_the_table_outside_the_fence_and_not_the_one_inside() {
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-fence", "md", SAMPLE);
+    let (rpc, _incoming, _keep) = open_file!("tsq-fence", "md", SAMPLE);
     let (nodes, _) = query(&rpc, r#"0, "(pipe_table) @table""#).await.unwrap();
     assert_eq!(nodes, "table:7,0-11,0 pipe_table");
 }
 
 #[tokio::test]
 async fn captures_carry_names_kinds_and_byte_columns() {
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-cells", "md", SAMPLE);
+    let (rpc, _incoming, _keep) = open_file!("tsq-cells", "md", SAMPLE);
     let (nodes, _) = query(&rpc, r#"0, "(pipe_table_header (pipe_table_cell) @cell)""#)
         .await
         .unwrap();
@@ -201,7 +207,7 @@ async fn captures_carry_names_kinds_and_byte_columns() {
 
 #[tokio::test]
 async fn a_row_range_keeps_crossing_nodes_whole_and_drops_the_rest() {
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-rows", "md", SAMPLE);
+    let (rpc, _incoming, _keep) = open_file!("tsq-rows", "md", SAMPLE);
     // Only row 9, the table's middle: the table comes back with its full extent.
     let (nodes, _) = query(&rpc, r#"0, "(pipe_table) @table", { rows = { 9, 10 } }"#)
         .await
@@ -216,7 +222,7 @@ async fn a_row_range_keeps_crossing_nodes_whole_and_drops_the_rest() {
 
 #[tokio::test]
 async fn an_empty_row_range_matches_nothing() {
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-empty", "md", SAMPLE);
+    let (rpc, _incoming, _keep) = open_file!("tsq-empty", "md", SAMPLE);
     // `{0, 0}` in particular: tree-sitter reads an end point of (0, 0) as "no limit".
     for rows in ["{ 0, 0 }", "{ 9, 9 }"] {
         let (nodes, _) = query(
@@ -240,7 +246,7 @@ async fn a_query_capturing_too_many_nodes_fails_loud() {
     for i in 0..110_000 {
         big.push_str(&format!("para {i}\n\n"));
     }
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-many", "md", &big);
+    let (rpc, _incoming, _keep) = open_file!("tsq-many", "md", &big);
     // 110,000 paragraphs, each its own capture: past the 100,000-capture cap.
     let err = query(&rpc, r#"0, "(paragraph) @p""#).await.unwrap_err();
     assert!(err.contains("captured more than 100000"), "{err}");
@@ -248,7 +254,7 @@ async fn a_query_capturing_too_many_nodes_fails_loud() {
 
 #[tokio::test]
 async fn the_result_follows_an_edit_and_reports_its_tick() {
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-edit", "md", SAMPLE);
+    let (rpc, _incoming, _keep) = open_file!("tsq-edit", "md", SAMPLE);
     let (_, before) = query(&rpc, r#"0, "(pipe_table) @table""#).await.unwrap();
     // Delete the last body row: the table ends a row earlier.
     feed_sync(&rpc, "11Gdd").await;
@@ -264,7 +270,7 @@ async fn the_result_follows_an_edit_and_reports_its_tick() {
 
 #[tokio::test]
 async fn an_invalid_query_rejects_with_treesitter_s_message() {
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-bad", "md", SAMPLE);
+    let (rpc, _incoming, _keep) = open_file!("tsq-bad", "md", SAMPLE);
     let err = query(&rpc, r#"0, "(no_such_node) @x""#).await.unwrap_err();
     assert!(err.contains("invalid query"), "{err}");
     assert!(
@@ -275,14 +281,14 @@ async fn an_invalid_query_rejects_with_treesitter_s_message() {
 
 #[tokio::test]
 async fn a_language_with_no_grammar_rejects() {
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-nogrammar", "rs", "fn main() {}\n");
+    let (rpc, _incoming, _keep) = open_file!("tsq-nogrammar", "rs", "fn main() {}\n");
     let err = query(&rpc, r#"0, "(_) @x""#).await.unwrap_err();
     assert_eq!(err, "no treesitter grammar installed for 'rust'");
 }
 
 #[tokio::test]
 async fn a_buffer_with_treesitter_off_rejects() {
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-off", "md", SAMPLE);
+    let (rpc, _incoming, _keep) = open_file!("tsq-off", "md", SAMPLE);
     exec_lua(&rpc, "btv.bo.ts_highlight = false").await;
     let err = query(&rpc, r#"0, "(pipe_table) @table""#)
         .await
@@ -292,7 +298,7 @@ async fn a_buffer_with_treesitter_off_rejects() {
 
 #[tokio::test]
 async fn an_unknown_buffer_rejects() {
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-nobuf", "md", SAMPLE);
+    let (rpc, _incoming, _keep) = open_file!("tsq-nobuf", "md", SAMPLE);
     let err = query(&rpc, r#"9999, "(pipe_table) @table""#)
         .await
         .unwrap_err();
@@ -301,7 +307,7 @@ async fn an_unknown_buffer_rejects() {
 
 #[tokio::test]
 async fn bad_arguments_fail_at_the_call() {
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-args", "md", SAMPLE);
+    let (rpc, _incoming, _keep) = open_file!("tsq-args", "md", SAMPLE);
     for (args, want) in [
         (r#""x", "(_) @x""#, "buf must be a buffer number"),
         (r#"0, 42"#, "query must be a string"),
@@ -335,7 +341,7 @@ async fn a_query_waits_for_an_unfinished_parse_in_a_hidden_buffer() {
     big.push_str("| k | v |\n|---|---|\n| a | 1 |\n");
     // Open it and leave it in one input batch, so no frame ever highlights it: only
     // the parked query's own retries can advance its parse.
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-big-host", "md", "host\n");
+    let (rpc, _incoming, _keep) = open_file!("tsq-big-host", "md", "host\n");
     let path = write_temp("tsq-big", "md", &big);
     feed_sync(&rpc, &format!(":e {path}<CR>:enew<CR>")).await;
     let buf = lua_u64(&rpc, "for _, b in ipairs(btv.buf.list()) do if btv.buf.name(b):find('tsq%-big[^%-]') then return b end end")
@@ -402,7 +408,7 @@ async fn probe_reads(rpc: &Rpc, want: &str) -> String {
 
 #[tokio::test]
 async fn a_decor_provider_gets_its_query_answered_in_ctx() {
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-decor", "md", SAMPLE);
+    let (rpc, _incoming, _keep) = open_file!("tsq-decor", "md", SAMPLE);
     register_probe(&rpc, "markdown", "(pipe_table) @table").await;
     assert_eq!(
         probe_reads(&rpc, "table:7,0-11,0 pipe_table").await,
@@ -421,7 +427,7 @@ async fn a_decor_query_follows_the_viewport_and_keeps_crossing_nodes_whole() {
         doc.push_str(&format!("\nfiller {i}\n"));
     }
     doc.push_str("\n| a | b |\n|---|---|\n| 1 | 2 |\n");
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-decor-scroll", "md", &doc);
+    let (rpc, _incoming, _keep) = open_file!("tsq-decor-scroll", "md", &doc);
     register_probe(&rpc, "markdown", "(pipe_table) @table").await;
     assert_eq!(
         probe_reads(&rpc, "table:0,0-40,0 pipe_table").await,
@@ -444,7 +450,7 @@ async fn a_decor_query_follows_the_viewport_and_keeps_crossing_nodes_whole() {
 
 #[tokio::test]
 async fn a_decor_query_follows_an_edit() {
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-decor-edit", "md", SAMPLE);
+    let (rpc, _incoming, _keep) = open_file!("tsq-decor-edit", "md", SAMPLE);
     register_probe(&rpc, "markdown", "(pipe_table) @table").await;
     probe_reads(&rpc, "table:7,0-11,0 pipe_table").await;
     feed_sync(&rpc, "11Gdd").await;
@@ -456,7 +462,7 @@ async fn a_decor_query_follows_an_edit() {
 
 #[tokio::test]
 async fn a_decor_query_with_no_grammar_says_so() {
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-decor-nogrammar", "rs", "fn main() {}\n");
+    let (rpc, _incoming, _keep) = open_file!("tsq-decor-nogrammar", "rs", "fn main() {}\n");
     register_probe(&rpc, "rust", "(_) @x").await;
     let want = "error:no treesitter grammar installed for 'rust'";
     assert_eq!(probe_reads(&rpc, want).await, want);
@@ -464,7 +470,7 @@ async fn a_decor_query_with_no_grammar_says_so() {
 
 #[tokio::test]
 async fn a_decor_query_that_does_not_compile_is_reported_once() {
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-decor-bad", "md", SAMPLE);
+    let (rpc, _incoming, _keep) = open_file!("tsq-decor-bad", "md", SAMPLE);
     exec_lua(
         &rpc,
         r#"
@@ -498,7 +504,7 @@ async fn a_decor_query_that_does_not_compile_is_reported_once() {
 
 #[tokio::test]
 async fn a_decor_query_must_be_a_string() {
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-decor-arg", "md", SAMPLE);
+    let (rpc, _incoming, _keep) = open_file!("tsq-decor-arg", "md", SAMPLE);
     let got = exec_lua(
         &rpc,
         r#"local ok, err = pcall(btv.decor.provider, {
@@ -526,7 +532,7 @@ async fn a_decor_query_on_an_unfinished_parse_is_answered_when_it_converges() {
     }
     // The provider is registered first and the big file opened after, so its first
     // dispatch comes before the buffer's first highlight: deterministically "not yet".
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-decor-big-host", "md", "host\n");
+    let (rpc, _incoming, _keep) = open_file!("tsq-decor-big-host", "md", "host\n");
     register_probe(&rpc, "markdown", "(pipe_table) @table").await;
     let path = write_temp("tsq-decor-big", "md", &big);
     feed_sync(&rpc, &format!(":e {path}<CR>")).await;
@@ -543,7 +549,7 @@ async fn a_decor_query_on_an_unfinished_parse_is_answered_when_it_converges() {
 
 #[tokio::test]
 async fn a_debounced_provider_queries_once_its_burst_settles() {
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-decor-debounce", "md", SAMPLE);
+    let (rpc, _incoming, _keep) = open_file!("tsq-decor-debounce", "md", SAMPLE);
     // Wait for the grammar first (a query waits for it to load): this test is about the
     // debounce, and a first run inside the load would rightly answer "still loading".
     query(&rpc, r#"0, "(pipe_table) @t""#).await.unwrap();
@@ -597,7 +603,7 @@ async fn a_debounced_provider_queries_once_its_burst_settles() {
 
 #[tokio::test]
 async fn naming_a_buffer_md_runs_its_markdown_provider() {
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-decor-rename-host", "md", "host\n");
+    let (rpc, _incoming, _keep) = open_file!("tsq-decor-rename-host", "md", "host\n");
     command(&rpc, "enew").await;
     exec_lua(
         &rpc,
@@ -628,7 +634,7 @@ async fn a_provider_told_no_grammar_reruns_once_one_is_installed() {
     };
     let data = temp_dir("tsq-install");
     std::env::set_var("BEMTVI_DATA_DIR", &data);
-    let _keep = EnvKeep;
+    let _keep = EnvKeep(guard);
     let file = write_temp("tsq-install", "md", SAMPLE);
     let (rpc, _incoming) = start_attached(
         ServerInit {
@@ -658,7 +664,6 @@ async fn a_provider_told_no_grammar_reruns_once_one_is_installed() {
         "table:7,0-11,0 pipe_table",
         "the provider re-ran with the new grammar"
     );
-    drop(guard);
 }
 
 #[tokio::test]
@@ -670,7 +675,7 @@ async fn a_provider_reads_the_edit_a_query_continuation_made() {
     // must read that edit through `btv.buf.*`. A provider caching its work per
     // `changedtick` (the md-table aligner) otherwise serves the pre-edit result and is
     // never asked again.
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-edit", "md", SAMPLE);
+    let (rpc, _incoming, _keep) = open_file!("tsq-edit", "md", SAMPLE);
     exec_lua(
         &rpc,
         r#"
@@ -746,7 +751,7 @@ async fn query_rows_agree_with_buffer_rows_past_a_lone_carriage_return() {
     // table reported over the line before its header). A `\r` is a character of its
     // line now, and the two agree.
     let doc = "x\na\rb\n\n| a | b |\n|---|---|\n| c | d |\n";
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-cr", "md", doc);
+    let (rpc, _incoming, _keep) = open_file!("tsq-cr", "md", doc);
     let (nodes, _) = query(&rpc, r#"0, "(pipe_table) @table""#).await.unwrap();
     assert_eq!(nodes, "table:3,0-6,0 pipe_table");
     let header = exec_lua(&rpc, "return btv.buf.lines(0, 3, 4)[1]").await;
@@ -759,7 +764,7 @@ async fn query_rows_stay_right_across_edits_around_a_carriage_return() {
     // tree-sitter applies them in its own: the two must count alike for the tree to
     // stay where the text is.
     let doc = "x\na\rb\n\n| a | b |\n|---|---|\n| c | d |\n";
-    let (rpc, _incoming, _guard, _keep) = open_file!("tsq-cr-edit", "md", doc);
+    let (rpc, _incoming, _keep) = open_file!("tsq-cr-edit", "md", doc);
     query(&rpc, r#"0, "(pipe_table) @table""#).await.unwrap();
     // A line above, then typing into the line holding the `\r`.
     exec_lua(&rpc, "btv.buf.set_lines(0, 0, 0, true, { 'new' })").await;

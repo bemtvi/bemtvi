@@ -245,6 +245,9 @@ fn a_deleted_file_reached_through_a_symlink_diffs_as_removals() {
     let outcome = bemtvi_git::run_git_job(&GitJob::DiffFile {
         path: link.to_string_lossy().into_owned(),
         file: link.join("keep.txt").to_string_lossy().into_owned(),
+        rev: None,
+        merge_base: false,
+        text: None,
     });
     match outcome {
         Ok(bemtvi_lua::GitValue::Diff {

@@ -93,6 +93,8 @@ impl EditHost {
                 let w = geom(params.first(), 80);
                 let h = geom(params.get(1), 24);
                 self.ui = Some((w, h));
+                // A fresh client reports its own focus; forget the previous one's.
+                self.ui_focused = None;
                 self.editor.resize(w, h);
                 // The third arg is a capabilities map the client reports about its
                 // terminal. Look up a boolean capability by key (absent ⇒ `false`).
@@ -218,6 +220,16 @@ impl EditHost {
                 // before `handle` paints the first frame — otherwise the marks
                 // wouldn't appear until the first keystroke.
                 self.run_pending();
+                Ok(Value::Nil)
+            }
+            // `btv_ui_focus(gained)`: the client's window gained (`true`) or lost
+            // (`false`) the focus. Fires `FocusGained` / `FocusLost` on a change.
+            "btv_ui_focus" => {
+                let gained = params
+                    .first()
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| "btv_ui_focus: expects a boolean (gained)".to_string())?;
+                self.set_ui_focus(gained);
                 Ok(Value::Nil)
             }
             "btv_ui_try_resize" => {

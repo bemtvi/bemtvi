@@ -11,7 +11,7 @@
 //! this crate is the native-only engine that turns a job into gix calls. It never
 //! runs in a serverless-web session — that rejects loud upstream (no in-browser git).
 //!
-//! The read verbs are `discover`/`head`/`show`/`diff_file`/`status`; the mutation /
+//! The read verbs are `discover`/`head`/`show`/`diff_file`/`status`/`blame`/`commit`; the mutation /
 //! network verbs are `clone`/`checkout`/`fetch`/`pull`/`submodule_update` — the
 //! plugin-manager backing. gix has no one-call `clone --filter` (partial clone — shallow
 //! `depth` substitutes), `submodule update`, or `reset --hard`, so those are hand-rolled
@@ -27,8 +27,11 @@ use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
-use bemtvi_lua::{GitError, GitHunk, GitJob, GitStatusEntry, GitValue};
+use bemtvi_lua::{
+    GitBlameEntry, GitCommitInfo, GitError, GitHunk, GitJob, GitStatusEntry, GitValue,
+};
 
 /// Run one [`GitJob`] against the on-disk repository discovered from its path.
 /// Pure and synchronous; every error is shaped into a `{ code, message }`
@@ -37,9 +40,35 @@ pub fn run_git_job(job: &GitJob) -> Result<GitValue, GitError> {
     match job {
         GitJob::Discover { path } => discover(path),
         GitJob::Head { path } => head(path),
-        GitJob::Show { file, rev } => show(file, rev),
-        GitJob::DiffFile { path, file } => diff_file(path, file),
-        GitJob::Status { path, ignored } => status(path, *ignored),
+        GitJob::Show {
+            file,
+            rev,
+            merge_base,
+        } => show(file, rev, *merge_base),
+        GitJob::DiffFile {
+            path,
+            file,
+            rev,
+            merge_base,
+            text,
+        } => diff_file(path, file, rev.as_deref(), *merge_base, text.as_deref()),
+        GitJob::Status {
+            path,
+            ignored,
+            untracked_all,
+            rev,
+            merge_base,
+            mtime,
+        } => status(
+            path,
+            *ignored,
+            *untracked_all,
+            rev.as_deref(),
+            *merge_base,
+            *mtime,
+        ),
+        GitJob::Blame { file, rev } => blame(file, rev.as_deref().unwrap_or("HEAD")),
+        GitJob::Commit { path, rev } => commit(path, rev),
         GitJob::Clone {
             url,
             dir,
@@ -89,18 +118,61 @@ fn egit(context: &str, e: impl std::fmt::Display) -> GitError {
 /// so does this, in memory and only when nothing is configured.
 fn open(path: &str) -> Result<gix::Repository, GitError> {
     let p = Path::new(path);
-    let from = if p.is_dir() {
+    // A bare relative name (`file.txt`) has the empty path as its parent: that is the
+    // current directory, not "no parent".
+    fn parent_of(q: &Path) -> Option<&Path> {
+        match q.parent() {
+            Some(par) if par.as_os_str().is_empty() => Some(Path::new(".")),
+            par => par,
+        }
+    }
+    let mut from = if p.is_dir() {
         p
     } else {
-        p.parent()
-            .filter(|par| !par.as_os_str().is_empty())
-            .unwrap_or(p)
+        parent_of(p).unwrap_or(p)
     };
+    // A new file in a directory that does not exist yet either (`:e new/dir/f.txt`) is
+    // still inside the repository: discover from its nearest existing ancestor. Only a
+    // named component is stepped over, as `canonicalize_existing_prefix` does: going up
+    // from a `..` would land somewhere the path does not mean.
+    while !from.is_dir() && from.file_name().is_some() {
+        match parent_of(from) {
+            Some(par) => from = par,
+            None => break,
+        }
+    }
     let mut repo = gix::discover(from)
         .map_err(|e| err("ENOREPO", format!("not a git repository ({path}): {e}")))?;
     repo.committer_or_set_generic_fallback()
         .map_err(|e| egit("committer identity", e))?;
     Ok(repo)
+}
+
+/// Open the repository whose worktree root is `dir` itself, for the mutation verbs.
+/// They reset and overwrite a worktree without looking for local changes (they serve
+/// the plugin manager's own clones), so walking up from `dir` as [`open`] does would
+/// aim them at whatever repository encloses it: a plugin directory whose `.git` is gone
+/// (a clone that died half way, a hand-deleted checkout) would turn `checkout(dir,
+/// "main")` into a hard reset of, say, a dotfiles repository at `$HOME`. A `dir` that is
+/// not a root rejects `ENOREPO`.
+fn open_root(dir: &str) -> Result<gix::Repository, GitError> {
+    let repo = open(dir)?;
+    let same = |root: &Path| match (std::fs::canonicalize(root), std::fs::canonicalize(dir)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if repo.workdir().is_some_and(same) {
+        return Ok(repo);
+    }
+    Err(err(
+        "ENOREPO",
+        format!(
+            "{dir} is not the root of a git repository{}",
+            repo.workdir()
+                .map(|w| format!(" (it is inside {})", w.display()))
+                .unwrap_or_default()
+        ),
+    ))
 }
 
 /// The worktree root (toplevel) of `repo`, or `EGIT` for a bare repo (no worktree).
@@ -418,37 +490,765 @@ fn head(path: &str) -> Result<GitValue, GitError> {
     })
 }
 
-fn show(file: &str, rev: &str) -> Result<GitValue, GitError> {
+fn show(file: &str, rev: &str, merge_base: bool) -> Result<GitValue, GitError> {
     let repo = open(file)?;
     let root = workdir(&repo)?;
     let rel = repo_relative(&root, file)?;
-    // Resolve `<rev>:<rel>` to a single object and read its bytes. rev_parse handles
-    // the `HEAD:path` navigation syntax; a missing path/rev is the common "no version
-    // at HEAD" case (new / untracked file) — a distinct ENOENT so the caller can tell
-    // it apart from a real git error.
-    let spec = format!("{rev}:{rel}");
-    let id = repo
-        .rev_parse_single(spec.as_str())
-        .map_err(|e| err("ENOENT", format!("no {rev} version of {rel}: {e}")))?;
-    let obj = id.object().map_err(|e| egit("read object", e))?;
-    let blob = obj
-        .peel_to_kind(gix::object::Kind::Blob)
-        .map_err(|e| err("ENOENT", format!("{rel} at {rev} is not a file: {e}")))?;
-    Ok(GitValue::Bytes(blob.data.clone()))
+    // The merge base of `rev` and HEAD, as a sha rev-parse reads back; it rejects
+    // ENOENT itself when there is none.
+    let base;
+    let rev = if merge_base {
+        base = match base_commit(&repo, rev, true)? {
+            Some(id) => id.to_string(),
+            None => return Err(err("ENOENT", format!("no merge base of {rev} and HEAD"))),
+        };
+        base.as_str()
+    } else {
+        rev
+    };
+    let id = blob_at_rev(&repo, rev, &rel)?;
+    let blob = repo.find_object(id).map_err(|e| egit("read blob", e))?;
+    Ok(GitValue::Bytes(blob.detach().data))
 }
 
-fn diff_file(path: &str, file: &str) -> Result<GitValue, GitError> {
+/// The blob of `rel` at `rev`, for [`show`]. The revision is resolved on its own and
+/// the path looked up in the tree it names, never joined into one `<rev>:<rel>` spec:
+/// a revision with a `:` of its own (`:/message`, `HEAD^{/fix: it}`) would swallow the
+/// path into its search text. The index forms are the exception, being specs of their
+/// own: `""` is `:<rel>` (stage 0) and `":N"` is `:N:<rel>` (a conflict stage). A
+/// revision that does not resolve, or has no file at `rel`, rejects `ENOENT`.
+fn blob_at_rev(repo: &gix::Repository, rev: &str, rel: &str) -> Result<gix::ObjectId, GitError> {
+    let no_version =
+        |e: &dyn std::fmt::Display| err("ENOENT", format!("no {rev} version of {rel}: {e}"));
+    let index_stage = rev.is_empty()
+        || (rev.len() == 2 && rev.starts_with(':') && matches!(rev.as_bytes()[1], b'0'..=b'3'));
+    if index_stage {
+        let spec = format!("{rev}:{rel}");
+        let id = repo
+            .rev_parse_single(spec.as_str())
+            .map_err(|e| no_version(&e))?;
+        let obj = id.object().map_err(|e| egit("read object", e))?;
+        if obj.kind != gix::object::Kind::Blob {
+            return Err(err("ENOENT", format!("{rel} at {rev} is not a file")));
+        }
+        return Ok(obj.id);
+    }
+    let tree = repo
+        .rev_parse_single(rev)
+        .map_err(|e| err("ENOENT", format!("unknown revision {rev}: {e}")))?
+        .object()
+        .map_err(|e| egit("read object", e))?
+        .peel_to_kind(gix::object::Kind::Tree)
+        .map_err(|e| err("ENOENT", format!("{rev} does not name a tree: {e}")))?
+        .into_tree();
+    let entry = tree
+        .lookup_entry_by_path(rel)
+        .map_err(|e| egit("read tree", e))?
+        .ok_or_else(|| no_version(&"not in that tree"))?;
+    if !entry.mode().is_blob_or_symlink() {
+        return Err(err("ENOENT", format!("{rel} at {rev} is not a file")));
+    }
+    Ok(entry.object_id())
+}
+
+/// `btv.git.blame` — who last changed each line of `file` as it is at `rev`. Follows
+/// renames (gix's default rewrite detection), so lines older than a `git mv` name the
+/// commit that wrote them, under their old path. A file with no version at `rev`
+/// rejects `ENOENT`, as `show` does.
+fn blame(file: &str, rev: &str) -> Result<GitValue, GitError> {
+    use gix::bstr::ByteSlice;
+    let repo = open(file)?;
+    let root = workdir(&repo)?;
+    let rel = repo_relative(&root, file)?;
+    let commit = resolve_commit(&repo, rev)?;
+    // The same "no such file at rev" answer `show` gives, before gix's own error (which
+    // doesn't tell a missing path from a real failure).
+    if blob_id_at(&repo, commit, &rel)?.is_none() {
+        return Err(err("ENOENT", format!("no {rev} version of {rel}")));
+    }
+    let options = gix::repository::blame_file::Options {
+        rewrites: Some(gix::diff::Rewrites::default()),
+        ..Default::default()
+    };
+    let outcome = repo
+        .blame_file(rel.as_bytes().as_bstr(), commit, options)
+        .map_err(|e| egit(&format!("blame {rel} at {rev}"), e))?;
+    let mut commits = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut previous: HashMap<(gix::ObjectId, String), Option<String>> = HashMap::new();
+    let mut entries = Vec::with_capacity(outcome.entries.len());
+    for e in &outcome.entries {
+        if seen.insert(e.commit_id) {
+            commits.push(commit_info(&repo, e.commit_id)?);
+        }
+        let file = e
+            .source_file_name
+            .as_ref()
+            .map_or_else(|| rel.clone(), |n| n.to_str_lossy().into_owned());
+        let previous_file = match previous.get(&(e.commit_id, file.clone())) {
+            Some(p) => p.clone(),
+            None => {
+                let p = previous_path(&repo, e.commit_id, &file)?;
+                previous.insert((e.commit_id, file.clone()), p.clone());
+                p
+            }
+        };
+        entries.push(GitBlameEntry {
+            start: e.start_in_blamed_file + 1,
+            count: e.len.get(),
+            orig_start: e.start_in_source_file + 1,
+            sha: e.commit_id.to_string(),
+            file,
+            previous_file,
+        });
+    }
+    Ok(GitValue::Blame {
+        text: outcome.blob,
+        entries,
+        commits,
+    })
+}
+
+/// Where `file` (a path in `commit`) was in `commit`'s first parent, git blame's
+/// `previous`: `file` itself when the parent has it, else the source of the rename that
+/// produced it, else `None` (the commit added it, or has no parent). Looking the path up
+/// in the parent's tree is cheap; only a commit that does not have it there pays for a
+/// tree diff with rename detection, and that is the commit that created the path.
+fn previous_path(
+    repo: &gix::Repository,
+    commit: gix::ObjectId,
+    file: &str,
+) -> Result<Option<String>, GitError> {
+    use gix::bstr::ByteSlice;
+    use gix::object::tree::diff::ChangeDetached;
+    let c = repo
+        .find_commit(commit)
+        .map_err(|e| egit("read commit", e))?;
+    let Some(parent) = c.parent_ids().next() else {
+        return Ok(None);
+    };
+    let parent_tree = repo
+        .find_commit(parent)
+        .map_err(|e| egit("read commit", e))?
+        .tree()
+        .map_err(|e| egit("read commit tree", e))?;
+    if parent_tree
+        .lookup_entry_by_path(file)
+        .map_err(|e| egit("read tree", e))?
+        .is_some()
+    {
+        return Ok(Some(file.to_string()));
+    }
+    let tree = c.tree().map_err(|e| egit("read commit tree", e))?;
+    let mut options = gix::diff::Options::default();
+    options.track_rewrites(Some(gix::diff::Rewrites::default()));
+    let changes = repo
+        .diff_tree_to_tree(&parent_tree, &tree, options)
+        .map_err(|e| egit("diff against the parent", e))?;
+    Ok(changes.into_iter().find_map(|ch| match ch {
+        ChangeDetached::Rewrite {
+            source_location,
+            location,
+            ..
+        } if location == file.as_bytes().as_bstr() => {
+            Some(source_location.to_str_lossy().into_owned())
+        }
+        _ => None,
+    }))
+}
+
+/// `btv.git.commit` — `rev`'s commit metadata. `rev` is anything rev-parse takes that
+/// peels to a commit (a sha, a branch, `HEAD~2`); one that doesn't rejects `ENOENT`.
+fn commit(path: &str, rev: &str) -> Result<GitValue, GitError> {
+    let repo = open(path)?;
+    let id = resolve_commit(&repo, rev)?;
+    Ok(GitValue::Commit(commit_info(&repo, id)?))
+}
+
+/// A commit's metadata as [`GitCommitInfo`]. Names and messages are decoded lossily: a
+/// commit in a legacy encoding still shows, with replacement characters.
+fn commit_info(repo: &gix::Repository, id: gix::ObjectId) -> Result<GitCommitInfo, GitError> {
+    let c = repo.find_commit(id).map_err(|e| egit("read commit", e))?;
+    let author = c.author().map_err(|e| egit("read commit author", e))?;
+    let time = author
+        .time()
+        .map_err(|e| egit("read commit time", e))?
+        .seconds;
+    let message = c.message_raw_sloppy().to_string();
+    let summary = c
+        .message()
+        .map(|m| m.summary().to_string())
+        .unwrap_or_else(|_| message.lines().next().unwrap_or("").to_string());
+    Ok(GitCommitInfo {
+        sha: id.to_string(),
+        parents: c.parent_ids().map(|p| p.to_string()).collect(),
+        author: author.name.to_string().trim().to_string(),
+        email: author.email.to_string().trim().to_string(),
+        time,
+        summary,
+        message,
+    })
+}
+
+/// `btv.git.diff_file` — `file` against its blob at `rev` (default `HEAD`), or at the
+/// merge base of `rev` and `HEAD` with `merge_base`. The new side is `text` when given
+/// (a caller diffing an unsaved buffer), else the worktree bytes.
+///
+/// Binary content is not line-diffed, as `git diff` does not: see [`GitValue::Diff`]'s
+/// `binary`. A side over `core.bigFileThreshold` is decided on its size and hash alone,
+/// so neither is loaded whole, unless the `diff` attribute forces a text diff or the
+/// path has a filter driver (git-lfs stores a small pointer for a big file, and only
+/// running the clean filter on the worktree file shows the two are the same).
+fn diff_file(
+    path: &str,
+    file: &str,
+    rev: Option<&str>,
+    merge_base: bool,
+    text: Option<&[u8]>,
+) -> Result<GitValue, GitError> {
     let repo = open(path)?;
     let root = workdir(&repo)?;
     let rel = repo_relative(&root, file)?;
+    let index = index_for_diff(&repo)?;
+    let attrs = diff_attributes(&repo, &index, &rel)?;
+    let threshold = repo
+        .big_file_threshold()
+        .map_err(|e| egit("core.bigFileThreshold", e))?;
 
-    // The HEAD blob for this path (empty when the file is new / untracked at HEAD — an
-    // all-additions diff), and the current worktree bytes (empty when the file was
-    // deleted — an all-removals diff).
-    let old = head_blob(&repo, &rel);
-    let new = std::fs::read(join(&root, &rel)).unwrap_or_default();
+    // The base blob for this path (none when the file is absent at the base — an
+    // all-additions diff).
+    let old_id = match base_commit(&repo, rev.unwrap_or("HEAD"), merge_base)? {
+        Some(commit) => blob_id_at(&repo, commit, &rel)?,
+        None => None,
+    };
+    let old_size = match old_id {
+        Some(id) => repo
+            .find_header(id)
+            .map_err(|e| egit("read blob header", e))?
+            .size(),
+        None => 0,
+    };
+    // The new side's size, before anything is read. Only a file that is not there
+    // reads as empty (an all-removals diff); one that is there but is not a regular file
+    // rejects: a directory or a device has no content to compare, and opening a FIFO
+    // waits for a writer that may never come, holding a blocking-pool thread forever.
+    let disk = join(&root, &rel);
+    let new_size = match text {
+        Some(t) => t.len() as u64,
+        None => match std::fs::metadata(&disk) {
+            Ok(m) if m.is_file() => m.len(),
+            Ok(_) => return Err(err("EIO", format!("read {file}: not a regular file"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(err("EIO", format!("read {file}: {e}"))),
+        },
+    };
 
-    Ok(diff_counts(&old, &new))
+    // Over the threshold a side is binary whether the attribute says so (`binary`,
+    // `-diff`: the `*.psd` case the threshold is for) or the content is left to decide;
+    // only `diff` set forces the text diff that needs the bytes.
+    if attrs.diff != Some(true) && !attrs.filter && old_size.max(new_size) > threshold {
+        let differs = match old_id {
+            None => true,
+            Some(_) if old_size != new_size => true,
+            Some(id) => {
+                let kind = repo.object_hash();
+                let new_id = match text {
+                    Some(t) => gix::objs::compute_hash(kind, gix::object::Kind::Blob, t),
+                    None => {
+                        let mut f = std::fs::File::open(&disk)
+                            .map_err(|e| err("EIO", format!("read {file}: {e}")))?;
+                        gix::objs::compute_stream_hash(
+                            kind,
+                            gix::object::Kind::Blob,
+                            &mut f,
+                            new_size,
+                            &mut gix::progress::Discard,
+                            &AtomicBool::new(false),
+                        )
+                    }
+                }
+                .map_err(|e| err("EIO", format!("hash {file}: {e}")))?;
+                new_id != id
+            }
+        };
+        let mut value = binary_diff(differs);
+        if let GitValue::Diff {
+            ignored, untracked, ..
+        } = &mut value
+        {
+            (*ignored, *untracked) = tracking(&repo, &index, &rel)?;
+        }
+        return Ok(value);
+    }
+
+    let old = match old_id {
+        Some(id) => {
+            repo.find_object(id)
+                .map_err(|e| egit("read blob", e))?
+                .detach()
+                .data
+        }
+        None => Vec::new(),
+    };
+    let on_disk;
+    let new: &[u8] = match text {
+        Some(t) => t,
+        None => {
+            on_disk = match std::fs::read(&disk) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(e) => return Err(err("EIO", format!("read {file}: {e}"))),
+            };
+            &on_disk
+        }
+    };
+
+    // The new side is worktree content, so it goes through the repository's to-git
+    // conversion before it is compared with a blob, as `git diff` does. Without it a CRLF
+    // checkout of an LF blob (Git for Windows' default) reads as every line changed.
+    let (new, notice) = convert_to_git(&repo, &index, &rel, new, text.is_some())?;
+
+    // git's rule: the `diff` attribute decides; unspecified, a side is binary when it is
+    // over the threshold (after the filter, here) or has a NUL in its first 8000 bytes.
+    let is_binary = |b: &[u8]| b.len() as u64 > threshold || b[..b.len().min(8000)].contains(&0);
+    let binary = match attrs.diff {
+        Some(text) => !text,
+        None => is_binary(&old) || is_binary(&new),
+    };
+    let mut value = if binary {
+        binary_diff(old != *new)
+    } else {
+        diff_counts(&old, &new)
+    };
+    if let GitValue::Diff {
+        ignored,
+        untracked,
+        notice: slot,
+        ..
+    } = &mut value
+    {
+        (*ignored, *untracked) = tracking(&repo, &index, &rel)?;
+        *slot = notice;
+    }
+    Ok(value)
+}
+
+/// The attributes that decide how [`diff_file`] compares a path: `diff` (`Some(false)`
+/// when unset, as `-diff` and the `binary` macro do; `Some(true)` when set; `None`
+/// unspecified or naming a diff driver, which leaves it to the content) and whether
+/// `filter` names a driver.
+struct DiffAttributes {
+    diff: Option<bool>,
+    filter: bool,
+}
+
+fn diff_attributes(
+    repo: &gix::Repository,
+    index: &gix::index::State,
+    rel: &str,
+) -> Result<DiffAttributes, GitError> {
+    use gix::attrs::StateRef;
+    let mut stack = repo
+        .attributes_only(
+            index,
+            gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
+        )
+        .map_err(|e| egit("attributes", e))?;
+    let mut out = stack.selected_attribute_matches(["diff", "filter"]);
+    stack
+        .at_path(rel, Some(gix::index::entry::Mode::FILE))
+        .map_err(|e| egit("attributes", e))?
+        .matching_attributes(&mut out);
+    let mut attrs = DiffAttributes {
+        diff: None,
+        filter: false,
+    };
+    for m in out.iter_selected() {
+        match (m.assignment.name.as_str(), m.assignment.state) {
+            ("diff", StateRef::Set) => attrs.diff = Some(true),
+            ("diff", StateRef::Unset) => attrs.diff = Some(false),
+            ("filter", StateRef::Value(_)) => attrs.filter = true,
+            _ => {}
+        }
+    }
+    Ok(attrs)
+}
+
+/// The [`GitValue::Diff`] of two binary sides: no hunks or counts, `binary` set when
+/// they differ (git prints nothing for identical ones).
+fn binary_diff(differs: bool) -> GitValue {
+    GitValue::Diff {
+        added: 0,
+        changed: 0,
+        removed: 0,
+        hunks: Vec::new(),
+        ignored: false,
+        untracked: false,
+        notice: None,
+        binary: differs,
+    }
+}
+
+/// `src` (worktree content of `rel`) as git would store it: the built-in conversions
+/// (`core.autocrlf` / `eol` / `text`, `ident`, `working-tree-encoding`) and, unless
+/// `skip_drivers`, the clean side of the external filter driver the path's `filter`
+/// attribute names.
+///
+/// `skip_drivers` is set for caller-supplied text (a buffer, re-diffed on every edit).
+/// Running an external driver there would spawn a process per keystroke, and git-lfs'
+/// clean writes a full copy of the content into `.git/lfs/objects` each time. So the
+/// driver is not run, and the returned notice says so: the diff then compares the
+/// unfiltered text with the stored blob, which for git-lfs is a pointer file.
+///
+/// An untrusted repository (see [`skipped_filters_notice`]) has its own config dropped
+/// by gix, so none of its drivers can run either way; when the path names one of them,
+/// the notice says that instead.
+fn convert_to_git<'a>(
+    repo: &gix::Repository,
+    index: &gix::index::State,
+    rel: &str,
+    src: &'a [u8],
+    skip_drivers: bool,
+) -> Result<(std::borrow::Cow<'a, [u8]>, Option<String>), GitError> {
+    use gix::bstr::{BString, ByteSlice};
+    use gix::objs::Find as _;
+    use std::io::Read as _;
+
+    let attrs = repo
+        .attributes_only(
+            index,
+            gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
+        )
+        .map_err(|e| egit("attributes", e))?;
+    let (mut pipeline, mut stack) = gix::filter::Pipeline::new(repo, attrs.detach())
+        .map_err(|e| egit("filter pipeline", e))?
+        .into_parts();
+    // `git diff` downgrades `core.safecrlf=true` to a warning (diff.c): a diff never
+    // fails because the conversion would not round-trip, it just compares.
+    pipeline.options_mut().crlf_roundtrip_check =
+        gix::filter::plumbing::pipeline::CrlfRoundTripCheck::Skip;
+    // The drivers that would run on the to-git side: one with only a `smudge` never
+    // does, so skipping it skips nothing.
+    let configured: Vec<BString> = pipeline
+        .options_mut()
+        .drivers
+        .iter()
+        .filter(|d| d.clean.is_some() || d.process.is_some())
+        .map(|d| d.name.clone())
+        .collect();
+    if skip_drivers {
+        pipeline.options_mut().drivers.clear();
+    }
+    let path = Path::new(rel);
+    let entry = stack
+        .at_path(path, None, &repo.objects)
+        .map_err(|e| egit("attributes", e))?;
+    let mut filter: Option<BString> = None;
+    let mut converted = pipeline
+        .convert_to_git(
+            src,
+            path,
+            &mut |_, attrs| {
+                entry.matching_attributes(attrs);
+                filter = attrs
+                    .iter_selected()
+                    .find(|m| m.assignment.name.as_str() == "filter")
+                    .and_then(|m| m.assignment.state.as_bstr().map(ToOwned::to_owned));
+            },
+            // `core.autocrlf` leaves CRLF alone when the indexed blob already holds it.
+            &mut |buf| {
+                let Some(e) = index.entry_by_path(rel.as_bytes().as_bstr()) else {
+                    return Ok(None);
+                };
+                let obj = repo.objects.try_find(&e.id, buf)?;
+                Ok(obj
+                    .filter(|o| o.kind == gix::object::Kind::Blob)
+                    .map(|_| ()))
+            },
+        )
+        .map_err(|e| egit("convert to git", e))?;
+    let out = if converted.is_changed() {
+        let mut buf = Vec::with_capacity(src.len());
+        converted
+            .read_to_end(&mut buf)
+            .map_err(|e| egit("convert to git", e))?;
+        std::borrow::Cow::Owned(buf)
+    } else {
+        std::borrow::Cow::Borrowed(src)
+    };
+    drop(converted);
+
+    // Worded per repository / per driver, not per file, so a caller that tells the
+    // user once per message (`btv.git` does) says it once, not for every file.
+    let notice = filter.and_then(|name| {
+        let name = name.to_str_lossy().into_owned();
+        // A driver a trusted config defines (the user's own, as `git lfs install`
+        // writes) runs on disk even when an untrusted repository names it too.
+        if configured.iter().any(|c| c.as_bstr() == name.as_str()) {
+            skip_drivers.then(|| {
+                format!(
+                    "git: the filter driver {name} is not run on unsaved text, so the files \
+                     it filters are compared unfiltered"
+                )
+            })
+        } else if untrusted_filter_drivers(repo).contains(&name) {
+            skipped_filters_notice(repo)
+        } else {
+            None
+        }
+    });
+    Ok((out, notice))
+}
+
+/// The most recently loaded index of each repository, reused while the file is
+/// unchanged. `diff_file` runs for every shown buffer after each pause in typing, and
+/// reading the index (decode plus checksum) is most of its cost: about 34 ms for a
+/// 5000-file index in a debug build, against about 5 ms for everything else. The diff
+/// itself only needs the index for a few lookups. A hit shares the cached index (an
+/// `Arc`), so a monorepo's index is neither copied per call nor under the lock.
+///
+/// Invalidation: git and gix never rewrite an index in place; they write `index.lock`
+/// and rename it over, so every update gives the file a new inode, and with it a new
+/// change time. The stamp holds the size, the modification time, the trailing checksum
+/// (a hash of the whole content, so a rewrite that keeps the size and lands within the
+/// clock's granularity still differs; Windows has no inode or change time to catch
+/// that) and, on Unix, the device, inode and change time. The stamp is taken before the
+/// read, so a replace racing the read leaves a stamp older than the content, which only
+/// costs one more read next time. At most [`INDEX_CACHE_LEN`] repositories are kept.
+fn index_for_diff(repo: &gix::Repository) -> Result<Arc<gix::worktree::Index>, GitError> {
+    use std::sync::{Mutex, OnceLock};
+    type Cache = Vec<(PathBuf, IndexStamp, Arc<gix::worktree::Index>)>;
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let path = repo.index_path();
+    let Some(stamp) = index_stamp(&path, repo.object_hash().len_in_bytes()) else {
+        // No index file (a fresh repository): the empty index, nothing to cache.
+        return repo
+            .index_or_empty()
+            .map(Arc::new)
+            .map_err(|e| egit("open index", e));
+    };
+    let cache = CACHE.get_or_init(Default::default);
+    let hit = cache
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .find(|(p, s, _)| *p == path && *s == stamp)
+        .map(|(_, _, index)| Arc::clone(index));
+    if let Some(hit) = hit {
+        return Ok(hit);
+    }
+    let index = Arc::new(repo.index_or_empty().map_err(|e| egit("open index", e))?);
+    let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
+    cache.retain(|(p, _, _)| *p != path);
+    if cache.len() >= INDEX_CACHE_LEN {
+        cache.remove(0);
+    }
+    cache.push((path, stamp, Arc::clone(&index)));
+    Ok(index)
+}
+
+/// How many repositories' indexes [`index_for_diff`] keeps.
+const INDEX_CACHE_LEN: usize = 4;
+
+/// What identifies one version of an index file; see [`index_for_diff`].
+#[derive(PartialEq, Eq)]
+struct IndexStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    checksum: Vec<u8>,
+    #[cfg(unix)]
+    unix: (u64, u64, i64, i64),
+}
+
+/// The [`IndexStamp`] of the file at `path`, whose trailing checksum is `hash_len`
+/// bytes, or `None` when it cannot be read.
+fn index_stamp(path: &Path, hash_len: usize) -> Option<IndexStamp> {
+    use std::io::{Read as _, Seek as _};
+    let mut file = std::fs::File::open(path).ok()?;
+    let m = file.metadata().ok()?;
+    let mut checksum = vec![0; hash_len];
+    if m.len() >= hash_len as u64 {
+        file.seek(std::io::SeekFrom::End(-(hash_len as i64))).ok()?;
+        file.read_exact(&mut checksum).ok()?;
+    }
+    Some(IndexStamp {
+        len: m.len(),
+        modified: m.modified().ok(),
+        checksum,
+        #[cfg(unix)]
+        unix: {
+            use std::os::unix::fs::MetadataExt;
+            (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
+        },
+    })
+}
+
+/// `(ignored, untracked)` for `rel`: git-ignored (see [`is_ignored`]), or untracked,
+/// not in the index and not ignored (`git status`'s `??`). At most one is set.
+fn tracking(
+    repo: &gix::Repository,
+    index: &gix::index::State,
+    rel: &str,
+) -> Result<(bool, bool), GitError> {
+    use gix::bstr::ByteSlice;
+    if index.entry_by_path(rel.as_bytes().as_bstr()).is_some() {
+        return Ok((false, false));
+    }
+    let ignored = is_ignored(repo, index, rel)?;
+    Ok((ignored, !ignored))
+}
+
+/// Whether `rel` is a git-ignored path: untracked, and excluded by the repository's
+/// ignore rules (`.gitignore` files, `.git/info/exclude`, `core.excludesFile`) either
+/// itself or through one of its directories. A tracked file is never ignored, whatever
+/// the rules say, as git has it.
+fn is_ignored(
+    repo: &gix::Repository,
+    index: &gix::index::State,
+    rel: &str,
+) -> Result<bool, GitError> {
+    use gix::bstr::ByteSlice;
+    if index.entry_by_path(rel.as_bytes().as_bstr()).is_some() {
+        return Ok(false);
+    }
+    let mut excludes = repo
+        .excludes(index, None, Default::default())
+        .map_err(|e| egit("ignore rules", e))?;
+    // Each directory on the way down, then the file: `target/` excludes everything
+    // beneath it without naming any of it.
+    let parts: Vec<&str> = rel.split('/').collect();
+    for depth in 1..=parts.len() {
+        let path = parts[..depth].join("/");
+        let mode = if depth == parts.len() {
+            gix::index::entry::Mode::FILE
+        } else {
+            gix::index::entry::Mode::DIR
+        };
+        let platform = excludes
+            .at_entry(path.as_str(), Some(mode))
+            .map_err(|e| egit("ignore rules", e))?;
+        if platform.is_excluded() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Resolve `rev` to the commit a diff compares against. `None` only for `HEAD` in a
+/// repository with no commits yet (the base is then empty, as `git diff` treats it);
+/// any other revision that does not resolve rejects `ENOENT` naming it, so a mistyped
+/// base fails loud instead of reading as "everything is new".
+///
+/// With `merge_base`, the base is instead the best common ancestor of `rev` and `HEAD`
+/// (what `git diff rev...` compares against), so commits that landed on `rev` after the
+/// current branch forked do not read as reverse changes. No common ancestor, or a `HEAD`
+/// with no commits, rejects `ENOENT`.
+fn base_commit(
+    repo: &gix::Repository,
+    rev: &str,
+    merge_base: bool,
+) -> Result<Option<gix::ObjectId>, GitError> {
+    let unborn = repo.head().map(|h| h.is_unborn()).unwrap_or(false);
+    if rev == "HEAD" && unborn && !merge_base {
+        return Ok(None);
+    }
+    let commit = resolve_commit(repo, rev)?;
+    if !merge_base {
+        return Ok(Some(commit));
+    }
+    if unborn {
+        return Err(err(
+            "ENOENT",
+            format!("no merge base of {rev} and HEAD: HEAD has no commits yet"),
+        ));
+    }
+    let head = resolve_commit(repo, "HEAD")?;
+    if let Some(base) = cached_merge_base(repo, commit, head) {
+        return Ok(Some(base));
+    }
+    let base = repo
+        .merge_base(commit, head)
+        .map_err(|e| egit("merge base", e))?
+        .ok_or_else(|| {
+            err(
+                "ENOENT",
+                format!("no merge base of {rev} and HEAD: they share no history"),
+            )
+        })?
+        .detach();
+    remember_merge_base(repo, commit, head, base);
+    Ok(Some(base))
+}
+
+/// Merge bases found by [`base_commit`], by repository and the two commits. Finding one
+/// walks history back from both tips to the fork point, about 90 ms in a debug build
+/// for two branches 2000 commits apart, and `diff_file` with `merge_base` asks again for
+/// every shown buffer after each pause in typing. The answer for two given commits
+/// never changes, so a moved branch or `HEAD` is simply a new key. Only a found base is
+/// kept: a shallow clone that has no common ancestor yet may find one after a fetch
+/// deepens it.
+type MergeBaseCache = Vec<((PathBuf, gix::ObjectId, gix::ObjectId), gix::ObjectId)>;
+
+fn merge_base_cache() -> std::sync::MutexGuard<'static, MergeBaseCache> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<MergeBaseCache>> = OnceLock::new();
+    CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
+/// How many merge bases [`merge_base_cache`] keeps.
+const MERGE_BASE_CACHE_LEN: usize = 16;
+
+fn cached_merge_base(
+    repo: &gix::Repository,
+    a: gix::ObjectId,
+    b: gix::ObjectId,
+) -> Option<gix::ObjectId> {
+    let key = (repo.common_dir().to_path_buf(), a, b);
+    merge_base_cache()
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, base)| *base)
+}
+
+fn remember_merge_base(
+    repo: &gix::Repository,
+    a: gix::ObjectId,
+    b: gix::ObjectId,
+    base: gix::ObjectId,
+) {
+    let key = (repo.common_dir().to_path_buf(), a, b);
+    let mut cache = merge_base_cache();
+    cache.retain(|(k, _)| *k != key);
+    if cache.len() >= MERGE_BASE_CACHE_LEN {
+        cache.remove(0);
+    }
+    cache.push((key, base));
+}
+
+/// `rev` resolved and peeled to a commit, rejecting `ENOENT` naming it otherwise.
+fn resolve_commit(repo: &gix::Repository, rev: &str) -> Result<gix::ObjectId, GitError> {
+    let id = repo
+        .rev_parse_single(rev)
+        .map_err(|e| err("ENOENT", format!("unknown revision {rev}: {e}")))?;
+    let commit = id
+        .object()
+        .map_err(|e| egit("read object", e))?
+        .peel_to_kind(gix::object::Kind::Commit)
+        .map_err(|e| err("ENOENT", format!("{rev} is not a commit: {e}")))?;
+    Ok(commit.id)
+}
+
+/// The tree `commit` points at.
+fn commit_tree(repo: &gix::Repository, commit: gix::ObjectId) -> Result<gix::ObjectId, GitError> {
+    let c = repo
+        .find_commit(commit)
+        .map_err(|e| egit("read commit", e))?;
+    c.tree_id()
+        .map(|t| t.detach())
+        .map_err(|e| egit("read commit tree", e))
 }
 
 /// `btv.git.status` — the working-tree status as ONE porcelain-`XY` entry PER PATH.
@@ -470,29 +1270,192 @@ fn diff_file(path: &str, file: &str) -> Result<GitValue, GitError> {
 /// ignored directory. `CollapseDirectory` keeps the *result* small — a wholly-ignored
 /// directory is reported as itself rather than as each file beneath it — which is what
 /// makes this affordable for a file tree that refreshes on every write.
-fn status(path: &str, ignored: bool) -> Result<GitValue, GitError> {
+///
+/// `untracked_all` lists every untracked file on its own instead of collapsing a wholly
+/// untracked directory into one entry (git's `-uall`). `rev` moves the base of the index
+/// column from `HEAD` to that revision's tree, so the result answers "what differs from
+/// `rev`" (an unresolvable `rev` rejects `ENOENT`). With `merge_base`, the base is the
+/// merge base of `rev` and `HEAD` instead (see [`base_commit`]).
+fn status(
+    path: &str,
+    ignored: bool,
+    untracked_all: bool,
+    rev: Option<&str>,
+    merge_base: bool,
+    mtime: bool,
+) -> Result<GitValue, GitError> {
     let repo = open(path)?;
     let notice = skipped_filters_notice(&repo);
+    let head_tree = if rev.is_some() || merge_base {
+        match base_commit(&repo, rev.unwrap_or("HEAD"), merge_base)? {
+            Some(commit) => Some(commit_tree(&repo, commit)?),
+            None => None,
+        }
+    } else {
+        None
+    };
+    let (mut entries, conflicted) =
+        status_pass(&repo, ignored, untracked_all, head_tree, Vec::new())?;
+    if !conflicted.is_empty() {
+        // An unmerged path with no "ours" stage (`DD`, `UA`, `DU`) is a file the dirwalk
+        // finds on disk without a matching index entry, so gix also reports it untracked.
+        // git does not: the path is in the index, unmerged. Drop that duplicate.
+        entries.retain(|e| !(is_untracked_or_ignored(e) && conflicted.contains(&e.path)));
+        // When nothing else in its directory is tracked, gix collapses that directory
+        // into one untracked (or ignored) entry, which claims the unmerged file too.
+        // Such a directory is listed again file by file, without the unmerged paths,
+        // and (unless `untracked_all`) each file collapses back to its outermost
+        // directory below the collapsed one that holds nothing in the index, which is
+        // where git would have stopped.
+        let mut index = None;
+        let mut i = 0;
+        while i < entries.len() {
+            let e = &entries[i];
+            let dir = format!("{}/", e.path);
+            if !is_untracked_or_ignored(e) || !conflicted.iter().any(|c| c.starts_with(&dir)) {
+                i += 1;
+                continue;
+            }
+            let kind = e.index.clone();
+            let files = status_pass(&repo, ignored, true, head_tree, vec![dir.as_str().into()])?.0;
+            let index = match &mut index {
+                Some(index) => index,
+                None => index.insert(repo.index_or_empty().map_err(|e| egit("open index", e))?),
+            };
+            let mut inner: Vec<GitStatusEntry> = Vec::new();
+            // A set, not a scan of `inner`: the directory can hold thousands of files.
+            let mut kept: std::collections::HashSet<String> = Default::default();
+            for mut n in files {
+                if n.index != kind
+                    || !is_untracked_or_ignored(&n)
+                    || !n.path.starts_with(&dir)
+                    || conflicted.contains(&n.path)
+                {
+                    continue;
+                }
+                if !untracked_all {
+                    if let Some(outer) = outermost_unindexed_dir(index, &dir, &n.path) {
+                        n.path = outer;
+                    }
+                }
+                if kept.insert(n.path.clone()) {
+                    inner.push(n);
+                }
+            }
+            let len = inner.len();
+            entries.splice(i..=i, inner);
+            i += len;
+        }
+    }
+    if mtime {
+        // One `lstat` per untracked entry, here in the one off-tick op, so a caller
+        // listing thousands of new files does not stat each in a round trip of its own.
+        let root = workdir(&repo)?;
+        for e in entries
+            .iter_mut()
+            .filter(|e| e.index == "?" && e.worktree == "?")
+        {
+            let Ok(meta) = std::fs::symlink_metadata(join(&root, &e.path)) else {
+                continue; // gone since the walk
+            };
+            let ft = meta.file_type();
+            e.kind = Some(
+                if ft.is_symlink() {
+                    "link"
+                } else if ft.is_dir() {
+                    "directory"
+                } else if ft.is_file() {
+                    "file"
+                } else {
+                    "other"
+                }
+                .to_string(),
+            );
+            e.mtime = meta
+                .modified()
+                .ok()
+                .map(|t| match t.duration_since(std::time::UNIX_EPOCH) {
+                    Ok(d) => d.as_secs_f64(),
+                    Err(before) => -before.duration().as_secs_f64(),
+                });
+        }
+    }
+    Ok(GitValue::Status {
+        dirty: !entries.is_empty(),
+        entries,
+        notice,
+    })
+}
+
+/// The outermost directory of `path` below `dir` (which ends in `/`) with no index
+/// entry beneath it, or `None` when every directory down to `path`'s has one.
+fn outermost_unindexed_dir(index: &gix::index::State, dir: &str, path: &str) -> Option<String> {
+    use gix::bstr::ByteSlice;
+    let rest = &path[dir.len()..];
+    let mut end = dir.len();
+    for part in rest
+        .split('/')
+        .take(rest.split('/').count().saturating_sub(1))
+    {
+        end += part.len() + 1;
+        let prefix = &path[..end];
+        if index
+            .prefixed_entries_range(prefix.as_bytes().as_bstr())
+            .is_none()
+        {
+            return Some(path[..end - 1].to_owned());
+        }
+    }
+    None
+}
+
+/// One status walk of `repo` limited to `patterns` (all of it when empty), folded to
+/// one entry per path (see [`status`]), and the unmerged paths it met.
+fn status_pass(
+    repo: &gix::Repository,
+    ignored: bool,
+    untracked_all: bool,
+    head_tree: Option<gix::ObjectId>,
+    patterns: Vec<gix::bstr::BString>,
+) -> Result<(Vec<GitStatusEntry>, std::collections::HashSet<String>), GitError> {
     let mut platform = repo
         .status(gix::progress::Discard)
         .map_err(|e| egit("status", e))?
         .index_worktree_rewrites(Some(gix::diff::Rewrites::default()));
+    if untracked_all {
+        platform = platform.untracked_files(gix::status::UntrackedFiles::Files);
+    }
+    if let Some(tree) = head_tree {
+        platform = platform.head_tree(tree);
+    }
     if ignored {
         platform = platform.dirwalk_options(|opts| {
             opts.emit_ignored(Some(gix::dir::walk::EmissionMode::CollapseDirectory))
         });
     }
-    let iter = platform.into_iter(None).map_err(|e| egit("status", e))?;
+    let iter = platform
+        .into_iter(patterns)
+        .map_err(|e| egit("status", e))?;
 
-    // Fold by path, preserving first-seen order (`at[path]` indexes into `entries`).
+    // Fold by path, preserving first-seen order (`at[(path, untracked)]` indexes into
+    // `entries`). An untracked or ignored entry (`??` / `!!`) is keyed apart from the
+    // path's tracked entry and never folds into it: the only tracked state it can meet
+    // is a staged deletion (`git rm --cached`, the file still on disk), which
+    // `git status --porcelain` lists as two lines, `D ` and `??`.
     let mut entries: Vec<GitStatusEntry> = Vec::new();
-    let mut at: HashMap<String, usize> = HashMap::new();
+    let mut at: HashMap<(String, bool), usize> = HashMap::new();
+    let mut conflicted: std::collections::HashSet<String> = Default::default();
     for item in iter {
         let item = item.map_err(|e| egit("status", e))?;
         let Some(entry) = status_entry(&item) else {
             continue;
         };
-        match at.get(&entry.path) {
+        // One item fills both columns only for `??`, `!!` and an unmerged path.
+        if entry.index != " " && entry.worktree != " " && !is_untracked_or_ignored(&entry) {
+            conflicted.insert(entry.path.clone());
+        }
+        let key = (entry.path.clone(), is_untracked_or_ignored(&entry));
+        match at.get(&key) {
             Some(&i) => {
                 // Merge: a field is only meaningful when set, so an unmodified `" "`
                 // column (or an empty `orig_path`) from this item never overwrites
@@ -511,16 +1474,12 @@ fn status(path: &str, ignored: bool) -> Result<GitValue, GitError> {
                 }
             }
             None => {
-                at.insert(entry.path.clone(), entries.len());
+                at.insert(key, entries.len());
                 entries.push(entry);
             }
         }
     }
-    Ok(GitValue::Status {
-        dirty: !entries.is_empty(),
-        entries,
-        notice,
-    })
+    Ok((entries, conflicted))
 }
 
 /// The filter drivers (`filter.<name>.clean` / `smudge` / `process`) that `repo`'s own
@@ -532,8 +1491,24 @@ fn status(path: &str, ignored: bool) -> Result<GitValue, GitError> {
 /// a repository that relies on them, so it is reported rather than silent: the message
 /// names the repository and the skipped drivers. `None` for a trusted repository.
 fn skipped_filters_notice(repo: &gix::Repository) -> Option<String> {
-    if repo.git_dir_trust() == gix::sec::Trust::Full {
+    let names = untrusted_filter_drivers(repo);
+    if names.is_empty() {
         return None;
+    }
+    let place = repo.workdir().unwrap_or_else(|| repo.git_dir());
+    Some(format!(
+        "git: {} is not trusted (not owned by you, and not in safe.directory), so its \
+         filter driver(s) {} were not run; files are compared unfiltered",
+        place.display(),
+        names.join(", ")
+    ))
+}
+
+/// The names of the filter drivers `repo`'s own config defines that gix will not run,
+/// sorted; empty for a trusted repository. See [`skipped_filters_notice`].
+fn untrusted_filter_drivers(repo: &gix::Repository) -> Vec<String> {
+    if repo.git_dir_trust() == gix::sec::Trust::Full {
+        return Vec::new();
     }
     let config = repo.config_snapshot();
     let mut names: Vec<String> = config
@@ -549,18 +1524,9 @@ fn skipped_filters_notice(repo: &gix::Repository) -> Option<String> {
         })
         .filter_map(|s| s.header().subsection_name().map(|n| n.to_string()))
         .collect();
-    if names.is_empty() {
-        return None;
-    }
     names.sort();
     names.dedup();
-    let place = repo.workdir().unwrap_or_else(|| repo.git_dir());
-    Some(format!(
-        "git: {} is not trusted (not owned by you, and not in safe.directory), so its \
-         filter driver(s) {} were not run; status compares the files unfiltered",
-        place.display(),
-        names.join(", ")
-    ))
+    names
 }
 
 // ----- mutation / network verbs ----------------------------------------------
@@ -628,7 +1594,7 @@ fn checkout(dir: &str, rev: &str, detach: bool) -> Result<GitValue, GitError> {
         // worktree at its tip — `git checkout <branch>`. This is the mode that makes a
         // detached (commit-pinned) checkout movable again, since `pull` fast-forwards the
         // current *branch* and refuses to run on a bare commit.
-        let mut repo = open(dir)?;
+        let mut repo = open_root(dir)?;
         let (branch_ref, id) = resolve_local_branch(&mut repo, rev)?;
         let tree_id = repo
             .find_object(id)
@@ -640,7 +1606,7 @@ fn checkout(dir: &str, rev: &str, detach: bool) -> Result<GitValue, GitError> {
         attach_head(&repo, &branch_ref)?;
         return Ok(GitValue::Nil);
     }
-    let repo = open(dir)?;
+    let repo = open_root(dir)?;
     let id = repo
         .rev_parse_single(rev)
         .map_err(|e| err("ENOENT", format!("no such revision '{rev}': {e}")))?;
@@ -656,7 +1622,7 @@ fn checkout(dir: &str, rev: &str, detach: bool) -> Result<GitValue, GitError> {
 fn fetch(dir: &str, unshallow: bool) -> Result<GitValue, GitError> {
     use gix::remote::Direction;
 
-    let repo = open(dir)?;
+    let repo = open_root(dir)?;
     let remote = repo
         .find_fetch_remote(None)
         .map_err(|e| egit("find remote", e))?;
@@ -690,7 +1656,7 @@ fn fetch(dir: &str, unshallow: bool) -> Result<GitValue, GitError> {
 fn pull(dir: &str) -> Result<GitValue, GitError> {
     use gix::remote::Direction;
 
-    let repo = open(dir)?;
+    let repo = open_root(dir)?;
     // Must be on a branch — a detached / unborn HEAD has no upstream to fast-forward.
     let head = repo.head().map_err(|e| egit("read HEAD", e))?;
     let branch_ref = head
@@ -790,7 +1756,7 @@ fn pull(dir: &str) -> Result<GitValue, GitError> {
 /// one clones it into its worktree dir when absent (init) then [`checkout`]s it to the
 /// recorded `index_id` — the same clone/reset primitives the top-level verbs use.
 fn submodule_update(dir: &str, init: bool, recursive: bool) -> Result<GitValue, GitError> {
-    let repo = open(dir)?;
+    let repo = open_root(dir)?;
     update_submodules_of(&repo, init, recursive)?;
     Ok(GitValue::Nil)
 }
@@ -819,9 +1785,10 @@ fn update_submodules_of(
             Some(id) => id,
             None => continue,
         };
-        // `work_dir()` is already joined onto the superproject worktree — an absolute
-        // path when the parent has a worktree (always true here).
-        let abs = sm.work_dir().map_err(|e| egit("submodule path", e))?;
+        // Where the submodule's checkout goes, checked BEFORE anything is opened or
+        // created there: see [`submodule_dir`].
+        let rel = sm.path().map_err(|e| egit("submodule path", e))?;
+        let abs = submodule_dir(repo, &name, &rel.to_string())?;
         let raw_url = sm
             .url()
             .map_err(|e| egit("submodule url", e))?
@@ -851,6 +1818,51 @@ fn update_submodules_of(
         }
     }
     Ok(())
+}
+
+/// The directory in `repo`'s worktree where the submodule `name` at `rel` (its
+/// `.gitmodules` path) is checked out, refusing a path that could put it anywhere else.
+/// gix rejects an absolute path and one that climbs out with `..`, but the operating
+/// system resolves the path, and a symlink on the way (planted by a case-insensitive
+/// name collision, as in CVE-2024-32002, or by hand) redirects the clone and the
+/// checkout outside the worktree: into a dotfile directory, or into another
+/// repository's `.git`. So, as git's `validate_submodule_path` does, every component
+/// must be a plain name that is not `.git` in any spelling a filesystem folds onto it,
+/// and every component that already exists must be a real directory, not a symlink.
+fn submodule_dir(repo: &gix::Repository, name: &str, rel: &str) -> Result<PathBuf, GitError> {
+    use gix::validate::path::component::Options;
+    let root = workdir(repo)?;
+    let refuse = |why: &str| err("EGIT", format!("submodule '{name}': path '{rel}' {why}"));
+    let strict = Options {
+        // A Windows device name (`aux`, `con`) is an ordinary directory elsewhere, and
+        // git checks it only on Windows.
+        protect_windows: cfg!(windows),
+        protect_hfs: true,
+        protect_ntfs: true,
+    };
+    let mut dir = root;
+    let mut exists = true;
+    for part in rel.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err(refuse("is not a plain relative path"));
+        }
+        gix::validate::path::component(part.into(), None, strict)
+            .map_err(|e| refuse(&format!("has a component git refuses: {e}")))?;
+        dir.push(part);
+        if !exists {
+            continue;
+        }
+        match std::fs::symlink_metadata(&dir) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(refuse("goes through a symbolic link"));
+            }
+            Ok(m) if !m.is_dir() => return Err(refuse("goes through a file")),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => exists = false,
+            Err(e) => return Err(refuse(&format!("cannot be checked: {e}"))),
+        }
+    }
+    Ok(dir)
 }
 
 /// The base URL a `repo`'s *relative* submodule URLs resolve against — git uses the
@@ -924,12 +1936,33 @@ fn is_dir_sep(c: char) -> bool {
 /// The repo-relative, forward-slashed path of `file` under `root`. Canonicalizes both
 /// so a symlinked worktree dir (e.g. macOS `/var` → `/private/var`) still strips
 /// cleanly — the exact breakage the plugins' string-prefix `--show-prefix` math hit.
+///
+/// A path inside a `.git` directory (the repository's own, or a nested repository's:
+/// `COMMIT_EDITMSG`, `config`) is not part of the worktree: git never tracks, lists or
+/// diffs it. It rejects `ENOREPO`, the answer for a file outside any repository, so a
+/// caller showing a buffer's changes leaves it alone rather than marking it all added.
 fn repo_relative(root: &Path, file: &str) -> Result<String, GitError> {
     let abs = canonicalize_existing_prefix(Path::new(file));
     let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    abs.strip_prefix(&canon_root)
+    let rel = abs
+        .strip_prefix(&canon_root)
         .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .map_err(|_| err("ENOENT", format!("{file} is not inside the repository")))
+        .map_err(|_| err("ENOENT", format!("{file} is not inside the repository")))?;
+    // Case-folding filesystems reach the same directory as `.GIT`.
+    let is_git_dir = |c: &str| {
+        if cfg!(any(windows, target_os = "macos")) {
+            c.eq_ignore_ascii_case(".git")
+        } else {
+            c == ".git"
+        }
+    };
+    if rel.split('/').any(is_git_dir) {
+        return Err(err(
+            "ENOREPO",
+            format!("{file} is inside a git directory, not the worktree"),
+        ));
+    }
+    Ok(rel)
 }
 
 /// Canonicalize `path`, or — when it doesn't exist (a deleted or not-yet-written
@@ -975,17 +2008,47 @@ fn is_safe_worktree_path(path: &str) -> bool {
             .any(|c| c.is_empty() || c == "." || c == "..")
 }
 
-/// The bytes of `rel` at `HEAD`, or empty when it has no HEAD version (new file /
-/// empty repo) — the diff then reads as all-additions, matching `git diff` for an
-/// untracked-then-added file.
-fn head_blob(repo: &gix::Repository, rel: &str) -> Vec<u8> {
-    (|| {
-        let id = repo.rev_parse_single(format!("HEAD:{rel}").as_str()).ok()?;
-        let obj = id.object().ok()?;
-        let blob = obj.peel_to_kind(gix::object::Kind::Blob).ok()?;
-        Some(blob.data.clone())
-    })()
-    .unwrap_or_default()
+/// The blob id of `rel` in `commit`'s tree, or `None` when it has no version there (a
+/// new file, or a path that is a directory or a submodule at that commit) — the diff
+/// then reads as all-additions, matching `git diff` for an untracked-then-added file.
+/// A tree that is there but cannot be read (a corrupt or missing object) rejects
+/// `EGIT` rather than passing for "no version".
+fn blob_id_at(
+    repo: &gix::Repository,
+    commit: gix::ObjectId,
+    rel: &str,
+) -> Result<Option<gix::ObjectId>, GitError> {
+    let mut tree = repo
+        .find_commit(commit)
+        .map_err(|e| egit("read commit", e))?
+        .tree()
+        .map_err(|e| egit("read commit tree", e))?;
+    let parts: Vec<&str> = rel.split('/').collect();
+    for (i, part) in parts.iter().enumerate() {
+        let Some(entry) = tree.find_entry(part.as_bytes()) else {
+            return Ok(None);
+        };
+        let mode = entry.mode();
+        if i + 1 < parts.len() {
+            // Only a tree is walked into: a submodule (gitlink) holds its files in
+            // another repository, a blob holds none.
+            if !mode.is_tree() {
+                return Ok(None);
+            }
+            // `try_`: a crafted repository can label a non-tree object a tree.
+            tree = entry
+                .object()
+                .map_err(|e| egit("read tree", e))?
+                .try_into_tree()
+                .map_err(|e| egit("read tree", e))?;
+        } else {
+            if !mode.is_blob_or_symlink() {
+                return Ok(None);
+            }
+            return Ok(Some(entry.object_id()));
+        }
+    }
+    Ok(None)
 }
 
 /// Line-diff `old` → `new` and fold into `{ added, changed, removed, hunks }`, the
@@ -1038,7 +2101,16 @@ fn diff_counts(old: &[u8], new: &[u8]) -> GitValue {
         changed,
         removed,
         hunks,
+        ignored: false,
+        untracked: false,
+        notice: None,
+        binary: false,
     }
+}
+
+/// Whether `e` is an untracked (`??`) or ignored (`!!`) entry.
+fn is_untracked_or_ignored(e: &GitStatusEntry) -> bool {
+    (e.index == "?" && e.worktree == "?") || (e.index == "!" && e.worktree == "!")
 }
 
 /// Turn one gix status item into a porcelain-`XY` [`GitStatusEntry`], or `None` for an
@@ -1049,20 +2121,18 @@ fn status_entry(item: &gix::status::Item) -> Option<GitStatusEntry> {
     use gix::status::Item;
     match item {
         // A worktree change (unstaged / untracked): the second (`worktree`) column.
+        // Untracked is porcelain's `??` and ignored is `!!` — BOTH columns, not a lone
+        // worktree letter, which is neither the porcelain code nor a status letter any
+        // consumer can read; an unmerged path fills both columns too.
         Item::IndexWorktree(change) => {
-            let (path, worktree, orig_path) = index_worktree_change(change)?;
+            let (path, index, worktree, orig_path) = index_worktree_change(change)?;
             Some(GitStatusEntry {
                 path,
-                // Untracked is porcelain's `??` and ignored is `!!` — BOTH columns, not
-                // a lone worktree letter, which is neither the porcelain code nor a
-                // status letter any consumer can read.
-                index: if worktree == "?" || worktree == "!" {
-                    worktree.clone()
-                } else {
-                    " ".into()
-                },
+                index,
                 worktree,
                 orig_path,
+                mtime: None,
+                kind: None,
             })
         }
         // A staged change (index vs HEAD): the first (`index`) column.
@@ -1073,16 +2143,20 @@ fn status_entry(item: &gix::status::Item) -> Option<GitStatusEntry> {
                 index,
                 worktree: " ".into(),
                 orig_path,
+                mtime: None,
+                kind: None,
             })
         }
     }
 }
 
-/// The `(path, worktree-column letter, orig_path)` for an unstaged / untracked change.
-/// `orig_path` is empty unless the change is a rewrite (rename / copy).
+/// The `(path, index letter, worktree letter, orig_path)` for an unstaged / untracked
+/// change. The index column is `" "` except where porcelain fills both from this one
+/// item: an untracked `??`, an ignored `!!`, and an unmerged path's `XY`. `orig_path`
+/// is empty unless the change is a rewrite (rename / copy).
 fn index_worktree_change(
     change: &gix::status::index_worktree::Item,
-) -> Option<(String, String, String)> {
+) -> Option<(String, String, String, String)> {
     use gix::status::index_worktree::Item;
     use gix::status::plumbing::index_as_worktree::{Change, EntryStatus};
     match change {
@@ -1094,11 +2168,29 @@ fn index_worktree_change(
                 EntryStatus::Change(Change::Modification { .. }) => "M",
                 EntryStatus::Change(Change::Type { .. }) => "T",
                 EntryStatus::Change(Change::SubmoduleModification(_)) => "M",
-                EntryStatus::Conflict { .. } => "U",
+                EntryStatus::Conflict { summary, .. } => {
+                    // Both columns, git's `XY` for each stage combination.
+                    use gix::status::plumbing::index_as_worktree::Conflict;
+                    let (x, y) = match summary {
+                        Conflict::BothDeleted => ("D", "D"),
+                        Conflict::AddedByUs => ("A", "U"),
+                        Conflict::DeletedByThem => ("U", "D"),
+                        Conflict::AddedByThem => ("U", "A"),
+                        Conflict::DeletedByUs => ("D", "U"),
+                        Conflict::BothAdded => ("A", "A"),
+                        Conflict::BothModified => ("U", "U"),
+                    };
+                    return Some((rela_path.to_string(), x.into(), y.into(), String::new()));
+                }
                 EntryStatus::IntentToAdd => "A",
                 EntryStatus::NeedsUpdate(_) => return None,
             };
-            Some((rela_path.to_string(), letter.into(), String::new()))
+            Some((
+                rela_path.to_string(),
+                " ".into(),
+                letter.into(),
+                String::new(),
+            ))
         }
         // A dirwalk hit: untracked by default, and — when `status` asked for it —
         // ignored. Both are spelled by their porcelain letter here and doubled into the
@@ -1110,7 +2202,13 @@ fn index_worktree_change(
                 gix::dir::entry::Status::Ignored(_) => "!",
                 _ => return None,
             };
-            Some((entry.rela_path.to_string(), letter.into(), String::new()))
+            // Porcelain doubles the letter: `??` / `!!`.
+            Some((
+                entry.rela_path.to_string(),
+                letter.into(),
+                letter.into(),
+                String::new(),
+            ))
         }
         // A rewrite is reported against its DESTINATION (`dirwalk_entry.rela_path` is
         // where the content now lives), carrying the source as `orig_path`. Detection
@@ -1124,6 +2222,7 @@ fn index_worktree_change(
             ..
         } => Some((
             dirwalk_entry.rela_path.to_string(),
+            " ".into(),
             if *copy { "C".into() } else { "R".into() },
             source.rela_path().to_string(),
         )),

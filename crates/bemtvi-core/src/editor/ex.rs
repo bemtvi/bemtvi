@@ -823,7 +823,7 @@ impl Editor {
 
     /// Expand `%`/`#` in a file argument for dispatch, echoing and returning `None`
     /// on a bad expansion so the caller aborts the command (vim's behavior).
-    pub(crate) fn expand_file_arg_or_echo(&mut self, arg: &str) -> Option<String> {
+    pub fn expand_file_arg_or_echo(&mut self, arg: &str) -> Option<String> {
         match self.expand_file_arg(arg) {
             Ok(s) => Some(s),
             Err(e) => {

@@ -21,10 +21,33 @@ use bemtvi_server::{run as run_server, ClipboardProvider, ServerInit};
 use rmpv::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-/// How long to wait for the whole suite to finish before declaring it hung. Each
-/// test settles in a handful of ticks; a multi-second cap is generous and only trips
-/// on a genuinely stuck `wait_for` / infinite await.
-const SUITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long ONE test may run before the suite is declared hung, unless
+/// `BEMTVI_TEST_TIMEOUT` (whole seconds) says otherwise. A test settles in a handful of
+/// ticks, so this only trips on a genuinely stuck `wait_for` / infinite await. The cap
+/// is per test, not per suite: a suite's wall time grows with its specs (and with the
+/// machine's load), so a whole-suite cap fails a healthy suite once it grows. Every
+/// test being bounded bounds the suite too.
+const DEFAULT_TEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The environment variable that overrides [`DEFAULT_TEST_TIMEOUT`].
+pub const TEST_TIMEOUT_ENV: &str = "BEMTVI_TEST_TIMEOUT";
+
+/// The per-test cap: `BEMTVI_TEST_TIMEOUT` (a positive whole number of seconds) when
+/// set, else the default. A value that isn't one fails loud rather than quietly
+/// running under a cap the caller didn't ask for.
+fn test_timeout() -> Result<Duration> {
+    match std::env::var(TEST_TIMEOUT_ENV) {
+        Err(std::env::VarError::NotPresent) => Ok(DEFAULT_TEST_TIMEOUT),
+        Ok(v) if v.trim().is_empty() => Ok(DEFAULT_TEST_TIMEOUT),
+        Ok(v) => match v.trim().parse::<u64>() {
+            Ok(secs) if secs > 0 => Ok(Duration::from_secs(secs)),
+            _ => Err(anyhow!(
+                "{TEST_TIMEOUT_ENV}={v:?}: expected a positive whole number of seconds"
+            )),
+        },
+        Err(e) => Err(anyhow!("{TEST_TIMEOUT_ENV}: {e}")),
+    }
+}
 
 /// Entry point for the `--test-plugin` role. `dir` is the plugin repo root (defaults
 /// to the cwd at the call site). Returns `Ok(true)` when every test passed.
@@ -178,6 +201,7 @@ fn spawn_server(plugin_dir: PathBuf) -> (Rpc, UnboundedReceiver<Incoming>) {
 /// tick projects a full view map); undrained, those pile up in the unbounded
 /// channel for the whole suite instead of being dropped as they arrive.
 async fn run(dir: PathBuf, files: Vec<PathBuf>) -> Result<bool> {
+    let timeout = test_timeout()?;
     let (rpc, mut incoming) = spawn_server(dir.clone());
     tokio::spawn(async move { while incoming.recv().await.is_some() {} });
 
@@ -226,23 +250,83 @@ async fn run(dir: PathBuf, files: Vec<PathBuf>) -> Result<bool> {
     exec_lua(&rpc, "btv.test._run()").await?;
 
     // Poll for completion. Each request advances a server tick; the suite's awaited
-    // ticks also fire autonomously on the server's timer loop between polls.
-    let started = Instant::now();
+    // ticks also fire autonomously on the server's timer loop between polls. The hang
+    // cap restarts whenever the test in progress (`btv.test._current.seq`) moves on.
+    let mut current: Option<i64> = None;
+    let mut started = Instant::now();
     let results = loop {
-        let done = exec_lua(&rpc, "return btv.test._done == true").await?;
-        if matches!(done, Value::Boolean(true)) {
+        let state = exec_lua(
+            &rpc,
+            "return { btv.test._done == true, (btv.test._current or {}).seq or -1 }",
+        )
+        .await?;
+        let (done, seq) = match &state {
+            Value::Array(a) => (
+                matches!(a.first(), Some(Value::Boolean(true))),
+                a.get(1).and_then(Value::as_i64).unwrap_or(-1),
+            ),
+            _ => (false, -1),
+        };
+        if done {
             break exec_lua(&rpc, "return btv.test._results").await?;
         }
-        if started.elapsed() > SUITE_TIMEOUT {
-            return Err(anyhow!(
-                "test suite did not finish within {:?} (a stuck wait_for / await?)",
-                SUITE_TIMEOUT
-            ));
+        if current != Some(seq) {
+            current = Some(seq);
+            started = Instant::now();
+        } else if started.elapsed() > timeout {
+            return report_hang(&rpc, timeout, &load_errors).await;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     };
 
     Ok(report(&results, &load_errors))
+}
+
+/// The suite hung: report the tests that finished, then the one in progress as an
+/// error naming it, and fail the run.
+async fn report_hang(
+    rpc: &Rpc,
+    timeout: Duration,
+    load_errors: &[(PathBuf, String)],
+) -> Result<bool> {
+    let partial = exec_lua(rpc, "return btv.test._partial or {}").await?;
+    let stuck = exec_lua(rpc, "return btv.test._current").await?;
+    let mut items = match partial {
+        Value::Array(items) => items,
+        _ => Vec::new(),
+    };
+    let stuck = parse_case(&stuck);
+    let (path, name) = match &stuck {
+        Some(c) => (c.path.clone(), c.name.clone()),
+        None => (Vec::new(), "<test runner>".to_string()),
+    };
+    let full = path
+        .iter()
+        .chain(std::iter::once(&name))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" › ");
+    let message = format!(
+        "{full} did not finish within {}s (a stuck wait_for / await?); \
+         set {TEST_TIMEOUT_ENV} to raise the per-test cap",
+        timeout.as_secs()
+    );
+    eprintln!("bemtvi --test-plugin: {message}");
+    items.push(Value::Map(vec![
+        (
+            Value::from("path"),
+            Value::Array(path.into_iter().map(Value::from).collect()),
+        ),
+        (Value::from("name"), Value::from(name)),
+        (Value::from("status"), Value::from("error")),
+        (Value::from("message"), Value::from(message)),
+        (
+            Value::from("ms"),
+            Value::from(timeout.as_millis().min(i64::MAX as u128) as i64),
+        ),
+    ]));
+    report(&Value::Array(items), load_errors);
+    Ok(false)
 }
 
 /// `nvim_exec_lua(code)` returning its value; `Err` on a transport failure **or** on a

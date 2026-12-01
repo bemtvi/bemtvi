@@ -766,7 +766,8 @@ impl SyntaxEngine for WasmSyntax {
         let lines = rope.len_lines(bemtvi_core::buffer::LINE_TYPE);
         let to_byte = |r: i32, c: i32| {
             let r = (r.max(0) as usize).min(lines.saturating_sub(1));
-            (rope.line_to_byte_idx(r, bemtvi_core::buffer::LINE_TYPE) + c.max(0) as usize).min(rope.len())
+            (rope.line_to_byte_idx(r, bemtvi_core::buffer::LINE_TYPE) + c.max(0) as usize)
+                .min(rope.len())
         };
         buf.chunks_exact(4)
             .map(|q| (to_byte(q[0], q[1]), to_byte(q[2], q[3])))
@@ -1478,6 +1479,18 @@ pub unsafe extern "C" fn eh_input_mouse(
         .mouse(as_str(button), as_str(action), as_str(modifier), row, col);
 }
 
+/// The page's window gained (`gained != 0`) or lost the focus — the browser's
+/// `btv_ui_focus`. Fires `FocusGained` / `FocusLost` on a change and projects the frame
+/// the handlers leave.
+///
+/// # Safety
+/// `h` must come from [`eh_new`] and not yet be freed.
+#[no_mangle]
+pub unsafe extern "C" fn eh_focus(h: *mut WasmEditHost, gained: i32) {
+    let handle = host_or!(h);
+    handle.host.focus(gained != 0);
+}
+
 /// Source a single-file `init.lua` (read from OPFS by the Worker) during startup —
 /// run after [`eh_new`]'s boot-begin and before [`eh_boot_finish`], so a config's
 /// startup-buffer autocmds (`BufEnter` …) fire. Returns an owned C string: empty on success,
@@ -1940,7 +1953,11 @@ pub unsafe extern "C" fn eh_ts_seed_installed(h: *mut WasmEditHost, json: *const
     let seed: serde_json::Value = serde_json::from_str(as_str(json)).unwrap_or_default();
     let langs = seed["langs"]
         .as_array()
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     let follows = seed["follows"]
         .as_object()
@@ -2548,20 +2565,77 @@ fn git_job_to_json(id: u64, job: &bemtvi_lua::GitJob, local: bool) -> serde_json
             put("op", "head".into());
             put("path", path.clone().into());
         }
-        GitJob::Show { file, rev } => {
+        GitJob::Show {
+            file,
+            rev,
+            merge_base,
+        } => {
             put("op", "show".into());
             put("file", file.clone().into());
             put("rev", rev.clone().into());
+            if *merge_base {
+                put("merge_base", serde_json::json!(true));
+            }
         }
-        GitJob::DiffFile { path, file } => {
+        GitJob::DiffFile {
+            path,
+            file,
+            rev,
+            merge_base,
+            text,
+        } => {
             put("op", "diff_file".into());
             put("path", path.clone().into());
             put("file", file.clone().into());
+            put("merge_base", serde_json::json!(merge_base));
+            if let Some(r) = rev {
+                put("rev", r.clone().into());
+            }
+            // A UTF-8 buffer rides as a JSON string (the daemon decoder takes a string's
+            // bytes); only other bytes fall back to a number array, which is ~4x larger
+            // as JSON and one msgpack value per byte on the daemon side, re-sent after
+            // every edit.
+            if let Some(t) = text {
+                put(
+                    "text",
+                    match std::str::from_utf8(t) {
+                        Ok(s) => s.into(),
+                        Err(_) => serde_json::json!(t),
+                    },
+                );
+            }
         }
-        GitJob::Status { path, ignored } => {
+        GitJob::Status {
+            path,
+            ignored,
+            untracked_all,
+            rev,
+            merge_base,
+            mtime,
+        } => {
             put("op", "status".into());
             put("path", path.clone().into());
             put("ignored", serde_json::json!(ignored));
+            put("untracked_all", serde_json::json!(untracked_all));
+            put("merge_base", serde_json::json!(merge_base));
+            if *mtime {
+                put("mtime", serde_json::json!(true));
+            }
+            if let Some(r) = rev {
+                put("rev", r.clone().into());
+            }
+        }
+        GitJob::Blame { file, rev } => {
+            put("op", "blame".into());
+            put("file", file.clone().into());
+            if let Some(r) = rev {
+                put("rev", r.clone().into());
+            }
+        }
+        GitJob::Commit { path, rev } => {
+            put("op", "commit".into());
+            put("path", path.clone().into());
+            put("rev", rev.clone().into());
         }
         // Phase-2 mutation / network verbs. Optional `depth`/`branch` are included only
         // when set, so the daemon decoder reads them back as `None` (matching the rmpv

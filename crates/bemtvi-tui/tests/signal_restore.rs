@@ -26,7 +26,8 @@ use std::time::{Duration, Instant};
 
 use crossterm::cursor::SetCursorStyle;
 use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableMouseCapture,
 };
 use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen};
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
@@ -159,6 +160,7 @@ fn terminal_is_restored_when_the_graceful_path_never_answers() {
             "disable bracketed paste",
             command_bytes(DisableBracketedPaste),
         ),
+        ("disable focus reporting", command_bytes(DisableFocusChange)),
         (
             "leave the alternate screen",
             command_bytes(LeaveAlternateScreen),

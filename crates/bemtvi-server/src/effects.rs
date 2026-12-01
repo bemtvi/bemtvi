@@ -322,6 +322,19 @@ fn extmark_mirror_row(
             })
             .collect()
     });
+    let chunks = |line: &Vec<bemtvi_core::VirtChunk>| -> Vec<Vec<String>> {
+        line.iter()
+            .map(|c| {
+                std::iter::once(c.text.clone())
+                    .chain(c.hl_group.clone())
+                    .collect()
+            })
+            .collect()
+    };
+    let virt_lines = d
+        .filter(|d| !d.virt_lines.is_empty())
+        .map(|d| d.virt_lines.iter().map(chunks).collect());
+    let virt_lines_above = d.is_some_and(|d| d.virt_lines_above);
     ExtmarkMirror {
         ns,
         id: m.id,
@@ -337,6 +350,8 @@ fn extmark_mirror_row(
         line_fill_hl,
         line_hl_group,
         gutter_text,
+        virt_lines,
+        virt_lines_above,
         right_gravity: m.right_gravity,
         end_right_gravity: m.end_right_gravity,
     }
@@ -946,7 +961,11 @@ impl EditHost {
                     self.editor
                         .mount_view_dock(id, &side, size.map(|s| s as usize))
                 }
-                ViewOp::MountSplit { id, vertical } => self.editor.mount_view_split(id, vertical),
+                ViewOp::MountSplit {
+                    id,
+                    vertical,
+                    after,
+                } => self.editor.mount_view_split(id, vertical, after),
                 ViewOp::MountTab { id } => self.editor.mount_view_tab(id),
                 ViewOp::MountFloat {
                     id,
@@ -1142,6 +1161,9 @@ impl EditHost {
             if let Err(msg) = self.editor.set_workspace_option(&op.name, value) {
                 self.editor.echo(msg);
             }
+            // Lua wrote this op through its mirror already; a refused one moved no
+            // option generation, so force the next push to put the mirror right.
+            self.wso_mirror_gen = None;
         }
         // Treesitter bridges from `btv.treesitter`: the query-override push
         // (`btv.treesitter.set_query`) and the off-buffer snippet highlighter
@@ -3089,6 +3111,10 @@ impl EditHost {
             guiopacity: go.guiopacity,
             guihlopacity: go.guihlopacity,
             imdisable: go.imdisable,
+            mouse: go.mouse.clone(),
+            mousemodel: go.mousemodel.clone(),
+            mousescroll: go.mousescroll.clone(),
+            mousetime: go.mousetime as u64,
             regexsyntax: go.regexsyntax.clone(),
             fileencodings: go.fileencodings.clone(),
             autoread: go.autoread,
@@ -3121,21 +3147,32 @@ impl EditHost {
         });
         // The per-workspace option overrides currently in effect, mirrored so `btv.wso`
         // reads the core's overlay (including overrides restored from the workspace shada).
-        // Usually empty, so this is cheap and ungated.
-        let wso: Vec<(String, OptionValue)> = self
-            .editor
-            .workspace_options()
-            .iter()
-            .map(|(name, scalar)| {
-                let v = match scalar {
-                    bemtvi_core::options::OptionScalar::Bool(b) => OptionValue::Bool(*b),
-                    bemtvi_core::options::OptionScalar::Num(n) => OptionValue::Number(*n),
-                    bemtvi_core::options::OptionScalar::Str(s) => OptionValue::String(s.clone()),
-                };
-                (name.clone(), v)
-            })
-            .collect();
-        let _ = self.lua.set_wso_mirror(&wso);
+        //
+        // Gated on the option generation, which every overlay write bumps (through
+        // `recompute_effective_options`): plugin options put values of any size here, and
+        // an ungated push copied them into Rust and then Lua strings on every frame. A
+        // workspace op the core refused bumps nothing, so draining one clears the gate
+        // (see `apply_lua_effects`) — the push is what corrects Lua's optimistic write.
+        let opt_gen = self.editor.options_generation();
+        if self.wso_mirror_gen != Some(opt_gen) {
+            let wso: Vec<(String, OptionValue)> = self
+                .editor
+                .workspace_options()
+                .iter()
+                .map(|(name, scalar)| {
+                    let v = match scalar {
+                        bemtvi_core::options::OptionScalar::Bool(b) => OptionValue::Bool(*b),
+                        bemtvi_core::options::OptionScalar::Num(n) => OptionValue::Number(*n),
+                        bemtvi_core::options::OptionScalar::Str(s) => {
+                            OptionValue::String(s.clone())
+                        }
+                    };
+                    (name.clone(), v)
+                })
+                .collect();
+            let _ = self.lua.set_wso_mirror(&wso);
+            self.wso_mirror_gen = Some(opt_gen);
+        }
         // The register file, mirrored so `vim.fn.getreg` / `getregtype` read the
         // core's current registers (stored cells + the read-only specials).
         //
@@ -3521,7 +3558,84 @@ impl EditHost {
     /// Route one [`LoopOp`]: enqueue a `Schedule` for the `run_pending` drain, or
     /// forward a timer / process op to the event-loop actor (a fire-and-forget
     /// [`LoopCommand`], never awaited).
+    /// Fill a `btv.git` job's new side from the buffer `buf` names (`btv.git.diff_file`'s
+    /// `opts.buf`): the bytes a write of that buffer would save, in its line endings and
+    /// file encoding, built here from the rope so the Lua caller never copies the buffer
+    /// and the field never crosses a wire. Rejects with `EINVAL` for a buffer that does
+    /// not exist or a job that is not a `diff_file`, and with the write's own error for
+    /// content the buffer's encoding cannot represent.
+    fn resolve_git_buf(
+        &self,
+        job: bemtvi_lua::GitJob,
+        buf: Option<u64>,
+    ) -> Result<bemtvi_lua::GitJob, bemtvi_lua::GitError> {
+        let Some(bufnr) = buf else {
+            return Ok(job);
+        };
+        let einval = |message: String| bemtvi_lua::GitError {
+            code: "EINVAL".to_string(),
+            message,
+        };
+        match job {
+            bemtvi_lua::GitJob::DiffFile {
+                path,
+                file,
+                rev,
+                merge_base,
+                ..
+            } => {
+                let buffer = self
+                    .editor
+                    .buffer_of(BufferId(bufnr))
+                    .ok_or_else(|| einval(format!("btv.git.diff_file: no buffer {bufnr}")))?;
+                let bytes = buffer.to_save_bytes().map_err(|e| bemtvi_lua::GitError {
+                    code: "EIO".to_string(),
+                    message: format!("btv.git.diff_file: buffer {bufnr}: {e}"),
+                })?;
+                Ok(bemtvi_lua::GitJob::DiffFile {
+                    path,
+                    file,
+                    rev,
+                    merge_base,
+                    text: Some(bytes),
+                })
+            }
+            _ => Err(einval("btv.git: only diff_file takes a buffer".to_string())),
+        }
+    }
+
     pub(crate) fn apply_loop_op(&mut self, op: LoopOp) {
+        // A `btv.git` job naming a buffer gets that buffer's bytes before either leg
+        // (the native actor or the browser's daemon leg) sees it; a failure settles the
+        // op's promise as a rejection right here.
+        let op = match op {
+            LoopOp::Git {
+                id,
+                job,
+                local,
+                buf: Some(bufnr),
+            } => match self.resolve_git_buf(job, Some(bufnr)) {
+                Ok(job) => LoopOp::Git {
+                    id,
+                    job,
+                    local,
+                    buf: None,
+                },
+                Err(err) => {
+                    if let Err(e) = self.lua.run_callback(
+                        id,
+                        false,
+                        CallbackArgs::GitResult { result: Err(err) },
+                    ) {
+                        self.editor
+                            .echo(format!("E5108: Error in btv.git handler: {e}"));
+                    }
+                    self.apply_lua_effects();
+                    return;
+                }
+            },
+            other => other,
+        };
         match op {
             // `vim.schedule` needs no event loop — the id queues for the trailing
             // `run_pending` drain — so it works in every build.
@@ -3633,7 +3747,7 @@ impl EditHost {
             // paths (`btv.buf.name`), and the daemon-routed variant (which would need one)
             // lands in slice 1d. The result returns on `loop_events` as a `GitResult`.
             #[cfg(feature = "native")]
-            LoopOp::Git { id, job, local } => {
+            LoopOp::Git { id, job, local, .. } => {
                 self.fx.loop_command(LoopCommand::Git { id, job, local })
             }
             // `btv.http.fetch` — hand the whole request to the actor (a local `ureq`
@@ -3891,7 +4005,7 @@ impl EditHost {
             // routes it over the wire, where the daemon runs `run_git_job` against the real
             // repo. No path rebase: the plugin callers pass absolute paths.
             #[cfg(not(feature = "native"))]
-            LoopOp::Git { id, job, local } => {
+            LoopOp::Git { id, job, local, .. } => {
                 if self.fx.has_remote_fs() {
                     self.fx.git_op(id, job, local);
                 } else {
@@ -4920,7 +5034,7 @@ impl EditHost {
             }
             // A user-closed `btv.view` window (`:q`/`:close` on a view buffer): fire the
             // view's Lua `on_close()` so the owning plugin can tear down a group of
-            // related views (e.g. bemtvi-diff closing all panes when one is `:q`'d). Like
+            // related views (e.g. bemtvi-git closing all panes when one is `:q`'d). Like
             // the selects above, the handler may queue lua / view ops, so it drains
             // inside the fixpoint.
             for id in std::mem::take(&mut self.editor.view_closes) {

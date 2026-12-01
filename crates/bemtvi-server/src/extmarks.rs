@@ -335,15 +335,17 @@ impl EditHost {
                     return Value::Array(eol.into_iter().collect());
                 }
                 let mut vc = unicode::LineVirtcol::new(&text, tab);
+                let line_bg = self.line_bg_priority(b, winhl, line_idx);
                 let mut row: Vec<Value> = merge_intervals(&intervals)
                     .into_iter()
-                    .filter_map(|(sb, eb, group, capture)| {
+                    .filter_map(|(sb, eb, group, capture, priority)| {
                         let (start, end) = seg.clip(vc.at(sb), vc.at(eb))?;
                         let resolved = if capture {
                             self.resolve_capture_winhl(winhl, group)
                         } else {
                             self.resolve_winhl(winhl, group)
                         };
+                        let resolved = under_line_bg(resolved, priority, line_bg);
                         let style_id = match resolved {
                             Some(style) => Value::from(styles.intern(style) as u64),
                             None => Value::Nil,
@@ -613,6 +615,47 @@ impl EditHost {
             })
             .collect();
         Value::Array(rows)
+    }
+
+    /// The priority of the line background buffer line `line_idx` paints, from its
+    /// `line_hl_group` extmarks (the highest-priority one wins, as in
+    /// [`line_bg_for`](Self::line_bg_for)), or `None` when it paints none: no such mark,
+    /// or a group with no background.
+    ///
+    /// A highlight span takes its whole cell, background included, and the line
+    /// background is the layer under every span. So a span whose group sets a
+    /// background hid the line's: markdown's inline code (`@markup.raw`) covered
+    /// bemtvi-git's change marks on exactly the code a change touched. The line
+    /// background now outranks the background of a span below it in priority (the
+    /// span keeps its colours), as a diff's background covers the syntax's in vim, and
+    /// a span above it keeps its own. Treesitter spans paint at `TS_HL_PRIORITY` and an
+    /// extmark defaults to `DEFAULT_PRIORITY`, so a plain `line_hl_group` outranks the
+    /// syntax and loses to a span a plugin gives a higher priority. See
+    /// [`under_line_bg`].
+    pub(crate) fn line_bg_priority(
+        &self,
+        b: &bemtvi_core::Buffer,
+        winhl: &WinHl,
+        line_idx: usize,
+    ) -> Option<u32> {
+        let lo = b.line_start(line_idx);
+        let hi = if line_idx + 1 < b.line_count() {
+            b.line_start(line_idx + 1)
+        } else {
+            usize::MAX
+        };
+        let mut best: Option<(&str, u32)> = None;
+        for (_, m) in b.extmarks.starting_in(lo, hi) {
+            let Some(group) = m.decor.as_deref().and_then(|d| d.line_hl_group.as_deref()) else {
+                continue;
+            };
+            if best.is_none_or(|(_, p)| m.priority >= p) {
+                best = Some((group, m.priority));
+            }
+        }
+        let (group, priority) = best?;
+        self.resolve_winhl(winhl, group)?.bg?;
+        Some(priority)
     }
 
     /// Encode one virtual-text placement as `[pos, col, hl_mode, chunks]`, resolving
@@ -1143,16 +1186,33 @@ pub(crate) fn list_eol_value(
     ])
 }
 
+/// A span's resolved style as it paints over a line background of priority `line_bg`
+/// (see [`EditHost::line_bg_priority`]): without its own background when the line's
+/// outranks it, so the line's shows behind the span's colours.
+pub(crate) fn under_line_bg(
+    style: Option<bemtvi_core::Style>,
+    priority: u32,
+    line_bg: Option<u32>,
+) -> Option<bemtvi_core::Style> {
+    let mut style = style?;
+    if line_bg.is_some_and(|line| line > priority) && !style.reverse {
+        style.bg = None;
+    }
+    Some(style)
+}
+
 /// Resolve a set of possibly-overlapping highlight intervals into a
 /// non-overlapping, byte-ascending segment list: each output segment is the
 /// stretch where one interval wins (highest `(priority, order)` among those
-/// covering it). Adjacent segments with the same winning group are coalesced.
+/// covering it). Adjacent segments with the same winning group (and priority) are
+/// coalesced. Each segment carries its winner's priority, which decides whether a
+/// line background outranks the segment's own (see [`EditHost::line_bg_priority`]).
 /// Gaps (bytes no interval covers) are omitted, so the result is exactly the
 /// painted spans — and never overlaps, satisfying the client's first-wins
 /// contract.
 pub(crate) fn merge_intervals<'a>(
     intervals: &[HlInterval<'a>],
-) -> Vec<(usize, usize, &'a str, bool)> {
+) -> Vec<(usize, usize, &'a str, bool, u32)> {
     if intervals.is_empty() {
         return Vec::new();
     }
@@ -1166,7 +1226,7 @@ pub(crate) fn merge_intervals<'a>(
     points.sort_unstable();
     points.dedup();
 
-    let mut out: Vec<(usize, usize, &'a str, bool)> = Vec::new();
+    let mut out: Vec<(usize, usize, &'a str, bool, u32)> = Vec::new();
     for win in points.windows(2) {
         let (p, q) = (win[0], win[1]);
         if p >= q {
@@ -1183,8 +1243,15 @@ pub(crate) fn merge_intervals<'a>(
             continue; // a gap between intervals
         };
         match out.last_mut() {
-            Some(last) if last.1 == p && last.2 == iv.group && last.3 == iv.capture => last.1 = q,
-            _ => out.push((p, q, iv.group, iv.capture)),
+            Some(last)
+                if last.1 == p
+                    && last.2 == iv.group
+                    && last.3 == iv.capture
+                    && last.4 == iv.priority =>
+            {
+                last.1 = q
+            }
+            _ => out.push((p, q, iv.group, iv.capture, iv.priority)),
         }
     }
     out

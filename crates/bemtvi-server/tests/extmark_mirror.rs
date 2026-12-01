@@ -1081,3 +1081,39 @@ async fn clearing_every_namespace_skips_the_editors_own() {
         "the plugin's own mark is cleared: {v:?}"
     );
 }
+
+/// A mark's `virt_lines` (and `virt_lines_above`) survive the mirror refresh: a
+/// details read in a later chunk returns them as the same-chunk write-through did.
+/// The push dropped them, so a plugin reading back the alignment fillers it placed
+/// (bemtvi-git's `:GitDiffSplit`) found plain marks with nothing to draw.
+#[tokio::test]
+async fn virt_lines_survive_the_mirror_refresh() {
+    let (rpc, _inc) = open(&sample(10)).await;
+    let read = "local o = {}
+         for _, e in ipairs(btv.buf.extmarks(0, -1, 0, -1, { details = true })) do
+           local d = e[4]
+           if d.virt_lines then
+             local lines = {}
+             for _, l in ipairs(d.virt_lines) do
+               lines[#lines + 1] = l[1][1] .. ':' .. tostring(l[1][2])
+             end
+             o[#o + 1] = e[2] .. (d.virt_lines_above and '^' or 'v') .. table.concat(lines, ',')
+           end
+         end
+         return table.concat(o, ' ')";
+    let same_chunk = exec_lua(
+        &rpc,
+        &format!(
+            "local ns = btv.ns.create('vl')
+             btv.buf.set_extmark(0, ns, 2, 0, {{ virt_lines = {{ {{ {{ 'a', 'NonText' }} }}, {{ {{ 'b' }} }} }}, virt_lines_above = true }})
+             btv.buf.set_extmark(0, ns, 5, 0, {{ virt_lines = {{ {{ {{ 'c', 'Comment' }} }} }} }})
+             {read}"
+        ),
+    )
+    .await;
+    assert_eq!(same_chunk.as_str(), Some("2^a:NonText,b:nil 5vc:Comment"));
+    // A later chunk reads the server's refreshed mirror.
+    let later = exec_lua(&rpc, read).await;
+    assert_eq!(later.as_str(), same_chunk.as_str());
+    assert_mirror_is_the_core(&rpc).await;
+}

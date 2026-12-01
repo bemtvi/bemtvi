@@ -6772,3 +6772,121 @@ async fn without_rg_live_grep_git_outside_a_repo_searches_with_grep() {
         ["a.txt"]
     );
 }
+
+/// A row's `tag` shows even when the row declares no `head`: the tag becomes the head
+/// column on its own (pinned, coloured by the row's `hl`). It used to be dropped
+/// silently, so a source classifying plain path rows lost the classification.
+#[tokio::test]
+async fn a_tag_without_a_head_still_leads_the_row() {
+    let _serial = serial_lock().lock().await;
+    let dir = temp_dir("picker_tag_no_head");
+    let (rpc, mut incoming) = start(&dir, "").await;
+    exec_lua(
+        &rpc,
+        r#"btv.picker.source({
+             name = "tagged",
+             items = function(ctx)
+               ctx.push({ tag = "M", text = "a.txt", hl = "Title" })
+               ctx.push({ text = "plain.txt" })
+               ctx.push({ tag = "", text = "empty.txt" })
+             end,
+           })
+           btv.picker.open("tagged")"#,
+    )
+    .await;
+    let (mut rows, mut layouts) = (Vec::new(), Vec::new());
+    for _ in 0..200 {
+        if let Some(m) = poll_menu(&rpc, &mut incoming).await {
+            let menu = menu_of(&m);
+            let now = menu_items(&menu);
+            if now.len() == 3 {
+                rows = now;
+                layouts = menu_layouts(&menu);
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        rows,
+        vec!["M a.txt", "plain.txt", "empty.txt"],
+        "the tag leads its row; an empty tag is no tag"
+    );
+    assert_eq!(
+        layouts,
+        vec![Some((2, 2, 2, 2)), None, None],
+        "the tag is the head column, pinned; the plain rows have no layout"
+    );
+}
+
+/// `<C-o>` (`confirm_alt`) runs the source's `alt` on the highlighted row instead of
+/// its `confirm`, and closes the picker; a source with no `alt` says so and runs
+/// nothing.
+#[tokio::test]
+async fn ctrl_o_runs_the_sources_alternate_action() {
+    let dir = temp_dir("picker_confirm_alt");
+    let src = r#"
+btv.picker.source {
+  name = "alts",
+  items = function(ctx)
+    for _, t in ipairs({ "apple", "banana" }) do ctx.push { text = t, fruit = t } end
+  end,
+  confirm = function(item) _G.confirmed = item.fruit end,
+  alt = function(item, layer) _G.alted = item.fruit .. ":" .. tostring(layer) end,
+}
+btv.picker.source {
+  name = "plain",
+  items = function(ctx) ctx.push { text = "only" } end,
+  confirm = function(item) _G.plain_confirmed = item.text end,
+}
+local notify = btv.notify
+btv.notify = function(msg, level) _G.said = msg; return notify(msg, level) end
+"#;
+    let (rpc, mut incoming) = start(&dir, src).await;
+
+    exec_lua(&rpc, "btv.picker.open('alts')").await;
+    poll_menu(&rpc, &mut incoming).await.expect("menu opens");
+    feed(&rpc, "<C-n><C-o>");
+    let mut got = String::new();
+    for _ in 0..100 {
+        got = exec_lua(
+            &rpc,
+            "return tostring(_G.alted) .. '|' .. tostring(_G.confirmed) .. '|' .. tostring(btv._picker ~= nil)",
+        )
+        .await
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+        if got.starts_with("banana") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(got, "banana:active|nil|false");
+
+    exec_lua(&rpc, "btv.picker.open('plain')").await;
+    poll_menu(&rpc, &mut incoming).await.expect("menu opens");
+    feed(&rpc, "<C-o>");
+    let mut said = String::new();
+    for _ in 0..100 {
+        said = exec_lua(&rpc, "return tostring(_G.said)")
+            .await
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if said.contains("alternate") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        said.contains("the plain picker has no alternate action"),
+        "said: {said:?}"
+    );
+    assert_eq!(
+        exec_lua(&rpc, "return tostring(_G.plain_confirmed)")
+            .await
+            .as_str(),
+        Some("nil")
+    );
+}

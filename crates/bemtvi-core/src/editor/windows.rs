@@ -1056,12 +1056,23 @@ fn layout_node(
 /// window first (the top/left, which takes focus) and the old window second.
 /// Returns `false` if `target` is not in the tree. The sizes start equal, so the
 /// split is even (vim's default); manual resize is a later phase.
-fn split_leaf(node: &mut Node, target: WindowId, dir: SplitDir, new_id: WindowId) -> bool {
+fn split_leaf(
+    node: &mut Node,
+    target: WindowId,
+    dir: SplitDir,
+    new_id: WindowId,
+    after: bool,
+) -> bool {
     match node {
         Node::Leaf(id) if *id == target => {
+            let children = if after {
+                vec![Node::Leaf(target), Node::Leaf(new_id)]
+            } else {
+                vec![Node::Leaf(new_id), Node::Leaf(target)]
+            };
             *node = Node::Split {
                 dir,
-                children: vec![Node::Leaf(new_id), Node::Leaf(target)],
+                children,
                 sizes: vec![1, 1],
             };
             true
@@ -1069,7 +1080,7 @@ fn split_leaf(node: &mut Node, target: WindowId, dir: SplitDir, new_id: WindowId
         Node::Leaf(_) => false,
         Node::Split { children, .. } => children
             .iter_mut()
-            .any(|c| split_leaf(c, target, dir, new_id)),
+            .any(|c| split_leaf(c, target, dir, new_id, after)),
     }
 }
 
@@ -1703,6 +1714,11 @@ impl Editor {
     pub(crate) fn recompute_effective_options(&mut self) {
         self.options = self.global_base.clone();
         for (name, value) in self.workspace_options.iter() {
+            // A plugin-defined option is stored here for persistence only: its schema
+            // and its effective value live in Lua (`btv.option.define`).
+            if crate::options::is_plugin_option_name(name) {
+                continue;
+            }
             self.options.set_scalar(name, value);
         }
         // Every global-tier write funnels through here, so one bump covers `vim.o`
@@ -1716,12 +1732,25 @@ impl Editor {
     /// options can be overridden (window/buffer/dock options are per-instance, with no
     /// global tier to sit above); the scalar's kind must match the option's. Returns the
     /// canonical name on success, or an `Err(message)` to echo on an invalid name/kind.
+    ///
+    /// A **plugin-defined** option (a dotted name, see
+    /// [`crate::options::is_plugin_option_name`]) is stored as given: its type was
+    /// checked by the Lua side that owns its schema (`btv.option.define`), and nothing in
+    /// the core reads it — the overlay only carries it to the mirror and the shada.
     pub fn set_workspace_option(
         &mut self,
         name: &str,
         value: Option<crate::options::OptionScalar>,
-    ) -> Result<&'static str, String> {
+    ) -> Result<String, String> {
         use crate::options::{OptKind, OptScope, OptionScalar};
+        if crate::options::is_plugin_option_name(name) {
+            match value {
+                Some(v) => self.workspace_options.insert(name.to_string(), v),
+                None => self.workspace_options.remove(name),
+            };
+            self.recompute_effective_options();
+            return Ok(name.to_string());
+        }
         let (canon, kind, scope) = crate::options::option_meta(name)
             .ok_or_else(|| format!("E518: Unknown option: {name}"))?;
         if scope != OptScope::Global {
@@ -1760,7 +1789,7 @@ impl Editor {
             self.workspace_options.remove(canon);
         }
         self.recompute_effective_options();
-        Ok(canon)
+        Ok(canon.to_string())
     }
 
     /// The per-workspace option overlay, for the server to mirror to Lua (`btv.wso`) and to
@@ -2447,7 +2476,13 @@ impl Editor {
         } else {
             self.windows.current
         };
-        split_leaf(&mut self.windows.root, target, SplitDir::Horizontal, id);
+        split_leaf(
+            &mut self.windows.root,
+            target,
+            SplitDir::Horizontal,
+            id,
+            false,
+        );
         self.relayout();
         self.ensure_visible();
     }
@@ -2529,6 +2564,12 @@ impl Editor {
     /// the new top/left window as vim's `:split` / `:vsplit` do. Both windows
     /// then show the same view position; the old one keeps it via its stash.
     pub(crate) fn split(&mut self, dir: SplitDir) {
+        self.split_placed(dir, false);
+    }
+
+    /// [`split`](Self::split), with the new window placed `after` the current one (right
+    /// of it, or below) instead of vim's left / above. The new window still takes focus.
+    pub(crate) fn split_placed(&mut self, dir: SplitDir, after: bool) {
         let (stash, sel) = self.caret_to_stash();
         let cursor = self.cursor;
         let top = self.top;
@@ -2576,7 +2617,7 @@ impl Editor {
                 ..WindowTree::tiled_window(buffer, cursor, top, leftcol)
             },
         );
-        split_leaf(&mut self.windows.root, cur, dir, new_id);
+        split_leaf(&mut self.windows.root, cur, dir, new_id, after);
         self.windows.current = new_id;
         // The new window *inherited* `buffer` rather than being assigned it — the fact
         // the server's `BufWinEnter` diff needs to tell a bare `:split` (displays nothing
@@ -2647,7 +2688,7 @@ impl Editor {
         // Closing a plugin-view window (`:q`/`:close`/`<C-w>c` on an `btv.view` buffer) is
         // the user-initiated close path: record the view id so the server fires its Lua
         // `on_close`, letting the owning plugin tear down a group of related views (e.g.
-        // bemtvi-diff closing all three diff panes when one is `:q`'d). The window itself
+        // bemtvi-git closing all three conflict panes when one is `:q`'d). The window itself
         // still closes here; the plugin's teardown — which goes through `destroy_view`,
         // not this path — closes the siblings without re-firing the event.
         if let Some(vid) = self.buffer().view_id() {

@@ -637,9 +637,12 @@ local AUTOCMD_EVENTS = {
   -- Files & environment
   "ColorScheme",
   "DirChanged",
+  "OptionSet",
   "EncodingChanged",
   "FileChangedShell",
   "FileChangedShellPost",
+  "FocusGained",
+  "FocusLost",
   -- Startup & plugins
   "PluginLoaded",
   "PluginsLoaded",

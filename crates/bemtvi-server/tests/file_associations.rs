@@ -8,13 +8,10 @@
 //! the way any other program would see it.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use bemtvi_rpc::{Incoming, Rpc};
 use bemtvi_server::ServerInit;
-use bemtvi_test_harness::{
-    attach, exec_lua, feed, lua_bool, poll_true, q, settle_ms, spawn, temp_root,
-};
+use bemtvi_test_harness::{attach, exec_lua, lua_bool, poll_true, settle_ms, spawn, temp_root};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// A fresh temp dir for one test.
@@ -64,7 +61,9 @@ struct Settled {
     ok: bool,
     /// The error's message when it rejected.
     message: String,
-    /// The extension count: the result's, or (a partial failure) the error's.
+    /// The extension count: the result's, or (a partial failure) the error's. Only the
+    /// Windows tests, which register something, have a count to check.
+    #[cfg_attr(not(windows), allow(dead_code))]
     extensions: u64,
 }
 
@@ -103,12 +102,13 @@ async fn settle_call(rpc: &Rpc, call: &str) -> Settled {
 }
 
 /// Poll until the answer file holds `want` (its whole text), or give up.
+#[cfg(windows)]
 async fn answer_becomes(answer: &Path, want: &str) -> bool {
     for _ in 0..250 {
         if std::fs::read_to_string(answer).is_ok_and(|s| s == want) {
             return true;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     false
 }
@@ -157,6 +157,7 @@ async fn no_offer_unless_the_launch_asks() {
 #[cfg(windows)]
 mod windows {
     use super::*;
+    use bemtvi_test_harness::{feed, q};
     use std::process::Command;
 
     /// A scratch `HKCU\Software\bemtvi-test-…\Classes`, deleted (whole) on drop.

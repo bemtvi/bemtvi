@@ -1368,18 +1368,27 @@ impl Editor {
         // `mark_resync` clears it, and move each mark back to its position in the
         // snapshot. Two kinds are left out of that. Decoration-provider marks
         // (`btv.decor`) are ephemeral viewport state, republished off-tick on every
-        // viewport/edit change, so they keep their live positions. The multi-cursor
+        // viewport/edit change, so they keep their live positions, clamped into the
+        // restored text until the provider republishes. The multi-cursor
         // marks are history: the cursor set rides back as captured, below.
         use crate::extmark::{ANCHOR_NS, CURSOR_NS};
-        let mut skip = self.ephemeral_extmark_namespaces();
+        let ephemeral = self.ephemeral_extmark_namespaces();
+        let mut skip = ephemeral.clone();
         skip.extend([CURSOR_NS, ANCHOR_NS]);
         let mut extmarks = std::mem::take(&mut self.buffer_mut().extmarks);
+        // To the decoration-provider marks the undo is a text change like any other,
+        // so they move with it as an edit would move them: a table's row marks follow
+        // their rows across `dd` + `u`, instead of drawing one row's stand-in on the
+        // next until the provider republishes.
+        let common = common_lines(&self.buffer().text, &snap.text);
+        let (start, old_end, new_end) = changed_byte_span(&self.buffer().text, &snap.text, common);
+        extmarks.shift_namespaces(&ephemeral, start, old_end, new_end);
         extmarks.adopt_positions_from(&snap.extmarks, snap.text.len(), &skip);
         for ns in [CURSOR_NS, ANCHOR_NS] {
             snap.extmarks.move_namespace_into(ns, &mut extmarks);
         }
         let ob = self.cur_mut();
-        let old_text = std::mem::replace(&mut ob.buffer.text, snap.text);
+        ob.buffer.text = snap.text;
         ob.buffer.no_lines = snap.no_lines;
         // We're back on a previously-seen state: it's clean only if it's the one
         // last written to disk. (`mark_resync` below sets `modified = true`, so
@@ -1398,7 +1407,7 @@ impl Editor {
         self.buffer_mut().modified = !clean;
         // vim's `u_undoredo` leaves `` `[ `` / `` `] `` in column 0 of the first and
         // last lines the undo (or redo) put back.
-        let (first, last) = changed_line_span(&old_text, &self.buffer().text);
+        let (first, last) = changed_line_span(&self.buffer().text, common);
         let top = self.buffer().line_count().saturating_sub(1);
         self.set_change_marks((first.min(top), 0), (last.min(top), 0));
         // The secondary multi-cursor set is window-local, but the undo tree is
@@ -1427,7 +1436,14 @@ impl Editor {
 /// The lines of `new` that differ from `old`: the first line past their common
 /// head through the last line before their common tail. A span that put back no
 /// line at all (lines were only removed) is the line after the removal.
-fn changed_line_span(old: &ropey::Rope, new: &ropey::Rope) -> (usize, usize) {
+fn changed_line_span(new: &ropey::Rope, (head, tail): (usize, usize)) -> (usize, usize) {
+    use crate::buffer::LINE_TYPE as LT;
+    let put_back = new.len_lines(LT) - head - tail;
+    (head, head + put_back.saturating_sub(1))
+}
+
+/// How many whole lines `old` and `new` share at the start and, after those, at the end.
+fn common_lines(old: &ropey::Rope, new: &ropey::Rope) -> (usize, usize) {
     use crate::buffer::LINE_TYPE as LT;
     let (on, nn) = (old.len_lines(LT), new.len_lines(LT));
     let mut head = 0;
@@ -1441,6 +1457,36 @@ fn changed_line_span(old: &ropey::Rope, new: &ropey::Rope) -> (usize, usize) {
     {
         tail += 1;
     }
-    let put_back = nn - head - tail;
-    (head, head + put_back.saturating_sub(1))
+    (head, tail)
+}
+
+/// The text change that takes `old` to `new`, as the one edit an extmark shift takes:
+/// `(start, old_end, new_end)` in bytes. `(head, tail)` are the lines the two share at
+/// either end ([`common_lines`]); within the lines between, the bytes they still share
+/// at either end are trimmed too, so a change inside a line moves only the marks past
+/// it on that line (a span of whole lines moved every mark on it to the next line).
+fn changed_byte_span(
+    old: &ropey::Rope,
+    new: &ropey::Rope,
+    (head, tail): (usize, usize),
+) -> (usize, usize, usize) {
+    use crate::buffer::LINE_TYPE as LT;
+    let (on, nn) = (old.len_lines(LT), new.len_lines(LT));
+    let mut start = old.line_to_byte_idx(head, LT);
+    let mut old_end = old.line_to_byte_idx(on - tail, LT).max(start);
+    let mut new_end = new.line_to_byte_idx(nn - tail, LT).max(start);
+    // The walks stay inside the lines that differ, so they cost the change.
+    while start < old_end && start < new_end && old.byte(start) == new.byte(start) {
+        start += 1;
+    }
+    while old_end > start && new_end > start && old.byte(old_end - 1) == new.byte(new_end - 1) {
+        old_end -= 1;
+        new_end -= 1;
+    }
+    // On character boundaries, so no mark is moved into the middle of one: the start
+    // down to the character it is in, the ends up past theirs.
+    let start = old.floor_char_boundary(start);
+    let old_end = old.ceil_char_boundary(old_end).max(start);
+    let new_end = new.ceil_char_boundary(new_end).max(start);
+    (start, old_end, new_end)
 }

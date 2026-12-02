@@ -176,13 +176,82 @@ pub struct VirtChunk {
 }
 
 /// The `virt_lines` (whole extra screen rows) anchored on one buffer line, split
-/// by where they draw: `above` the line or `below` it. Each inner `Vec<VirtChunk>`
-/// is one virtual line's chunk run. Returned per line by
-/// [`Buffer::virt_lines_by_line`](crate::Buffer::virt_lines_by_line).
+/// by where they draw: `above` the line, `below` it, or in place of its text rows
+/// (`virt_lines_replace`). Each inner `Vec<VirtChunk>` is one virtual line's chunk run.
+/// The store keeps one per line that has any, built once after a change (see
+/// [`ExtmarkStore::virt_rows_or_init`]); readers get them through [`VirtLines`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VirtLineRows {
     pub above: Vec<Vec<VirtChunk>>,
     pub below: Vec<Vec<VirtChunk>>,
+    pub replace: Vec<Vec<VirtChunk>>,
+}
+
+/// One window's view of a buffer's virtual rows: the store's per-line map, borrowed,
+/// with `reveal` (the window's cursor line) showing its own text however a
+/// `virt_lines_replace` mark would replace it. Returned by
+/// [`Buffer::virt_lines_by_line`](crate::Buffer::virt_lines_by_line); every walker of
+/// one window reads the same view, so they agree on how many rows each line takes.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VirtLines<'a> {
+    map: Option<&'a std::collections::BTreeMap<usize, VirtLineRows>>,
+    reveal: Option<usize>,
+}
+
+impl<'a> VirtLines<'a> {
+    pub(crate) fn new(
+        map: Option<&'a std::collections::BTreeMap<usize, VirtLineRows>>,
+        reveal: Option<usize>,
+    ) -> Self {
+        VirtLines { map, reveal }
+    }
+
+    /// The same rows with `reveal` showing its text instead.
+    pub fn with_reveal(self, reveal: Option<usize>) -> Self {
+        VirtLines { reveal, ..self }
+    }
+
+    /// The virtual rows of `line`, or `None` when it has none.
+    pub fn get(&self, line: usize) -> Option<VirtRowsAt<'a>> {
+        let r = self.map?.get(&line)?;
+        let replace: &'a [Vec<VirtChunk>] = if self.reveal == Some(line) {
+            &[]
+        } else {
+            &r.replace
+        };
+        Some(VirtRowsAt {
+            above: &r.above,
+            below: &r.below,
+            replace,
+        })
+    }
+}
+
+/// The virtual rows of one line as one window sees them (see [`VirtLines`]).
+/// `replace` is empty when the line draws its own text: no replace mark, or the line
+/// is the window's cursor line.
+#[derive(Debug, Clone, Copy)]
+pub struct VirtRowsAt<'a> {
+    pub above: &'a [Vec<VirtChunk>],
+    pub below: &'a [Vec<VirtChunk>],
+    pub replace: &'a [Vec<VirtChunk>],
+}
+
+impl VirtRowsAt<'_> {
+    /// The screen rows the line's text slot takes: the replacement's rows when it
+    /// is replaced, else `text_rows` (its soft-wrap segment count).
+    pub fn text_slot_rows(&self, text_rows: usize) -> usize {
+        if self.replace.is_empty() {
+            text_rows
+        } else {
+            self.replace.len()
+        }
+    }
+
+    /// Every screen row the line takes: the rows above, its text slot, the rows below.
+    pub fn total_rows(&self, text_rows: usize) -> usize {
+        self.above.len() + self.text_slot_rows(text_rows) + self.below.len()
+    }
 }
 
 /// Where a mark's `virt_text` is drawn, relative to the buffer line it anchors
@@ -246,6 +315,13 @@ pub struct VirtDecor {
     pub virt_lines: Vec<Vec<VirtChunk>>,
     /// Draw `virt_lines` above the anchored line rather than below it.
     pub virt_lines_above: bool,
+    /// btv-native: draw `virt_lines` **in place of** the anchored line's text rows
+    /// (all its soft-wrap segments) rather than beside them — except on a window's
+    /// cursor line, where the line's own text shows and these rows don't, so the
+    /// cursor always sits on text it can see. A multi-row layout of one line (a
+    /// markdown table row wrapped inside its columns) is drawn this way. Exclusive
+    /// with [`virt_lines_above`](Self::virt_lines_above).
+    pub virt_lines_replace: bool,
     /// A gutter sign glyph (1–2 cells, neovim's `sign_text`) drawn in the sign
     /// column on the anchored line's first display row. `None` ⇒ no sign.
     pub sign_text: Option<String>,
@@ -426,6 +502,9 @@ pub struct ExtmarkStore {
     /// runs, kept sorted by [`shift`](Self::shift), and not carried by a clone. See
     /// [`PosIndex`].
     index: PosIndex,
+    /// The per-line virtual rows, built on demand (see
+    /// [`virt_rows_or_init`](Self::virt_rows_or_init)) and dropped with the index.
+    virt_rows: VirtRowsCache,
 }
 
 /// Whether `m` carries `virt_lines` rows, the one payload
@@ -462,6 +541,20 @@ impl ExtmarkStore {
     fn touch_structure(&mut self) {
         self.generation = next_stamp();
         self.index = PosIndex::default();
+        self.virt_rows = VirtRowsCache::default();
+    }
+
+    /// The per-line virtual rows ([`VirtLineRows`]), built by `build` the first time
+    /// they are asked for after a change and kept until the next: any structural
+    /// change or edit drops them. `build` maps marks to lines, which takes the
+    /// buffer's text, so the buffer supplies it. The row walkers ask several times a
+    /// frame (view, scroll math, mouse), and each used to collect, sort and copy every
+    /// mark's rows again.
+    pub fn virt_rows_or_init(
+        &self,
+        build: impl FnOnce() -> std::collections::BTreeMap<usize, VirtLineRows>,
+    ) -> &std::collections::BTreeMap<usize, VirtLineRows> {
+        self.virt_rows.0.get_or_init(build)
     }
 
     /// Every mark whose `start` lies in `[lo, hi)`, with its namespace, in
@@ -660,6 +753,36 @@ impl ExtmarkStore {
         }
     }
 
+    /// Drop namespace `ns`'s marks whose start is in `drop`, or in none of `keep`: a decor
+    /// provider's publish for one window replaces its marks in that window's rows
+    /// (`drop`) and leaves them in the rows other windows show (`keep`), dropping any
+    /// no window shows.
+    pub fn clear_ns_except(
+        &mut self,
+        ns: u32,
+        drop: std::ops::Range<usize>,
+        keep: &[std::ops::Range<usize>],
+    ) {
+        self.touch_structure();
+        let Some(slot) = self.by_ns.get_mut(&ns) else {
+            return;
+        };
+        let mut dropped = 0usize;
+        let widths = &mut self.gutter_widths;
+        slot.marks.retain(|_, m| {
+            let kept = !drop.contains(&m.start) && keep.iter().any(|r| r.contains(&m.start));
+            if !kept {
+                if has_virt_lines(m) {
+                    dropped += 1;
+                }
+                count_gutter(widths, gutter_width(m), false);
+            }
+            kept
+        });
+        slot.touch();
+        self.virt_lines_marks -= dropped;
+    }
+
     /// Drop every mark in every namespace — used when the whole rope is replaced
     /// (undo/redo, file reload), where byte anchors are meaningless against the
     /// new text and there is nothing to rebuild them from.
@@ -712,7 +835,11 @@ impl ExtmarkStore {
     /// marks exist: every mark `self` shares with `snap` (the same placement: same
     /// namespace, id and [`serial`](Extmark::serial)) moves back to where `snap` had
     /// it, and every other mark of `self` keeps its place, clamped into the restored
-    /// text (`text_len` bytes). Namespaces in `skip` are left alone.
+    /// text (`text_len` bytes). Namespaces in `skip` keep their places too, clamped the
+    /// same way: a mark past the end of the text is no position at all, and the row
+    /// walks that turn a mark's byte into its line would panic on it (a decor
+    /// provider's mark on a line the undo took away did, before the provider could
+    /// republish).
     ///
     /// This is neovim's model: undo restores the text and where marks sit in it, but
     /// the set of marks is the plugins' to manage. A mark deleted through the API
@@ -727,6 +854,17 @@ impl ExtmarkStore {
     pub fn adopt_positions_from(&mut self, snap: &ExtmarkStore, text_len: usize, skip: &[u32]) {
         for (ns, slot) in &mut self.by_ns {
             if skip.contains(ns) {
+                if slot
+                    .marks
+                    .values()
+                    .any(|m| m.end.unwrap_or(m.start) > text_len)
+                {
+                    slot.index = PosIndex::default();
+                    for m in slot.marks.values_mut() {
+                        m.start = m.start.min(text_len);
+                        m.end = m.end.map(|e| e.min(text_len).max(m.start));
+                    }
+                }
                 continue;
             }
             let theirs = snap.by_ns.get(ns);
@@ -761,6 +899,14 @@ impl ExtmarkStore {
     /// id-ascending within each). For redraw projection, which priority-sorts.
     pub fn iter_all(&self) -> impl Iterator<Item = &Extmark> {
         self.by_ns.values().flat_map(|s| s.marks.values())
+    }
+
+    /// The highest id a mark of namespace `ns` holds (`0` for none).
+    pub fn max_id(&self, ns: u32) -> u64 {
+        self.by_ns
+            .get(&ns)
+            .and_then(|s| s.marks.keys().next_back().copied())
+            .unwrap_or(0)
     }
 
     /// How many marks namespace `ns` holds, in O(1). Lets a caller that addresses
@@ -839,6 +985,40 @@ impl ExtmarkStore {
         self.by_ns.values().all(|s| s.marks.is_empty())
     }
 
+    /// [`shift`](Self::shift) only the marks of namespaces `nss`: undo moves the
+    /// decoration-provider marks it doesn't restore by the text change it makes.
+    pub fn shift_namespaces(&mut self, nss: &[u32], start: usize, old_end: usize, new_end: usize) {
+        if old_end == start && new_end == start {
+            return;
+        }
+        let mut moved = false;
+        for (ns, slot) in &mut self.by_ns {
+            if !nss.contains(ns) {
+                continue;
+            }
+            for m in slot.marks.values_mut() {
+                m.start = if m.right_gravity {
+                    shift_right_gravity(m.start, start, old_end, new_end)
+                } else {
+                    shift_left_gravity(m.start, start, old_end, new_end)
+                };
+                if let Some(e) = m.end {
+                    let e = if m.end_right_gravity {
+                        shift_right_gravity(e, start, old_end, new_end)
+                    } else {
+                        shift_left_gravity(e, start, old_end, new_end)
+                    };
+                    m.end = Some(e.max(m.start));
+                }
+            }
+            slot.index = PosIndex::default();
+            moved = true;
+        }
+        if moved {
+            self.touch_structure();
+        }
+    }
+
     /// Shift all anchors for an edit that replaced `[start, old_end)` with new
     /// content ending at `new_end`. Called from the buffer's single edit choke
     /// point, so every edit path keeps marks correct.
@@ -884,6 +1064,8 @@ impl ExtmarkStore {
                 }
             }
         }
+        // Marks moved, and the text with them, so the lines they sit on may have.
+        self.virt_rows = VirtRowsCache::default();
         // The same move for the combined index and each namespace's run, when built,
         // so the next frame doesn't pay a rebuild for an edit.
         if let Some(ix) = self.index.0.get_mut() {
@@ -894,6 +1076,17 @@ impl ExtmarkStore {
                 ix.shift(start, old_end, new_end);
             }
         }
+    }
+}
+
+/// The lazily-built per-line virtual rows (see [`ExtmarkStore::virt_rows_or_init`]).
+/// Like [`PosIndex`], a clone starts empty.
+#[derive(Debug, Default)]
+struct VirtRowsCache(OnceLock<std::collections::BTreeMap<usize, VirtLineRows>>);
+
+impl Clone for VirtRowsCache {
+    fn clone(&self) -> Self {
+        Self::default()
     }
 }
 

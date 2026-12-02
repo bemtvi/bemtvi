@@ -94,6 +94,12 @@ pub enum RowKind {
     /// is how many buffer lines the fold collapses. The lines after `line` in the
     /// range are simply absent from the row list.
     Fold { line: usize, count: usize },
+    /// One row a `virt_lines_replace` mark draws **in place of** buffer line
+    /// `line`'s text; its chunk run lives in [`RenderRow::virt_line`], like a
+    /// virtual line's. The `first` row of the run shows the line's number in the
+    /// gutter; the line's own overlays (selection, search, highlights) don't paint
+    /// on any of them, since none shows the line's text.
+    Replaced { line: usize, first: bool },
     /// Filler past the end of the buffer — vim's `~`.
     Filler,
 }
@@ -135,6 +141,10 @@ pub struct RenderRow {
     /// extmark virt_text) clips its full-line spans to before rebasing them to
     /// row-local columns.
     pub seg_end_col: usize,
+    /// The row-local `[start, end)` cells of the `'showbreak'` marker baked onto this
+    /// continuation row's text (`None` on a first/only row, or with no marker): drawn
+    /// in `NonText`, as vim draws it.
+    pub break_marker: Option<(usize, usize)>,
     /// The `'breakindent'`/`'showbreak'` prefix width baked onto this row's text
     /// (`0` on a first/only row and under `nowrap`). A projection adds it when
     /// rebasing a clipped span, so overlays line up past the prefix.
@@ -162,6 +172,7 @@ impl RenderRow {
             search: Vec::new(),
             incsearch: None,
             seg_end_col,
+            break_marker: None,
             indent,
         }
     }
@@ -175,7 +186,30 @@ impl RenderRow {
         match self.kind {
             // A closed fold shows its first line's number, like vim.
             RowKind::Line { line, .. } | RowKind::Fold { line, .. } => Some(line + 1),
-            RowKind::VirtLine | RowKind::Filler => None,
+            // The first row standing in for a replaced line carries its number.
+            RowKind::Replaced { line, first: true } => Some(line + 1),
+            RowKind::Replaced { first: false, .. } | RowKind::VirtLine | RowKind::Filler => None,
+        }
+    }
+
+    /// 0-based buffer line this row belongs to, a [`RowKind::Replaced`] row included
+    /// (which [`line`](Self::line) leaves out, since it shows none of the line's text):
+    /// what to ask for "is this line on screen", as against "where is its text".
+    pub fn buffer_line(&self) -> Option<usize> {
+        match self.kind {
+            RowKind::Replaced { line, .. } => Some(line),
+            _ => self.line(),
+        }
+    }
+
+    /// The 1-based buffer line whose text this row shows, the key the per-row overlay
+    /// projections (treesitter, diagnostics, inlay hints, signs, `virt_text`) clip
+    /// their spans by: [`number`](Self::number), except on a [`RowKind::Replaced`]
+    /// row, which shows a number but none of the line's text.
+    pub fn text_line_number(&self) -> Option<usize> {
+        match self.kind {
+            RowKind::Replaced { .. } => None,
+            _ => self.number(),
         }
     }
 
@@ -185,7 +219,7 @@ impl RenderRow {
     pub fn line(&self) -> Option<usize> {
         match self.kind {
             RowKind::Line { line, .. } | RowKind::Fold { line, .. } => Some(line),
-            RowKind::VirtLine | RowKind::Filler => None,
+            RowKind::Replaced { .. } | RowKind::VirtLine | RowKind::Filler => None,
         }
     }
 
@@ -194,7 +228,10 @@ impl RenderRow {
     pub fn start_col(&self) -> usize {
         match self.kind {
             RowKind::Line { start_col, .. } => start_col,
-            RowKind::VirtLine | RowKind::Filler | RowKind::Fold { .. } => 0,
+            RowKind::VirtLine
+            | RowKind::Replaced { .. }
+            | RowKind::Filler
+            | RowKind::Fold { .. } => 0,
         }
     }
 
@@ -1008,6 +1045,9 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
         Some(head) => (head.line.min(line_count.saturating_sub(1)), head.col),
         None => (cur_line, w.cursor.col),
     };
+    // The line a `virt_lines_replace` mark leaves showing its text: the drawn caret's,
+    // the same line the scroll math and the mouse reveal (`Editor::reveal_line`).
+    let reveal = drawn_cursor.0;
     // The settled view's columns, for the `nowrap` `extends` / `precedes` markers, and
     // the drawn cursor's column (under `nowrap` its virtual column), whose cell no
     // marker may cover.
@@ -1053,6 +1093,7 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
         &collapsed,
         w.cursor,
         ed.cursor,
+        reveal,
     );
 
     let scroll = if w.focused {
@@ -1068,8 +1109,10 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
             // distance from the band; it isn't drawn, so keep its row in the band
             // rather than counting the rows all the way to it.
             let in_band = |line: usize| line.clamp(base_line, max_top + height);
+            // The whole band reveals the window's (destination) cursor line, as its
+            // rows below do, so every offset into it counts the same rows.
             let lead = screen_rows_between(
-                buf, base_line, max_top, line_count, wrap, width, tabstop, wo,
+                buf, base_line, max_top, line_count, wrap, width, tabstop, wo, reveal,
             );
             let band_height = lead + height;
             // How the selection rides the band, by selection kind. `sel_head` feeds
@@ -1134,6 +1177,7 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
                 if pan_only { &collapsed } else { &[] },
                 w.cursor,
                 sel_head,
+                reveal,
             );
             // Over the settled rows a cursor line's row is read off them, which
             // counts the folds the screen-row geometry below would not.
@@ -1152,7 +1196,7 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
             // hasn't to an edge, a row that isn't the cursor's.
             let has_row = |line: usize| {
                 band_rows.iter().any(|r| match r.kind {
-                    RowKind::Line { line: l, .. } => l == line,
+                    RowKind::Line { line: l, .. } | RowKind::Replaced { line: l, .. } => l == line,
                     RowKind::Fold { line: l, count } => (l..l + count).contains(&line),
                     _ => false,
                 })
@@ -1168,9 +1212,10 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
                     width,
                     tabstop,
                     wo,
+                    reveal,
                 ),
                 to_row: screen_rows_between(
-                    buf, base_line, ps.to_top, line_count, wrap, width, tabstop, wo,
+                    buf, base_line, ps.to_top, line_count, wrap, width, tabstop, wo, reveal,
                 ),
                 from_cursor_row: pan_cursor_row(ps.from_cursor).unwrap_or_else(|| {
                     cursor_band_row(
@@ -1182,6 +1227,7 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
                         width,
                         tabstop,
                         wo,
+                        reveal,
                     )
                 }),
                 to_cursor_row: pan_cursor_row(ps.to_cursor).unwrap_or_else(|| {
@@ -1194,6 +1240,7 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
                         width,
                         tabstop,
                         wo,
+                        reveal,
                     )
                 }),
                 from_leftcol: ps.from_leftcol,
@@ -1306,7 +1353,7 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
         let fits = top == 0
             && rows
                 .iter()
-                .filter_map(|r| r.line())
+                .filter_map(|r| r.buffer_line())
                 .max()
                 .map(|l| collapsed.iter().find(|f| f.start == l).map_or(l, |f| f.end))
                 .is_some_and(|l| l + 1 >= line_count);
@@ -1402,7 +1449,12 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
     let foldcolumn_width = w.options.foldcolumn;
     let foldcolumn: Vec<String> = if foldcolumn_width > 0 {
         rows.iter()
-            .map(|r| match r.line() {
+            .map(|r| match r.kind {
+                // A replaced line's marker goes on its first row, beside its number.
+                RowKind::Replaced { line, first: true } => Some(line),
+                _ => r.line(),
+            })
+            .map(|marked| match marked {
                 Some(line) => w
                     .folds
                     .column_marker(line, foldcolumn_width, w.options.foldenable),
@@ -1573,6 +1625,9 @@ fn line_text_rows_of(
 /// buffer-line viewport top to its screen-row offset within a band anchored at
 /// `base` — the bridge from the buffer-line scroll *gesture* to the screen-row
 /// band. (`target >= base`.)
+///
+/// `reveal` is the window's cursor line, which shows its text even where a
+/// `virt_lines_replace` mark would draw rows in its place.
 #[allow(clippy::too_many_arguments)]
 fn screen_rows_between(
     buf: &Buffer,
@@ -1583,13 +1638,17 @@ fn screen_rows_between(
     width: usize,
     tabstop: usize,
     wo: unicode::WrapOpts,
+    reveal: usize,
 ) -> usize {
-    let virt = buf.virt_lines_by_line();
+    let virt = buf.virt_lines_by_line(Some(reveal));
     (base..target)
         .map(|line| {
             if line < line_count {
-                line_text_rows_of(buf, line, wrap, width, tabstop, wo)
-                    + virt.get(&line).map_or(0, |r| r.above.len() + r.below.len())
+                match virt.get(line) {
+                    Some(r) if !r.replace.is_empty() => r.total_rows(0),
+                    Some(r) => r.total_rows(line_text_rows_of(buf, line, wrap, width, tabstop, wo)),
+                    None => line_text_rows_of(buf, line, wrap, width, tabstop, wo),
+                }
             } else {
                 1
             }
@@ -1602,6 +1661,8 @@ fn screen_rows_between(
 /// *above*. Mirrors [`Editor::cursor_screen_row`](crate::Editor) for the band at
 /// buffer-line granularity (the gesture carries lines, not the cursor's wrap
 /// segment, so a wrapped cursor lands on its line's first display row).
+/// `reveal` is the line the band shows as text despite a `virt_lines_replace` mark
+/// (see [`screen_rows_between`]).
 #[allow(clippy::too_many_arguments)]
 fn cursor_band_row(
     buf: &Buffer,
@@ -1612,12 +1673,23 @@ fn cursor_band_row(
     width: usize,
     tabstop: usize,
     wo: unicode::WrapOpts,
+    reveal: usize,
 ) -> usize {
     let above = buf
-        .virt_lines_by_line()
-        .get(&cursor_line)
+        .virt_lines_by_line(Some(reveal))
+        .get(cursor_line)
         .map_or(0, |r| r.above.len());
-    screen_rows_between(buf, base, cursor_line, line_count, wrap, width, tabstop, wo) + above
+    screen_rows_between(
+        buf,
+        base,
+        cursor_line,
+        line_count,
+        wrap,
+        width,
+        tabstop,
+        wo,
+        reveal,
+    ) + above
 }
 
 /// The placeholder text a closed fold shows on its single collapsed row.
@@ -1732,8 +1804,9 @@ fn row_skeleton(
     lcs: Option<&ListChars>,
     edges: Option<unicode::ListEdges>,
     folds: &[Fold],
+    reveal: usize,
 ) -> Vec<RenderRow> {
-    let virt_by_line = buf.virt_lines_by_line();
+    let virt_by_line = buf.virt_lines_by_line(Some(reveal));
     let mut rows = Vec::with_capacity(height);
     let push_virt = |rows: &mut Vec<RenderRow>, chunks: &[VirtChunk]| {
         rows.push(RenderRow::structural(
@@ -1777,9 +1850,9 @@ fn row_skeleton(
             buf_line = f.end + 1;
             continue;
         }
-        let virt = virt_by_line.get(&buf_line);
+        let virt = virt_by_line.get(buf_line);
         if let Some(v) = virt {
-            for vl in &v.above {
+            for vl in v.above {
                 if rows.len() >= height {
                     break;
                 }
@@ -1788,8 +1861,26 @@ fn row_skeleton(
         }
         // The buffer line's display rows: a single row at `nowrap`, else one per
         // soft-wrap segment. Each carries its byte slice and the screen column it
-        // begins at (`start_col`), which `render_rows` uses to clip overlays.
-        if wrap {
+        // begins at (`start_col`), which `render_rows` uses to clip overlays. A
+        // `virt_lines_replace` mark's rows stand in for all of them.
+        let replace = virt.map_or(&[][..], |v| v.replace);
+        if !replace.is_empty() {
+            for (i, vl) in replace.iter().enumerate() {
+                if rows.len() >= height {
+                    break;
+                }
+                rows.push(RenderRow::structural(
+                    RowKind::Replaced {
+                        line: buf_line,
+                        first: i == 0,
+                    },
+                    String::new(),
+                    Some(vl.clone()),
+                    usize::MAX,
+                    0,
+                ));
+            }
+        } else if wrap {
             let text = buf.line_cow(buf_line);
             // The `'breakindent'` / `'showbreak'` prefix on this line's continuation
             // rows; segments wrap into `width - prefix` cells (the first row keeps the
@@ -1797,6 +1888,7 @@ fn row_skeleton(
             // the client paints it as leading text — `render_rows` shifts this line's
             // overlays right by the prefix width to keep them aligned.
             let (prefix, indent) = unicode::break_prefix(&text, tabstop, width, wo);
+            let marker = unicode::break_marker_cells(&text, tabstop, width, wo);
             let segs = buf.wrap_rows(buf_line, &text, tabstop, width, indent, wo);
             // `'list'` glyphs, worked out once for the whole line: a tab's width and
             // whether a blank is leading / trailing depend on the line, not the row.
@@ -1825,7 +1917,7 @@ fn row_skeleton(
                 // The segment's end column (where the next segment begins) bounds the
                 // overlay clip; the last segment runs to end-of-line (`MAX`). The baked
                 // prefix is the rebase offset on continuation rows only.
-                rows.push(RenderRow::structural(
+                let mut row = RenderRow::structural(
                     RowKind::Line {
                         line: buf_line,
                         start_col: seg.start_col,
@@ -1834,7 +1926,11 @@ fn row_skeleton(
                     None,
                     segs.get(i + 1).map_or(usize::MAX, |s| s.start_col),
                     if seg.start_col == 0 { 0 } else { indent },
-                ));
+                );
+                if seg.start_col != 0 {
+                    row.break_marker = marker;
+                }
+                rows.push(row);
             }
         } else if rows.len() < height {
             rows.push(RenderRow::structural(
@@ -1852,7 +1948,7 @@ fn row_skeleton(
             break;
         }
         if let Some(v) = virt {
-            for vl in &v.below {
+            for vl in v.below {
                 if rows.len() >= height {
                     break;
                 }
@@ -1876,7 +1972,8 @@ fn row_skeleton(
 /// ends up with the defaults. This is the single place the settled frame and the
 /// scroll band both build their rows from.
 ///
-/// `cursor` drives the `incsearch` window; `sel_head` is the visual selection's
+/// `reveal` is the line a `virt_lines_replace` mark leaves showing its text (the
+/// window's drawn caret). `cursor` drives the `incsearch` window; `sel_head` is the visual selection's
 /// head — the live cursor for the settled frame, or the slide's furthest extent
 /// for the scroll band (so it carries the maximal selection it touches).
 #[allow(clippy::too_many_arguments)]
@@ -1898,9 +1995,11 @@ fn render_rows(
     folds: &[Fold],
     cursor: Cursor,
     sel_head: Cursor,
+    reveal: usize,
 ) -> Vec<RenderRow> {
     let mut rows = row_skeleton(
         ed, buf, base, height, line_count, wrap, reach, width, tabstop, wo, eob, lcs, edges, folds,
+        reveal,
     );
     if !focused {
         return rows;

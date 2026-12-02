@@ -19,7 +19,9 @@
 -- cannot drift: highlights, gutter signs, virtual text/lines and line backgrounds all
 -- draw from a provider. What `publish` adds over placing marks yourself is the
 -- LIFECYCLE — the generation gate that drops a publish from a scrolled-past viewport,
--- and the wholesale clear-and-reset of the provider's namespace on every republish.
+-- and the clear-and-reset of what the provider drew in the publishing window's rows on
+-- every republish (marks in rows another window on the buffer shows are kept, and any
+-- no window shows are dropped).
 
 btv.decor = btv.decor or {}
 
@@ -30,13 +32,17 @@ btv._decor = btv._decor or { providers = {} }
 -- `btv.decor.provider { name, bufs?, on_range }`: register a viewport decoration
 -- provider. `on_range(ctx, publish)` is called off the frame, once per visible-range
 -- change of a matching window, with a snapshot
---   `ctx = { win, buf, top, bot, lines, filetype, buftype, gen }`
+--   `ctx = { win, buf, top, bot, lines, filetype, buftype, gen, width, wrap, showbreak }`
 -- (`top`/`bot` are 0-based inclusive buffer rows; `lines` is exactly that slice;
--- `gen` is the viewport generation a publish carries back). While a smooth scroll is
--- about to play, `top`/`bot` span the whole slide, from the viewport it leaves to the
--- one it lands on (a few screens at most), so the rows sliding past keep their marks;
--- the next run, once it has landed, is the viewport alone. Paint every row in
--- `top`..`bot`, not just a window height of them. `bufs` scopes the
+-- `gen` is the viewport generation a publish carries back; `width` is the window's
+-- text area in cells, past every gutter, `wrap` its `'wrap'` and `showbreak` its
+-- `'showbreak'`. A change to the visible range, the text, `'tabstop'`, `width`, `wrap`
+-- or `showbreak` runs the provider again, so content fitted to the window follows a
+-- resize, and rows a provider wraps itself can mark their breaks as the window does).
+-- While a smooth scroll is about to play, `top`/`bot` span the whole slide, from the
+-- viewport it leaves to the one it lands on (a few screens at most), so the rows
+-- sliding past keep their marks; the next run, once it has landed, is the viewport
+-- alone. Paint every row in `top`..`bot`, not just a window height of them. `bufs` scopes the
 -- provider: `bufs.filetype = { "lua", "rust" }` runs it only in those filetypes,
 -- `bufs.buftype = { "quickfix" }` only in those buffer kinds, `bufs.buf = id` only in a
 -- specific buffer (constraints AND together); omitted ⇒ every buffer (the engine skips
@@ -51,6 +57,7 @@ btv._decor = btv._decor or { providers = {} }
 --   { row, 0, sign_text = ">>", sign_hl_group = "DiffAdd" },   -- a gutter sign
 --   { row, 0, virt_text = { { "  3 days ago", "Comment" } } }, -- inline blame
 --   { row, 0, line_hl_group = "DiffChange" },                  -- a line background
+--   { row, 0, virt_lines = rows, virt_lines_replace = true },  -- rows drawn instead of the line
 -- }
 -- ```
 -- `hl` is the decor-native shorthand for `hl_group`. A mark that would draw nothing —
@@ -124,7 +131,8 @@ function btv.decor.provider(spec)
     debounce = spec.debounce,
     query = spec.query,
     on_range = spec.on_range,
-    -- One namespace per provider: a republish clears it and re-sets, wholesale.
+    -- One namespace per provider: a republish clears the publishing window's rows of
+    -- it and re-sets them, keeping what it drew for other windows on the buffer.
     ns = btv.ns.create("btv.decor:" .. spec.name),
   }
   -- Re-registering a name replaces the provider (idempotent setup) rather than

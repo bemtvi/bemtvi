@@ -2347,6 +2347,12 @@ M._default_recommended = {
     desc = "Apply a project's .editorconfig to its buffers",
   },
   {
+    "bemtvi/bemtvi-git",
+    tag = "v1.0.0",
+    desc = "Git — changed files, change marks, diff, conflict and blame views (<leader>g)",
+    config = [[ require("bemtvi-git").setup({ keymaps = true }) ]],
+  },
+  {
     "bemtvi/bemtvi-markdown-preview",
     tag = "v1.0.2",
     desc = "Live markdown preview in your browser (:MarkdownPreview)",

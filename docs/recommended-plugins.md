@@ -53,11 +53,16 @@ the same docs are in the editor as `:help <plugin-name>`.
 | [bemtvi-efmls-configs](https://github.com/bemtvi/bemtvi-efmls-configs) | ~150 linters & formatters, via `efm-langserver` | at startup |
 | [bemtvi-snippets](https://github.com/bemtvi/bemtvi-snippets) | A snippet engine + the friendly-snippets collection | at startup |
 | [bemtvi-editorconfig](https://github.com/bemtvi/bemtvi-editorconfig) | A project's `.editorconfig` applied to its buffers | at startup |
+| [bemtvi-git](https://github.com/bemtvi/bemtvi-git) | Changed files, change marks in the gutter, and diff, conflict and blame views | at startup |
 | [bemtvi-markdown-preview](https://github.com/bemtvi/bemtvi-markdown-preview) | Live markdown preview in your browser | at startup |
 | [bemtvi-dap](https://github.com/bemtvi/bemtvi-dap) | A debugger front end (DAP) | on `<F5>` |
 
 "Loaded" is when the plugin's code actually runs: the lazy ones cost nothing until you
 press the key or run the command that triggers them.
+
+The plugins with views of their own (the tree, the help window, git's diff, conflict and
+blame views, the debugger's sidebar and REPL) bind their keys for both editing models, so
+they work the same in a [modeless](features/modeless.md) session.
 
 ### Appearance
 
@@ -116,9 +121,20 @@ completion row with `<C-y>`, jump between tabstops with `<C-j>` / `<C-k>`.
 **[bemtvi-editorconfig](https://github.com/bemtvi/bemtvi-editorconfig)** — reads the
 `.editorconfig` files above each file you open and applies indentation, line-ending and
 charset settings to that buffer. No configuration; switch it off per buffer or globally
-with `vim.g.editorconfig = false`.
+with `btv.g.editorconfig = false`.
 
 ### Reviewing and debugging
+
+**[bemtvi-git](https://github.com/bemtvi/bemtvi-git)** — git without leaving the editor,
+read through bemtvi's native `btv.git` rather than a `git` binary. `:GitChanges` picks from
+every changed file, `:GitDiffAll` shows all their diffs in one dock, `:GitDiff` opens a
+file's diff unified or side by side, `:GitDiffSplit` edits the buffer beside the file as the
+base has it, `:GitConflict` resolves a conflicted file side by side, and `:GitBlame` heads
+each change with its commit. Every buffer's added, changed and removed lines are marked in
+the gutter as you edit, with `]c` / `[c` to move between them. The set installs it with the
+`<leader>g` keys mapped (`gc` changed files, `ga` all diffs, `gd` diff, `gs` split, `gx`
+conflicts, `gl` blame). It compares against `HEAD` unless you set a base, per workspace if
+you like (`origin/main`, or where you branched from it).
 
 **[bemtvi-markdown-preview](https://github.com/bemtvi/bemtvi-markdown-preview)** —
 `:MarkdownPreview` serves your open markdown buffers over the editor's own HTTP mount and
@@ -179,9 +195,12 @@ Not offered on first run, but first-party and worth knowing about:
 - [**bemtvi-remotes**](https://github.com/bemtvi/bemtvi-remotes) — teaches `:connect` the
   `ssh://` and `container://` schemes, so the filesystem, processes and language servers
   live on a remote while the editing stays local.
-- [**bemtvi-lspconfig-base**](https://github.com/bemtvi/bemtvi-lspconfig-base) — the same
-  LSP configs trimmed to the most widely-used servers; a smaller alternative to
-  bemtvi-lspconfig, not a companion to it.
+- [**bemtvi-md-table**](https://github.com/bemtvi/bemtvi-md-table) — draws markdown
+  tables as aligned grids while you type, with the padding as virtual text, so the file
+  keeps exactly what you wrote. With `'wrap'` on, a table wider than the window wraps
+  inside its columns.
+- [**catppuccin-bemtvi**](https://github.com/bemtvi/catppuccin-bemtvi) — the Catppuccin
+  theme in its four flavours (`:colorscheme catppuccin-mocha`, …), ported to `btv.*`.
 
 ## See also
 

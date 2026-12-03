@@ -28,13 +28,13 @@ BUNDLE="$OUT/plugins-bundle.lua"
 # `_default_recommended`), so the demo runs the versions a fresh setup installs. Move a pin
 # when its tag moves there.
 PLUGINS=(
-  "bemtvi/bemtvi-keys-helper	2f9e1060cea16ad0a4c15bcfebc5d15e25cb17ab"
-  "bemtvi/bemtvi-tree	18f533977e06143334fa285cecd285124345a611"
+  "bemtvi/bemtvi-keys-helper	b2ec8d359c7061b6f469a9997cf1c74a58e7e28b"
+  "bemtvi/bemtvi-tree	0dae8e0a421eb26358bd97d0190c5f6f9a7d4f33"
   "bemtvi/bemtvi-line	ef85139ce85619e249ddfb54337aa218fd335c17"
-  "bemtvi/bemtvi-lspconfig	deafc538b71140646acc9b4bf0eaa302f669267c"
-  "bemtvi/bemtvi-diff	05bb889a91e21a317efa7dcd089833215284b24d"
+  "bemtvi/bemtvi-lspconfig	4dda75775eea61b80bb871d6048016a1b9850b6b"
+  "bemtvi/bemtvi-diff	22b5f2017a24d2071ee9991188ddcdb994486b9b"
   "bemtvi/bemtvi-snippets	b7f4fef2828668459f424d10c5d2a928232aa39e"
-  "bemtvi/bemtvi-markdown-preview	8472323d9bf06d0a15ba46a01a2a7a33752313b5"
+  "bemtvi/bemtvi-markdown-preview	79344e16c7c94410e4c4393803d28e4b99216300"
 )
 
 force=0
@@ -60,8 +60,9 @@ for entry in "${PLUGINS[@]}"; do
     git clone --quiet "$BASE/$repo.git" "$dest"
   fi
   git -C "$dest" checkout --quiet "$sha" || {
-    # Pin not present in the cached clone — refetch then checkout.
-    git -C "$dest" fetch --quiet origin && git -C "$dest" checkout --quiet "$sha"
+    # Pin not present in the cached clone — refetch (tags too: a release commit need not be
+    # reachable from a branch tip) then checkout.
+    git -C "$dest" fetch --quiet --tags origin && git -C "$dest" checkout --quiet "$sha"
   }
   got="$(git -C "$dest" rev-parse HEAD)"
   [ "$got" = "$sha" ] || { echo "error: $repo HEAD $got != pinned $sha" >&2; exit 1; }

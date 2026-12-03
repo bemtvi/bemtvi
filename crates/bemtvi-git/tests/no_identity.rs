@@ -101,5 +101,47 @@ fn a_checkout_works_with_no_git_identity_configured() {
         "two\n"
     );
 
+    // A submodule update checks the pinned commit out in a repository it opens itself
+    // (or has just cloned), not through the superproject's: that detach writes the
+    // submodule's reflog, so it needs the same fallback identity.
+    // Nested, and updated recursively, so the checkout also happens in a submodule's
+    // own submodule.
+    let add_submodule = |dir: &Path, url: &Path, at: &str| {
+        assert!(git(dir, &["init", "-q", "-b", "main"]));
+        let url = url.to_string_lossy().into_owned();
+        assert!(git(
+            dir,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                &url,
+                at
+            ]
+        ));
+        assert!(git(dir, &["commit", "-qm", "add"]));
+    };
+    let (mid, sup) = (base.join("mid"), base.join("sup"));
+    for d in [&mid, &sup] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    add_submodule(&mid, &repo, "deps/r");
+    add_submodule(&sup, &mid, "lib/mid");
+    // Twice: the first pass clones the submodules, the second opens the existing ones.
+    for pass in ["first", "second"] {
+        let updated = bemtvi_git::run_git_job(&GitJob::SubmoduleUpdate {
+            dir: sup.to_string_lossy().into_owned(),
+            init: true,
+            recursive: true,
+        });
+        assert!(updated.is_ok(), "{pass} submodule update: {updated:?}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(sup.join("lib/mid/deps/r/a.txt")).unwrap(),
+        "two\n"
+    );
+
     let _ = std::fs::remove_dir_all(&base);
 }

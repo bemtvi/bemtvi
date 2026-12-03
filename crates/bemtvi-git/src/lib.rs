@@ -111,11 +111,6 @@ fn egit(context: &str, e: impl std::fmt::Display) -> GitError {
 /// buffer `:edit`ed for a file not on disk, still inside the repo) — we discover from its
 /// parent. This keeps `btv.git.show`/`diff_file` reporting `ENOENT` ("no HEAD version") for
 /// an uncommitted new file rather than `ENOREPO`.
-///
-/// Moving HEAD (a checkout, a pull) writes a reflog entry signed with the committer
-/// identity, and gix refuses one when none is configured, so with no `user.name` /
-/// `user.email` anywhere every checkout failed. Plain git makes one up for the reflog;
-/// so does this, in memory and only when nothing is configured.
 fn open(path: &str) -> Result<gix::Repository, GitError> {
     let p = Path::new(path);
     // A bare relative name (`file.txt`) has the empty path as its parent: that is the
@@ -141,8 +136,19 @@ fn open(path: &str) -> Result<gix::Repository, GitError> {
             None => break,
         }
     }
-    let mut repo = gix::discover(from)
+    let repo = gix::discover(from)
         .map_err(|e| err("ENOREPO", format!("not a git repository ({path}): {e}")))?;
+    with_identity(repo)
+}
+
+/// `repo`, able to move its HEAD with no identity configured. Moving HEAD (a checkout,
+/// a pull, a submodule's pinned commit) writes a reflog entry signed with the committer
+/// identity, and gix refuses one when none is configured, so with no `user.name` /
+/// `user.email` anywhere it failed. Plain git makes one up for the reflog; so does this,
+/// in memory and only when nothing is configured. Every repository handle a verb moves
+/// HEAD on goes through here: [`open`]'s, and a submodule's, which is opened or cloned on
+/// its own rather than discovered.
+fn with_identity(mut repo: gix::Repository) -> Result<gix::Repository, GitError> {
     repo.committer_or_set_generic_fallback()
         .map_err(|e| egit("committer identity", e))?;
     Ok(repo)
@@ -1811,6 +1817,7 @@ fn update_submodules_of(
         };
         // Check out the gitlink-pinned commit on the repository we already opened —
         // `checkout` would only re-discover the same repo from `abs`.
+        let sub_repo = with_identity(sub_repo)?;
         checkout_commit(&sub_repo, pinned)?;
 
         if recursive {

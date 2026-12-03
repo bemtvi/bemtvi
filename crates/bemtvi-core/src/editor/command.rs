@@ -327,6 +327,11 @@ pub(crate) enum MoveAxis {
     LineAnchor,
     /// `j`/`k`: change line but keep the remembered desired column.
     VerticalKeep,
+    /// `gj`/`gk` (and `j`/`k` under `'displaymotion'`): land on the target, which
+    /// the motion already placed at the wanted column of its display row, and
+    /// remember `desired` — that column as a virtcol on the target's own line — so
+    /// the next display move after a short row lands back on it.
+    DisplayKeep { desired: usize },
 }
 
 pub(crate) struct MotionResult {

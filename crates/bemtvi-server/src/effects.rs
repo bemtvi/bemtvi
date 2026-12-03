@@ -2222,9 +2222,9 @@ impl EditHost {
                     OpenTarget::Vsplit => self.editor.open_buffer_in_split(id, true),
                 }
             }
-            WindowOp::SetTopline { win, top } => {
+            WindowOp::SetTopline { win, top, skip } => {
                 let id = resolve_win(self, win);
-                self.editor.set_window_topline(id, top);
+                self.editor.set_window_topline(id, top, skip);
             }
             WindowOp::SetLeftcol { win, leftcol } => {
                 let id = resolve_win(self, win);
@@ -2838,6 +2838,7 @@ impl EditHost {
                     listchars: opts.listchars.clone(),
                     padding: opts.padding.to_string(),
                     linebreak: opts.linebreak,
+                    displaymotion: opts.displaymotion,
                     breakindent: opts.breakindent,
                     showbreak: opts.showbreak.clone(),
                     breakindentopt: opts.breakindentopt.clone(),
@@ -2850,6 +2851,8 @@ impl EditHost {
                     // `winsaveview()` reports `topline` 1-based; `top` is 0-based.
                     topline: (top + 1) as u64,
                     leftcol: leftcol as u64,
+                    skiprow: self.editor.window_top_skip(id) as u64,
+                    skipcol: self.editor.window_top_skipcol(id) as u64,
                     float: self.editor.window_float_config(id).map(|cfg| {
                         float_mirror(cfg, cw, ch, self.editor.window_float_position(id))
                     }),
@@ -2979,6 +2982,7 @@ impl EditHost {
             cursorline: w.cursorline,
             wrap: w.wrap,
             linebreak: w.linebreak,
+            displaymotion: w.displaymotion,
             breakindent: w.breakindent,
             foldenable: w.foldenable,
             scrolloff: w.scrolloff,

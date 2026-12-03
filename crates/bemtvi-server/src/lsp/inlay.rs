@@ -365,6 +365,8 @@ impl EditHost {
             Some(style) => Value::from(styles.intern(style) as u64),
             None => Value::Nil,
         };
+        // Long lines copied once for this pass's rows (see `RowSeg::text_in`).
+        let mut line_text = crate::redraw::LineTextCache::default();
         let rows = segs
             .iter()
             .map(|seg| {
@@ -388,13 +390,17 @@ impl EditHost {
                 spans.sort_by_key(|s| s.byte_col);
                 // Only the head of the line this row can show (see `RowSeg::text`);
                 // a hint anchored past a cut head is off screen.
-                let Some(row_text) = buf.and_then(|b| seg.text(b, tabstop)) else {
+                let Some(row_text) = buf.and_then(|b| seg.text_in(b, tabstop, &mut line_text))
+                else {
                     return Value::Array(Vec::new());
                 };
                 let clipped = row_text.clipped();
                 let text = &row_text.text;
                 // Sorted by anchor, so one forward walk maps them all.
-                let mut vc = unicode::LineVirtcol::new(text, tabstop);
+                // Walked from the row's own start; a hint anchored before it belongs
+                // to an earlier row of the line.
+                let mut vc =
+                    unicode::LineVirtcol::from_seg(text, tabstop, seg.start_byte, seg.start);
                 let hints = spans
                     .iter()
                     // Skip an unresolved lazy placeholder (empty `text`): it has no
@@ -405,6 +411,9 @@ impl EditHost {
                     // row); a hint outside this row's segment is skipped.
                     .filter_map(|s| {
                         if clipped && s.byte_col > text.len() {
+                            return None;
+                        }
+                        if s.byte_col < seg.start_byte {
                             return None;
                         }
                         let col = vc.at(s.byte_col.min(text.len()));

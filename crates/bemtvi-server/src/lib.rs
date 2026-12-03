@@ -1666,7 +1666,7 @@ pub struct EditHost {
     /// `None` until the first diff that runs with a `WinScrolled` handler active —
     /// gated on a registered handler ([`au_active_events`](Self::au_active_events)),
     /// so scrolling costs nothing when nothing listens (like `CursorMoved`).
-    last_window_scroll: Option<Vec<(WindowId, usize, usize)>>,
+    last_window_scroll: Option<Vec<lifecycle::WindowScroll>>,
     /// The active tab at the last lifecycle diff; `None` until the startup seed. A
     /// change fires `TabLeave`(old) → … → `TabEnter`(new), bracketing the window
     /// events the switch causes (`TabLeave → WinLeave → … → WinEnter → TabEnter`).

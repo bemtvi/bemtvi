@@ -35,6 +35,16 @@
 --   :set wrap        fold the long lines back onto continuation rows
 --   gj / gk          step ONE display row (within a wrapped line), unlike j/k
 --                    which move a whole buffer line
+--   :set displaymotion   make plain j/k (and <Down>/<Up>) step display rows like
+--                    gj/gk — on the long paragraph, `j` now walks its rows. A
+--                    count (`2j`) and an operator (`dj`) still count buffer
+--                    lines. `:set dmo!` toggles it; off by default. It moves
+--                    the view by screen row too: with it on, <C-e>/<C-y>, the
+--                    page scrolls (<C-d>/<C-u>/<C-f>/<C-b>) and the mouse wheel
+--                    scroll the long paragraph a row at a time, so the window
+--                    can open partway through it (vim's 'smoothscroll'); a
+--                    `<<<` over the top row's first cells marks that it is not
+--                    the start of its line.
 --   g0 / g$          jump to the first / last column of the DISPLAY row (the
 --                    within-row siblings of gj/gk), unlike 0/$ which act on the
 --                    whole buffer line

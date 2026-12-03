@@ -92,7 +92,7 @@ fetch/compile — aren't listed; only the edges that still diverge are.)
   **search** booleans (`ignorecase` / `smartcase` / `wrapscan` / `hlsearch` /
   `incsearch`); the **window-local rendering** options (`number` /
   `relativenumber` / `cursorline` / `numberwidth` / `signcolumn` / `wrap` /
-  `linebreak` / `breakindent` / `showbreak` / `sidescroll` / `sidescrolloff` / `winhighlight` /
+  `linebreak` / `displaymotion` / `breakindent` / `showbreak` / `sidescroll` / `sidescrolloff` / `winhighlight` /
   `fillchars` / `list` / `listchars`); the **fold** options (`foldmethod` / `foldenable` / `foldcolumn` /
   `foldlevel`); the **buffer-local indentation** options (`tabstop` / `shiftwidth`
   / `softtabstop` / `expandtab` / `commentstring`); the **editing-feedback** pair
@@ -124,6 +124,18 @@ fetch/compile — aren't listed; only the edges that still diverge are.)
   filetype (the ~20 most common languages) when unset. Still, the **bulk** of
   vim's hundreds of options are missing — a write to an unmodeled option is
   recorded but inert.
+- **`'displaymotion'` is bemtvi's `'smoothscroll'` plus a `j`→`gj` switch.** One
+  window-local option makes `j`/`k` step display rows and every scroll (`<C-e>` /
+  `<C-y>`, the page scrolls, the wheel, the cursor-following scroll) move by screen
+  row, where vim splits these between `'smoothscroll'` and a mapping. A partial top
+  is counted in screen rows, not vim's `skipcol` columns. `winsaveview()` reports
+  both (`skipcol`, and bemtvi's own `skiprow`), and `btv.win.set_topline` /
+  `btv.win.restview` take `skiprow`. It counts the line's `virt_lines` too, so a
+  view can open inside the virtual rows drawn above a line. The `<<<` over a
+  partial top row is drawn over the row's text after expanding its tabs from the
+  row's start, as the clients do. A session, shada or buffer switch restores a
+  view on its whole top line. Without the option `H`/`M`/`L` count buffer lines,
+  not wrap rows.
 - **`'listchars'` departures.** `list` (also spelled `showwhitespace`) draws every
   key but `conceal`: `tab`, `space`, `multispace`, `lead`, `leadmultispace`,
   `trail`, `nbsp`, `eol`, and under `nowrap` the `extends` / `precedes` edge

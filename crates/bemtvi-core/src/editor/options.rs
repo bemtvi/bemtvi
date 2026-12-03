@@ -422,6 +422,7 @@ impl Editor {
             "foldenable" => Some(|o| &mut o.foldenable),
             "wrap" => Some(|o| &mut o.wrap),
             "linebreak" => Some(|o| &mut o.linebreak),
+            "displaymotion" => Some(|o| &mut o.displaymotion),
             "breakindent" => Some(|o| &mut o.breakindent),
             "list" => Some(|o| &mut o.list),
             _ => None,

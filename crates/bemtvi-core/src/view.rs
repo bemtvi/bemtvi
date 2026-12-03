@@ -145,6 +145,11 @@ pub struct RenderRow {
     /// continuation row's text (`None` on a first/only row, or with no marker): drawn
     /// in `NonText`, as vim draws it.
     pub break_marker: Option<(usize, usize)>,
+    /// The byte range `[start, end)` of its line this row shows: its wrap segment's,
+    /// with `end` `usize::MAX` on a line's last (or only) row. A per-row overlay
+    /// projection walks the line from `start`, not from the line's beginning, so a
+    /// view opening deep inside a huge wrapped line costs its window, not the line.
+    pub seg_bytes: (usize, usize),
     /// The `'breakindent'`/`'showbreak'` prefix width baked onto this row's text
     /// (`0` on a first/only row and under `nowrap`). A projection adds it when
     /// rebasing a clipped span, so overlays line up past the prefix.
@@ -173,6 +178,7 @@ impl RenderRow {
             incsearch: None,
             seg_end_col,
             break_marker: None,
+            seg_bytes: (0, usize::MAX),
             indent,
         }
     }
@@ -1094,6 +1100,7 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
         w.cursor,
         ed.cursor,
         reveal,
+        w.top_skip,
     );
 
     let scroll = if w.focused {
@@ -1103,17 +1110,30 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
             // height — so whichever endpoint the slide rests at, `height` real rows are
             // under the offset. `virt_lines` no longer force an instant snap: they are
             // just more rows in the band, counted by `screen_rows_between`.
-            let base_line = ps.from_top.min(ps.to_top);
+            // The band starts at the higher of the two views, partway through its top
+            // line when that view opens there (`'displaymotion'`), so a short slide
+            // deep in a long line carries its travel plus a window, never the rows
+            // above it. The other end sits that much further in, and so does a cursor
+            // on a later wrap row of its line.
+            let (base_line, base_skip) = (ps.from_top, ps.from_skip).min((ps.to_top, ps.to_skip));
             let max_top = ps.from_top.max(ps.to_top);
+            let offset_of = |top: usize, skip: usize| {
+                (screen_rows_between(
+                    buf, base_line, top, line_count, wrap, width, tabstop, wo, reveal,
+                ) + skip)
+                    .saturating_sub(base_skip)
+            };
+            let from_row = offset_of(ps.from_top, ps.from_skip);
+            let to_row = offset_of(ps.to_top, ps.to_skip);
             // A caret the scroll left off screen (a modeless wheel) can be any
             // distance from the band; it isn't drawn, so keep its row in the band
             // rather than counting the rows all the way to it.
             let in_band = |line: usize| line.clamp(base_line, max_top + height);
+            // The cursor's wrap row within its line, for a cursor the band holds.
+            let seg_in_band = |line: usize, seg: usize| if in_band(line) == line { seg } else { 0 };
             // The whole band reveals the window's (destination) cursor line, as its
             // rows below do, so every offset into it counts the same rows.
-            let lead = screen_rows_between(
-                buf, base_line, max_top, line_count, wrap, width, tabstop, wo, reveal,
-            );
+            let lead = from_row.max(to_row);
             let band_height = lead + height;
             // How the selection rides the band, by selection kind. `sel_head` feeds
             // the extent into `render_rows`; `sel_extends_down` tells the client which
@@ -1150,7 +1170,7 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
             };
             // A pan with no vertical travel slides the very rows the settled frame
             // shows, so it keeps their folds (the vertical band can't yet; see below).
-            let pan_only = ps.from_top == ps.to_top;
+            let pan_only = ps.from_top == ps.to_top && ps.from_skip == ps.to_skip;
             // The band is projected exactly like a window — one `render_rows` over the
             // taller screen-row range — so it carries every overlay the settled frame
             // does (selection, secondary selections, search, incsearch, and the
@@ -1178,6 +1198,8 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
                 w.cursor,
                 sel_head,
                 reveal,
+                // From the higher view's own first row (see `base_skip`).
+                base_skip,
             );
             // Over the settled rows a cursor line's row is read off them, which
             // counts the folds the screen-row geometry below would not.
@@ -1203,22 +1225,10 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
             };
             let cursor_off_band = !has_row(ps.from_cursor) || !has_row(ps.to_cursor);
             ScrollAnim {
-                from_row: screen_rows_between(
-                    buf,
-                    base_line,
-                    ps.from_top,
-                    line_count,
-                    wrap,
-                    width,
-                    tabstop,
-                    wo,
-                    reveal,
-                ),
-                to_row: screen_rows_between(
-                    buf, base_line, ps.to_top, line_count, wrap, width, tabstop, wo, reveal,
-                ),
+                from_row,
+                to_row,
                 from_cursor_row: pan_cursor_row(ps.from_cursor).unwrap_or_else(|| {
-                    cursor_band_row(
+                    (cursor_band_row(
                         buf,
                         base_line,
                         in_band(ps.from_cursor),
@@ -1228,10 +1238,11 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
                         tabstop,
                         wo,
                         reveal,
-                    )
+                    ) + seg_in_band(ps.from_cursor, ps.from_cursor_seg))
+                    .saturating_sub(base_skip)
                 }),
                 to_cursor_row: pan_cursor_row(ps.to_cursor).unwrap_or_else(|| {
-                    cursor_band_row(
+                    (cursor_band_row(
                         buf,
                         base_line,
                         in_band(ps.to_cursor),
@@ -1241,7 +1252,8 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
                         tabstop,
                         wo,
                         reveal,
-                    )
+                    ) + seg_in_band(ps.to_cursor, ps.to_cursor_seg))
+                    .saturating_sub(base_skip)
                 }),
                 from_leftcol: ps.from_leftcol,
                 to_leftcol: ps.to_leftcol,
@@ -1289,31 +1301,33 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
     // continuation row that the fold replaced).
     let (cur_line, cur_col) = drawn_cursor;
     let cursor_folded = collapsed.iter().any(|f| f.contains(cur_line));
-    let (cursor_extra_rows, cursor_seg_col, cursor_prefix) = if wrap && width > 0 && !cursor_folded
-    {
-        // `line_cow` borrows the rope chunk (no copy) when the line is contiguous —
-        // the per-frame projection must not copy a huge wrapped line per window.
-        let line = buf.line_cow(cur_line);
-        let indent = unicode::cont_indent(&line, tabstop, width, wo);
-        let segs = buf.wrap_rows(cur_line, &line, tabstop, width, indent, wo);
-        let idx = segs
-            .iter()
-            .rposition(|s| cur_col >= s.start_byte)
-            .unwrap_or(0);
-        // The prefix sits on continuation rows only (segment index > 0).
-        let prefix = if idx > 0 { indent } else { 0 };
-        (idx, segs[idx].start_col, prefix)
-    } else {
-        (0, 0, 0)
-    };
+    let (cursor_extra_rows, cursor_seg_col, cursor_prefix, cursor_seg_byte) =
+        if wrap && width > 0 && !cursor_folded {
+            // Never the line's text: the per-frame projection must not copy a huge
+            // wrapped line per window.
+            let indent = buf.line_cont_indent(cur_line, tabstop, width, wo);
+            let segs = buf.line_wrap_rows(cur_line, tabstop, width, wo);
+            let idx = segs
+                .partition_point(|s| s.start_byte <= cur_col)
+                .saturating_sub(1);
+            // The prefix sits on continuation rows only (segment index > 0).
+            let prefix = if idx > 0 { indent } else { 0 };
+            (idx, segs[idx].start_col, prefix, segs[idx].start_byte)
+        } else {
+            (0, 0, 0, 0)
+        };
     let (cursor_screen_col, cursor_width) = {
         // Only the text up to (and a little past) the cursor bears on its column and
         // cell width, so read that head rather than the whole of a huge line.
         let line = buf.line_head(cur_line, cur_col.saturating_add(256));
         let tab = buf.options.effective_tabstop();
+        // Measured from the cursor's own row (its start byte sits at that row's text
+        // column), so a cursor deep inside a huge wrapped line costs its row.
+        let col =
+            unicode::LineVirtcol::from_seg(&line, tab, cursor_seg_byte, cursor_seg_col).at(cur_col);
         (
-            unicode::virtcol(&line, cur_col, tab).saturating_sub(cursor_seg_col) + cursor_prefix,
-            unicode::cursor_cell_width(&line, cur_col, tab),
+            col.saturating_sub(cursor_seg_col) + cursor_prefix,
+            unicode::cursor_cell_width_at(&line, cur_col, col, tab),
         )
     };
     // The inline cells at the cursor's own column that it paints before: in Insert
@@ -1333,14 +1347,17 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
             .iter()
             .find(|f| f.contains(cur_line))
             .map_or(cur_line, |f| f.start);
-        screen_row_of(&rows, shown).is_none()
-            || (!wrap && {
-                let painted = unicode::painted_col(
-                    cursor_screen_col,
-                    &buf.inline_splices_upto(cur_line, buf.options.effective_tabstop(), cur_col),
-                ) - cursor_inline_before;
-                painted < w.leftcol || painted >= w.leftcol + width
-            })
+        (if cursor_folded {
+            screen_row_of(&rows, shown).is_none()
+        } else {
+            seg_row_of(&rows, cur_line, cursor_seg_col).is_none()
+        }) || (!wrap && {
+            let painted = unicode::painted_col(
+                cursor_screen_col,
+                &buf.inline_splices_upto(cur_line, buf.options.effective_tabstop(), cur_col),
+            ) - cursor_inline_before;
+            painted < w.leftcol || painted >= w.leftcol + width
+        })
     };
 
     // The scroll markers. Down the side, a page of the window's rows over the range
@@ -1482,8 +1499,8 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
         // scrolled to it) — clamp it to the nearest edge for the rendered ruler.
         // The cursor's line lands at its first display row; `cursor_extra_rows` then
         // steps down to the wrapped row the cursor's column is on (0 under nowrap).
-        cursor_row: screen_row_of(&rows, cur_line)
-            .map(|r| r + cursor_extra_rows)
+        cursor_row: seg_row_of(&rows, cur_line, cursor_seg_col)
+            .or_else(|| screen_row_of(&rows, cur_line).map(|r| r + cursor_extra_rows))
             .unwrap_or_else(|| {
                 if cur_line < top {
                     0
@@ -1614,9 +1631,7 @@ fn line_text_rows_of(
     if !wrap || width == 0 {
         return 1;
     }
-    let text = buf.line_cow(line);
-    let indent = unicode::cont_indent(&text, tabstop, width, wo);
-    buf.wrap_rows(line, &text, tabstop, width, indent, wo).len()
+    buf.line_wrap_rows(line, tabstop, width, wo).len()
 }
 
 /// The number of **screen rows** the buffer lines `[base, target)` occupy: each
@@ -1805,8 +1820,14 @@ fn row_skeleton(
     edges: Option<unicode::ListEdges>,
     folds: &[Fold],
     reveal: usize,
+    skip: usize,
 ) -> Vec<RenderRow> {
     let virt_by_line = buf.virt_lines_by_line(Some(reveal));
+    // A view opening partway through its top line (`'displaymotion'` scrolling) leaves
+    // out that line's first `skip` rows (its `virt_lines` above, then its wrap rows):
+    // they are scrolled off above the window. They are counted off as the line is
+    // laid out, never built, so a view deep into a huge line costs its window.
+    let mut to_skip = skip;
     let mut rows = Vec::with_capacity(height);
     let push_virt = |rows: &mut Vec<RenderRow>, chunks: &[VirtChunk]| {
         rows.push(RenderRow::structural(
@@ -1837,6 +1858,8 @@ fn row_skeleton(
         // after the start are skipped. Checked before virtual lines / wrapping so
         // a closed fold shows just the fold text, as vim does.
         if let Some(f) = folds.iter().find(|f| f.contains(buf_line)) {
+            // One row, with nothing in it to skip.
+            to_skip = 0;
             rows.push(RenderRow::structural(
                 RowKind::Fold {
                     line: f.start,
@@ -1856,6 +1879,10 @@ fn row_skeleton(
                 if rows.len() >= height {
                     break;
                 }
+                if to_skip > 0 {
+                    to_skip -= 1;
+                    continue;
+                }
                 push_virt(&mut rows, vl);
             }
         }
@@ -1868,6 +1895,10 @@ fn row_skeleton(
             for (i, vl) in replace.iter().enumerate() {
                 if rows.len() >= height {
                     break;
+                }
+                if to_skip > 0 {
+                    to_skip -= 1;
+                    continue;
                 }
                 rows.push(RenderRow::structural(
                     RowKind::Replaced {
@@ -1889,20 +1920,33 @@ fn row_skeleton(
             // overlays right by the prefix width to keep them aligned.
             let (prefix, indent) = unicode::break_prefix(&text, tabstop, width, wo);
             let marker = unicode::break_marker_cells(&text, tabstop, width, wo);
-            let segs = buf.wrap_rows(buf_line, &text, tabstop, width, indent, wo);
-            // `'list'` glyphs, worked out once for the whole line: a tab's width and
-            // whether a blank is leading / trailing depend on the line, not the row.
-            let subs = lcs
-                .map(|l| unicode::list_subs(&text, buf.trailing_blank_start(buf_line), tabstop, l));
+            let segs = buf.line_wrap_rows(buf_line, tabstop, width, wo);
+            debug_assert_eq!(indent, buf.line_cont_indent(buf_line, tabstop, width, wo));
+            // Where the line's trailing blanks start, for the `'list'` glyphs each row
+            // works out for its own bytes (`list_subs_in`).
+            let trail = lcs.map(|_| buf.trailing_blank_start(buf_line));
             for (i, seg) in segs.iter().enumerate() {
                 if rows.len() >= height {
                     break;
                 }
-                let mut body = match &subs {
-                    Some(subs) => {
-                        unicode::apply_list_subs(&text, seg.start_byte, seg.end_byte, subs)
+                if to_skip > 0 {
+                    to_skip -= 1;
+                    continue;
+                }
+                let mut body = match (lcs, trail) {
+                    (Some(l), Some(trail)) => {
+                        let subs = unicode::list_subs_in(
+                            &text,
+                            seg.start_byte,
+                            seg.end_byte,
+                            seg.start_col,
+                            trail,
+                            tabstop,
+                            l,
+                        );
+                        unicode::apply_list_subs(&text, seg.start_byte, seg.end_byte, &subs)
                     }
-                    None => text[seg.start_byte..seg.end_byte].to_string(),
+                    _ => text[seg.start_byte..seg.end_byte].to_string(),
                 };
                 if i + 1 == segs.len() {
                     if let Some(eol) = lcs.and_then(|l| l.eol) {
@@ -1930,8 +1974,18 @@ fn row_skeleton(
                 if seg.start_col != 0 {
                     row.break_marker = marker;
                 }
+                row.seg_bytes = (
+                    seg.start_byte,
+                    if i + 1 == segs.len() {
+                        usize::MAX
+                    } else {
+                        seg.end_byte
+                    },
+                );
                 rows.push(row);
             }
+        } else if to_skip > 0 {
+            to_skip -= 1;
         } else if rows.len() < height {
             rows.push(RenderRow::structural(
                 RowKind::Line {
@@ -1952,13 +2006,47 @@ fn row_skeleton(
                 if rows.len() >= height {
                     break;
                 }
+                if to_skip > 0 {
+                    to_skip -= 1;
+                    continue;
+                }
                 push_virt(&mut rows, vl);
             }
         }
+        // Only the top line has rows to skip.
+        to_skip = 0;
         buf_line += 1;
     }
     rows.truncate(height);
+    if skip > 0 && width >= 3 {
+        if let Some(first) = rows.first_mut().filter(|r| r.is_continuation()) {
+            mark_skipped_top(first, tabstop);
+        }
+    }
     rows
+}
+
+/// Draw vim's `<<<` over the first three cells of a view's top row when the view
+/// opens partway through that line (`'displaymotion'` scrolling; vim's
+/// `'smoothscroll'`), so the row doesn't pass for the start of the line. The cells
+/// are painted in `NonText` through the row's `'showbreak'` marker span, which grows
+/// to cover them. The row's tabs are expanded first, from the row's own start as the
+/// clients expand them, so the three cells are the three the row would have shown.
+fn mark_skipped_top(row: &mut RenderRow, tabstop: usize) {
+    let mut expanded = String::with_capacity(row.text.len());
+    let mut col = 0;
+    for g in unicode_segmentation::UnicodeSegmentation::graphemes(row.text.as_str(), true) {
+        if g == "\t" {
+            let n = tabstop.max(1) - col % tabstop.max(1);
+            expanded.extend(std::iter::repeat_n(' ', n));
+            col += n;
+        } else {
+            expanded.push_str(g);
+            col += unicode::display_width(g);
+        }
+    }
+    row.text = format!("<<<{}", unicode::skip_cells(&expanded, 3));
+    row.break_marker = Some((0, row.break_marker.map_or(3, |(_, end)| end.max(3))));
 }
 
 /// Build the full [`RenderRow`] layout for a window's text body: the structural
@@ -1996,10 +2084,11 @@ fn render_rows(
     cursor: Cursor,
     sel_head: Cursor,
     reveal: usize,
+    skip: usize,
 ) -> Vec<RenderRow> {
     let mut rows = row_skeleton(
         ed, buf, base, height, line_count, wrap, reach, width, tabstop, wo, eob, lcs, edges, folds,
-        reveal,
+        reveal, skip,
     );
     if !focused {
         return rows;
@@ -2049,6 +2138,16 @@ fn render_rows(
             .and_then(|s| clip(s, start_col, end_col, indent));
     }
     rows
+}
+
+/// Screen row (index into a [`RenderRow`] layout) showing the wrap row of buffer
+/// line `line` that begins at screen column `start_col` (`0` for its first or only
+/// row), or `None` when that row isn't on screen — scrolled off below, or above
+/// when the view opens partway through the line.
+fn seg_row_of(rows: &[RenderRow], line: usize, start_col: usize) -> Option<usize> {
+    rows.iter().position(|r| {
+        matches!(r.kind, RowKind::Line { line: l, start_col: c } if l == line && c == start_col)
+    })
 }
 
 /// Screen row (index into a [`RenderRow`] layout) showing buffer line `line`

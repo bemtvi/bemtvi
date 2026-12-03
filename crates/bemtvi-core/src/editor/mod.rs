@@ -1684,11 +1684,11 @@ pub struct Editor {
     /// (etc.) map or runs the default scroll. See [`crate::editor::mouse`].
     pub mouse_wheels: Vec<mouse::WheelGesture>,
 
-    /// Set by a scroll command or a cursor motion at the moment it fires:
-    /// `(top, cursor.line, leftcol)` *before* the move. Consumed at the end of
-    /// `input` to build `pending_scroll` when the viewport ends up moving more than a
-    /// line or a column.
-    scroll_from: Option<(usize, usize, usize)>,
+    /// Set by a scroll command or a cursor motion at the moment it fires: the view
+    /// and cursor *before* the move ([`scroll_snapshot`](Self::scroll_snapshot)).
+    /// Consumed at the end of `input` to build `pending_scroll` when the viewport
+    /// ends up moving more than a line (or row) or a column.
+    scroll_from: Option<windows::ScrollFrom>,
     /// The scroll gesture from the most recent input, projected into the next
     /// `View` and then cleared (so it animates exactly once).
     pending_scroll: Option<PendingScroll>,
@@ -2862,7 +2862,7 @@ impl Editor {
         // typing is an edit, which unsets the snapshot like any other.
         let pre_tick = self.buffer().changedtick;
         if self.scroll_gesture_mode() {
-            self.scroll_from = Some((self.top, self.cursor.line, self.leftcol));
+            self.scroll_from = Some(self.scroll_snapshot());
         }
 
         // Dot-repeat recording. The *outer* call (not a `.` replay) records its
@@ -3076,7 +3076,21 @@ impl Editor {
         if self.scroll_from.is_some() || !self.scroll_gesture_mode() {
             return;
         }
-        self.scroll_from = Some((self.top, self.cursor.line, self.leftcol));
+        self.scroll_from = Some(self.scroll_snapshot());
+    }
+
+    /// The focused window's viewport and cursor now, as a scroll gesture's start.
+    /// The partial-top rows and the cursor's wrap row are only measured where the
+    /// window scrolls by row, so the per-key snapshot costs nothing otherwise.
+    pub(crate) fn scroll_snapshot(&self) -> windows::ScrollFrom {
+        let by_row = self.scrolls_by_row();
+        windows::ScrollFrom {
+            top: self.top,
+            cursor: self.cursor.line,
+            leftcol: self.leftcol,
+            skip: if by_row { self.top_skip() } else { 0 },
+            cursor_seg: if by_row { self.cursor_wrap_seg() } else { 0 },
+        }
     }
 
     /// Whether a viewport move in the current mode slides: not in insert or command
@@ -3106,15 +3120,11 @@ impl Editor {
     /// by keyboard [`input`](Self::input) and the wheel ([`mouse`](Self::mouse)) so
     /// both animate identically.
     pub(crate) fn finalize_scroll_gesture(&mut self) {
-        let Some((from_top, from_cursor, from_leftcol)) = self.scroll_from.take() else {
+        let Some(from) = self.scroll_from.take() else {
             return;
         };
-        let vertical = from_top.abs_diff(self.top) > 1;
-        let horizontal = from_leftcol.abs_diff(self.leftcol) > 1;
-        if !vertical && !horizontal {
-            return;
-        }
-        // Honor `'scrollanim'` / `'scrollanimduration'`: with animation off (or a
+        // Checked first: with no slide to build, the rows travelled needn't be
+        // counted. Honor `'scrollanim'` / `'scrollanimduration'`: with animation off (or a
         // zero duration cap) emit no `scroll` descriptor, so the client snaps
         // straight to the destination instead of sliding. `'scrollanim'` is resolved
         // per-window — the focused window's local override (the side-by-side diff sets
@@ -3130,10 +3140,26 @@ impl Editor {
         if !scrollanim || dur_cap == 0 {
             return;
         }
+        // Under `'displaymotion'` the view moves by screen rows and may open partway
+        // through a line, so the slide's travel is counted in rows between the two
+        // positions; otherwise in buffer lines, as before.
+        let by_row = self.scrolls_by_row();
+        let cap = self.text_height().saturating_mul(2).max(1);
+        let to_pos = (self.top, if by_row { self.top_skip() } else { 0 });
+        let from_pos = (from.top, from.skip);
+        let travel = if by_row {
+            self.row_geom().rows_between(from_pos, to_pos, cap + 1)
+        } else {
+            from.top.abs_diff(self.top)
+        };
+        let vertical = travel > 1;
+        let horizontal = from.leftcol.abs_diff(self.leftcol) > 1;
+        if !vertical && !horizontal {
+            return;
+        }
         // Cap the visual travel so a huge jump (e.g. `G` in a big file) animates a
         // bounded slide of the last couple of screens instead of projecting
         // thousands of lines into the view.
-        let cap = self.text_height().saturating_mul(2).max(1);
         let clamp = |from: usize, to: usize| {
             if from > to {
                 from.min(to + cap)
@@ -3141,39 +3167,62 @@ impl Editor {
                 from.max(to.saturating_sub(cap))
             }
         };
+        let to_seg = if by_row { self.cursor_wrap_seg() } else { 0 };
         // A one-line vertical shift riding a sideways pan is no slide of its own.
-        let (from_top, from_cursor) = if vertical {
-            (
-                clamp(from_top, self.top),
-                clamp(from_cursor, self.cursor.line),
-            )
+        let (from_pos, from_cursor, from_seg) = if !vertical {
+            (to_pos, self.cursor.line, to_seg)
+        } else if by_row {
+            // The same cap in rows: start at most `cap` rows from the destination.
+            let start = if travel > cap {
+                let down = from_pos > to_pos;
+                let g = self.row_geom();
+                g.step_pos(to_pos, cap, down, (usize::MAX, usize::MAX)).0
+            } else {
+                from_pos
+            };
+            let cursor = clamp(from.cursor, self.cursor.line);
+            // A clamped cursor starts on its line's first row.
+            let seg = if cursor == from.cursor {
+                from.cursor_seg
+            } else {
+                0
+            };
+            (start, cursor, seg)
         } else {
-            (self.top, self.cursor.line)
+            (
+                (clamp(from.top, self.top), 0),
+                clamp(from.cursor, self.cursor.line),
+                0,
+            )
         };
         // The same bound sideways: at most a couple of text widths of travel.
         let hcap = self.text_width().saturating_mul(2).max(1);
         let from_leftcol = if !horizontal {
             self.leftcol
-        } else if from_leftcol > self.leftcol {
-            from_leftcol.min(self.leftcol + hcap)
+        } else if from.leftcol > self.leftcol {
+            from.leftcol.min(self.leftcol + hcap)
         } else {
-            from_leftcol.max(self.leftcol.saturating_sub(hcap))
+            from.leftcol.max(self.leftcol.saturating_sub(hcap))
         };
-        // 8ms per line of travel (4ms per column, a column being about half a line's
-        // height wide), clamped to the configurable `scrollanimduration` ceiling
-        // (default 160). The floor is the usual 80ms, lowered to the cap itself when
-        // the user picks a shorter one so a small cap means a fixed, snappy slide
-        // rather than an empty range.
-        let dist = (from_top.abs_diff(self.top) as u64 * 8)
-            .max(from_leftcol.abs_diff(self.leftcol) as u64 * 4);
+        // 8ms per line (or row) of travel (4ms per column, a column being about half
+        // a line's height wide), clamped to the configurable `scrollanimduration`
+        // ceiling (default 160). The floor is the usual 80ms, lowered to the cap
+        // itself when the user picks a shorter one so a small cap means a fixed,
+        // snappy slide rather than an empty range.
+        let rows = if vertical { travel.min(cap) } else { 0 };
+        let dist = (rows as u64 * 8).max(from_leftcol.abs_diff(self.leftcol) as u64 * 4);
         self.pending_scroll = Some(PendingScroll {
-            from_top,
+            from_top: from_pos.0,
             to_top: self.top,
             from_cursor,
             to_cursor: self.cursor.line,
             from_leftcol,
             to_leftcol: self.leftcol,
             duration_ms: dist.clamp(80.min(dur_cap), dur_cap),
+            from_skip: from_pos.1,
+            to_skip: to_pos.1,
+            from_cursor_seg: from_seg,
+            to_cursor_seg: to_seg,
         });
     }
 

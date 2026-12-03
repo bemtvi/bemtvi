@@ -120,6 +120,9 @@ pub struct WindowMirror {
     /// `'linebreak'` — whether a soft-wrapped row breaks at a blank instead of
     /// mid-word (so `vim.wo`/`vim.o` read it back).
     pub linebreak: bool,
+    /// `'displaymotion'` — whether `j`/`k` step display rows on a wrapped line (so
+    /// `vim.wo`/`vim.o` read it back).
+    pub displaymotion: bool,
     /// `'breakindent'` — whether soft-wrap continuation rows keep the wrapped line's
     /// indent (so `vim.wo`/`vim.o` read it back).
     pub breakindent: bool,
@@ -155,6 +158,12 @@ pub struct WindowMirror {
     pub topline: u64,
     /// First visible screen column (`winsaveview().leftcol`).
     pub leftcol: u64,
+    /// Screen rows of the top line scrolled off above the window (`'displaymotion'`
+    /// scrolling opens a view partway through a wrapped line); `0` otherwise.
+    pub skiprow: u64,
+    /// The same as screen columns (`winsaveview().skipcol`): where the first wrap row
+    /// the view shows begins.
+    pub skipcol: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub float: Option<FloatMirror>,
     /// This window's jumplist for `vim.fn.getjumplist`, oldest-first. Omitted from
@@ -566,6 +575,7 @@ pub struct WoGlobalMirror {
     pub cursorline: bool,
     pub wrap: bool,
     pub linebreak: bool,
+    pub displaymotion: bool,
     pub breakindent: bool,
     pub foldenable: bool,
     pub scrolloff: usize,

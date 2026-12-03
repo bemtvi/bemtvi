@@ -2387,6 +2387,10 @@ impl Editor {
     fn wheel_scroll_vertical(&mut self, win: WindowId, delta: i64) {
         let last = self.window_last_line(win);
         let th = self.window_text_height(win);
+        if self.window_scrolls_by_row(win) {
+            self.wheel_scroll_rows(win, delta);
+            return;
+        }
         let max_top = self.wheel_max_top(win, th);
         if win == self.current_window_id() {
             let old_top = self.top;
@@ -2397,7 +2401,7 @@ impl Editor {
             if new_top == old_top {
                 return;
             }
-            self.scroll_from = Some((old_top, self.cursor.line, self.leftcol));
+            self.scroll_from = Some(self.scroll_snapshot());
             self.top = new_top;
             // A modeless session leaves the caret where it is; vim pulls the cursor
             // into the view.
@@ -2460,6 +2464,91 @@ impl Editor {
         }
     }
 
+    /// Whether window `win` scrolls by screen row: `'displaymotion'` on a wrapping
+    /// window ([`scrolls_by_row`](Self::scrolls_by_row) for any window).
+    fn window_scrolls_by_row(&self, win: WindowId) -> bool {
+        if win == self.current_window_id() {
+            return self.scrolls_by_row();
+        }
+        self.window_options(win)
+            .is_some_and(|o| o.displaymotion && o.wrap)
+            && self.window_row_geom(win).is_some()
+    }
+
+    /// [`wheel_scroll_vertical`](Self::wheel_scroll_vertical) under `'displaymotion'`:
+    /// the view moves `delta` screen rows, so a wrapped line scrolls through a row at
+    /// a time and the window can open partway through it, and a cursor left inside
+    /// the margin moves to its edge a row at a time. Same limits, the same modeless
+    /// caret, the same stashed scroll for a window you are not in.
+    fn wheel_scroll_rows(&mut self, win: WindowId, delta: i64) {
+        let down = delta > 0;
+        let rows = usize::try_from(delta.unsigned_abs()).unwrap_or(usize::MAX);
+        if win == self.current_window_id() {
+            let old_top = self.top;
+            let th = self.text_height();
+            let from = self.scroll_snapshot();
+            if self.scroll_view_rows(rows, down) == 0 {
+                return;
+            }
+            self.scroll_from = Some(from);
+            if !self.detach_view((old_top, self.leftcol)) {
+                self.keep_cursor_by_row(th);
+            }
+            self.finalize_scroll_gesture();
+            return;
+        }
+        let th = self.window_text_height(win);
+        let keep_caret = self.options.modeless
+            && self.tree_of_window(win).is_some_and(|(_, t)| {
+                let w = t.get(win);
+                self.buffer_modifiable(w.buffer) && w.saved_cursors.is_empty()
+            });
+        let Some((old_top, cursor, so)) = self.tree_of_window(win).map(|(_, t)| {
+            let w = t.get(win);
+            let so = super::cursor::scroll_margin(w.options.scrolloff, th);
+            (w.saved_top, w.saved_cursor, so)
+        }) else {
+            return;
+        };
+        let Some(g) = self.window_row_geom(win) else {
+            return;
+        };
+        let cur = (old_top, self.window_top_skip(win));
+        let limit = g.scroll_limit(cur, rows, so).max(cur);
+        let (pos, moved) = g.step_pos(cur, rows, down, limit);
+        if moved == 0 {
+            return;
+        }
+        // Park the caret a row at a time, keeping its place within the row.
+        let parked = (!keep_caret)
+            .then(|| {
+                let seg = g.wrap_seg(cursor.line, cursor.col);
+                let end = g.end_cap(pos, th);
+                let (line, to) = g.park_pos(pos, th, so, end, (cursor.line, seg))?;
+                Some((line, g.land_col(cursor.line, cursor.col, line, to)))
+            })
+            .flatten();
+        let Some(tree) = self.tree_of_window_mut(win) else {
+            return;
+        };
+        let w = tree.get_mut(win);
+        w.saved_top = pos.0;
+        w.top_skip = (pos.1 > 0).then_some(super::windows::TopSkip {
+            buffer: w.buffer,
+            line: pos.0,
+            rows: pos.1,
+        });
+        if keep_caret {
+            let (buffer, cursor, leftcol) = (w.buffer, w.saved_cursor, w.saved_leftcol);
+            self.detach_unfocused_view(win, buffer, cursor, (old_top, leftcol));
+            return;
+        }
+        if let Some((line, col)) = parked {
+            w.saved_cursor.line = line;
+            w.saved_cursor.col = col;
+        }
+    }
+
     /// The deepest `top` the wheel scrolls window `win`, `th` text rows tall, to: far
     /// enough that its last line keeps its `'scrolloff'` rows above it — the focused
     /// window's [`max_scroll_top`](Self::max_scroll_top), measured the same way for
@@ -2501,7 +2590,7 @@ impl Editor {
             if new == old {
                 return;
             }
-            self.scroll_from = Some((self.top, self.cursor.line, old));
+            self.scroll_from = Some(self.scroll_snapshot());
             self.leftcol = new;
             if !self.detach_view((self.top, old)) {
                 self.keep_cursor_in_leftcol();
@@ -2897,7 +2986,9 @@ impl Editor {
         // reached. Without wrapping / virtual lines this is one row per line and
         // resolves to `top + rel_y`, the simple inverse.
         let mut line = top;
-        let mut remaining = rel_y;
+        // A view opening partway through its top line has that line's first rows
+        // scrolled off above it: the walk counts them as if they were on screen.
+        let mut remaining = rel_y + self.window_top_skip(win);
         let seg;
         let seg_end; // the column the next display row starts at
         let indent; // continuation-prefix cells baked onto the resolved row
@@ -3128,10 +3219,9 @@ fn wrap_segs(
     wo: crate::unicode::WrapOpts,
 ) -> (Vec<crate::unicode::WrapSeg>, usize) {
     if wrap && width > 0 {
-        let indent = crate::unicode::cont_indent(text, tabstop, width, wo);
         (
-            buf.wrap_rows(line, text, tabstop, width, indent, wo),
-            indent,
+            buf.line_wrap_rows(line, tabstop, width, wo).to_vec(),
+            buf.line_cont_indent(line, tabstop, width, wo),
         )
     } else {
         (

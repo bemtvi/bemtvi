@@ -787,6 +787,432 @@ async fn gj_crosses_lines_and_falls_back_to_j_without_wrap() {
     );
 }
 
+/// A wrapped buffer (`nonumber`/`norelativenumber`/`wrap`, so rows are the full 80
+/// columns) on `body`, with the RPC connection's `incoming` kept alive.
+async fn wrapped(name: &str, body: &str) -> (Rpc, UnboundedReceiver<Incoming>) {
+    let path = write_temp(name, "txt", body);
+    let (rpc, incoming) = start(Some(path)).await;
+    feed(
+        &rpc,
+        ":set nonumber<CR>:set norelativenumber<CR>:set wrap<CR>",
+    );
+    let _ = lines(&rpc).await;
+    (rpc, incoming)
+}
+
+#[tokio::test]
+async fn j_k_move_by_buffer_line_unless_displaymotion_is_set() {
+    // Off (the default), `j` on a soft-wrapped line is vim's `j`: the next BUFFER line.
+    let body = format!("{}\nsecond\n", "a".repeat(200));
+    let (rpc, _incoming) = wrapped("dmoff", &body).await;
+    feed(&rpc, "gg05l");
+    feed(&rpc, "j");
+    assert_eq!(
+        cursor(&rpc).await,
+        (2, 5),
+        "nodisplaymotion: j == buffer line"
+    );
+
+    // On, `j`/`k` step the wrapped line's display rows (80 + 80 + 40), keeping the
+    // column within the row, then cross to the next line.
+    feed(&rpc, ":set displaymotion<CR>gg05l");
+    feed(&rpc, "j");
+    assert_eq!(cursor(&rpc).await, (1, 85), "displaymotion: j → second row");
+    feed(&rpc, "j");
+    assert_eq!(cursor(&rpc).await, (1, 165), "displaymotion: j → third row");
+    feed(&rpc, "j");
+    assert_eq!(cursor(&rpc).await, (2, 5), "displaymotion: j crosses lines");
+    feed(&rpc, "k");
+    assert_eq!(cursor(&rpc).await, (1, 165), "displaymotion: k → last row");
+    feed(&rpc, "<Up>");
+    assert_eq!(cursor(&rpc).await, (1, 85), "<Up> follows j/k");
+
+    // Under `nowrap` the option has nothing to follow: `j` is a buffer line again.
+    feed(&rpc, ":set nowrap<CR>gg05l");
+    feed(&rpc, "j");
+    assert_eq!(cursor(&rpc).await, (2, 5), "nowrap: j == buffer line");
+}
+
+#[tokio::test]
+async fn displaymotion_keeps_counts_and_operators_on_buffer_lines() {
+    // A count stays a buffer-line count (so a `relativenumber` jump lands where the
+    // gutter says), and an operator keeps `j`/`k` linewise.
+    let body = format!("{}\ntwo\nthree\nfour\n", "a".repeat(200));
+    let (rpc, _incoming) = wrapped("dmcount", &body).await;
+    feed(&rpc, ":set displaymotion<CR>gg0");
+    feed(&rpc, "2j");
+    assert_eq!(cursor(&rpc).await, (3, 0), "2j counts buffer lines");
+    feed(&rpc, "gg0dj");
+    assert_eq!(
+        lines(&rpc).await,
+        vec!["three", "four"],
+        "dj deletes two whole buffer lines"
+    );
+}
+
+#[tokio::test]
+async fn displaymotion_remembers_the_column_across_a_short_row() {
+    // The wanted column survives a row too short to hold it, as `j` does: from
+    // column 50, the second row of line 1 (20 cells) clamps to its end, and the
+    // next `j` lands back on column 50 of line 2.
+    let body = format!("{}\n{}\n", "a".repeat(100), "b".repeat(100));
+    let (rpc, _incoming) = wrapped("dmsticky", &body).await;
+    feed(&rpc, ":set displaymotion<CR>gg050l");
+    feed(&rpc, "j");
+    assert_eq!(
+        cursor(&rpc).await,
+        (1, 99),
+        "clamped to the short row's end"
+    );
+    feed(&rpc, "j");
+    assert_eq!(cursor(&rpc).await, (2, 50), "column 50 remembered");
+    feed(&rpc, "kk");
+    assert_eq!(cursor(&rpc).await, (1, 50), "and remembered going up");
+}
+
+#[tokio::test]
+async fn displaymotion_steps_over_a_closed_fold() {
+    // A closed fold is one display row: `j` lands on its header, then past it,
+    // never inside its hidden range (as plain `j` does).
+    let (rpc, _incoming) = wrapped("dmfold", "one\ntwo\nthree\nfour\n").await;
+    feed(&rpc, ":set displaymotion<CR>2Gzfjgg");
+    let _ = lines(&rpc).await;
+    feed(&rpc, "j");
+    assert_eq!(cursor(&rpc).await.0, 2, "onto the fold's header");
+    feed(&rpc, "j");
+    assert_eq!(cursor(&rpc).await.0, 4, "past the folded lines");
+    feed(&rpc, "k");
+    assert_eq!(cursor(&rpc).await.0, 2, "back up onto the header");
+}
+
+/// One buffer line of `rows` full 80-cell rows, each carrying its row number (`r00`,
+/// `r01`, …) so a painted row says which row of the line it is. The number sits three
+/// cells in, clear of the `<<<` a view opening partway through the line draws there.
+fn tall_line(rows: usize) -> String {
+    (0..rows)
+        .map(|i| format!("{:.<80}", format!("...r{i:02}")))
+        .collect()
+}
+
+#[tokio::test]
+async fn displaymotion_scrolls_a_row_at_a_time_through_a_tall_line() {
+    // A line taller than the window: `j` past the bottom row scrolls ONE row, so the
+    // view opens partway through the line, instead of leaving the cursor off screen.
+    let (rpc, mut incoming) = wrapped("dmtall", &format!("{}\nnext\n", tall_line(60))).await;
+    let map = redraw_after(&rpc, &mut incoming, ":set displaymotion<CR>gg0").await;
+    let th = view_lines(&map).len();
+    assert!(th < 60, "the line is taller than the {th}-row window");
+
+    let map = redraw_after(&rpc, &mut incoming, &"j".repeat(th)).await;
+    let rows = view_lines(&map);
+    // vim's `<<<` marks a top row that is not the start of its line.
+    assert!(
+        rows[0].starts_with("<<<r01"),
+        "the partial top row is marked: {:?}",
+        rows[0]
+    );
+    assert!(!rows[1].starts_with("<<<"), "only the top row");
+    assert!(
+        rows[0].contains("r01"),
+        "one row scrolled off: {:?}",
+        rows[0]
+    );
+    assert!(rows[th - 1].contains(&format!("r{th:02}")));
+    assert_eq!(
+        view_u64(&map, "cursor_row") as usize,
+        th - 1,
+        "cursor on the bottom row"
+    );
+    assert_eq!(cursor(&rpc).await, (1, th * 80));
+
+    // A click on the partial view lands on the row it shows, not the line's first.
+    bemtvi_test_harness::feed_mouse(&rpc, "left", "press", 0, 5);
+    assert_eq!(
+        cursor(&rpc).await,
+        (1, 80 + 5),
+        "row 0 shows the line's row 1"
+    );
+
+    // Back up past the top: the view follows a row at a time and opens on the line
+    // again.
+    let map = redraw_after(&rpc, &mut incoming, "k").await;
+    assert!(
+        view_lines(&map)[0].starts_with("...r00"),
+        "the line's start, unmarked"
+    );
+    assert_eq!(view_u64(&map, "cursor_row"), 0);
+}
+
+#[tokio::test]
+async fn displaymotion_opens_partway_through_the_line_above() {
+    // Crossing from a wrapped line to the next one at the bottom scrolls one row, so
+    // the top of the window can be the middle of the line above.
+    let body = format!("{}\nlast\n", tall_line(60));
+    let (rpc, mut incoming) = wrapped("dmabove", &body).await;
+    let map = redraw_after(&rpc, &mut incoming, ":set displaymotion<CR>G").await;
+    let th = view_lines(&map).len();
+    // `G` shows the end of the tall line above `last`: its last `th - 1` rows.
+    let rows = view_lines(&map);
+    assert_eq!(rows[th - 1], "last");
+    assert!(
+        rows[0].contains(&format!("r{:02}", 60 - (th - 1))),
+        "the window opens partway through the tall line: {:?}",
+        rows[0]
+    );
+    // Off, the view only ever opens on a whole line: the tall line can't fit above
+    // `last`, so `last` is the top row.
+    let map = redraw_after(&rpc, &mut incoming, ":set nodisplaymotion<CR>").await;
+    assert_eq!(view_lines(&map)[0], "last");
+}
+
+/// `tall_line(rows)` followed by `extra` short lines `l1`, `l2`, …, so the view has
+/// somewhere to scroll past it.
+fn tall_then_short(rows: usize, extra: usize) -> String {
+    let mut body = tall_line(rows);
+    for i in 1..=extra {
+        body.push_str(&format!("\nl{i}"));
+    }
+    body.push('\n');
+    body
+}
+
+#[tokio::test]
+async fn ctrl_e_and_ctrl_y_scroll_a_screen_row_under_displaymotion() {
+    let (rpc, mut incoming) = wrapped("dmce", &tall_then_short(3, 40)).await;
+    let map = redraw_after(&rpc, &mut incoming, ":set displaymotion<CR>gg0<C-e>").await;
+    let rows = view_lines(&map);
+    assert!(
+        rows[0].contains("r01"),
+        "one row off the top: {:?}",
+        rows[0]
+    );
+    // The cursor's row went off the top: it moves to the first row the view shows.
+    assert_eq!(cursor(&rpc).await, (1, 80));
+    assert_eq!(view_u64(&map, "cursor_row"), 0);
+
+    let map = redraw_after(&rpc, &mut incoming, "<C-e>").await;
+    assert!(view_lines(&map)[0].contains("r02"));
+    let map = redraw_after(&rpc, &mut incoming, "<C-e>").await;
+    assert_eq!(view_lines(&map)[0], "l1", "past the wrapped line");
+    let map = redraw_after(&rpc, &mut incoming, "<C-y>").await;
+    assert!(
+        view_lines(&map)[0].contains("r02"),
+        "back onto its last row"
+    );
+    // A count scrolls that many rows.
+    let map = redraw_after(&rpc, &mut incoming, "2<C-y>").await;
+    assert!(view_lines(&map)[0].contains("r00"));
+
+    // Off, <C-e> drops the whole wrapped line at once.
+    let map = redraw_after(&rpc, &mut incoming, ":set nodisplaymotion<CR>gg<C-e>").await;
+    assert_eq!(view_lines(&map)[0], "l1");
+}
+
+#[tokio::test]
+async fn ctrl_e_keeps_scrolloff_in_rows_under_displaymotion() {
+    let (rpc, mut incoming) = wrapped("dmceso", &tall_then_short(10, 40)).await;
+    let map = redraw_after(&rpc, &mut incoming, ":set displaymotion so=2<CR>gg0<C-e>").await;
+    assert!(view_lines(&map)[0].contains("r01"));
+    // Two rows of margin above the cursor: it sits on the line's row 3.
+    assert_eq!(view_u64(&map, "cursor_row"), 2);
+    assert_eq!(cursor(&rpc).await, (1, 3 * 80));
+}
+
+#[tokio::test]
+async fn page_scrolls_page_through_a_tall_line_under_displaymotion() {
+    let (rpc, mut incoming) = wrapped("dmpage", &tall_then_short(60, 5)).await;
+    let map = redraw_after(&rpc, &mut incoming, ":set displaymotion<CR>gg0").await;
+    let th = view_lines(&map).len();
+
+    // <C-d>: half a window of rows; the cursor keeps its screen row.
+    let half = th / 2;
+    let map = redraw_after(&rpc, &mut incoming, "<C-d>").await;
+    assert!(
+        view_lines(&map)[0].contains(&format!("r{half:02}")),
+        "half a page of rows: {:?}",
+        view_lines(&map)[0]
+    );
+    assert_eq!(cursor(&rpc).await, (1, half * 80));
+    assert_eq!(view_u64(&map, "cursor_row"), 0);
+    let map = redraw_after(&rpc, &mut incoming, "<C-u>").await;
+    assert!(view_lines(&map)[0].contains("r00"));
+
+    // <C-f>: a window less two rows, still inside the 60-row line.
+    let page = th - 2;
+    let map = redraw_after(&rpc, &mut incoming, "<C-f>").await;
+    assert!(view_lines(&map)[0].contains(&format!("r{page:02}")));
+    assert_eq!(cursor(&rpc).await.0, 1, "the cursor stays on the tall line");
+    let map = redraw_after(&rpc, &mut incoming, "<C-b>").await;
+    assert!(view_lines(&map)[0].contains("r00"));
+
+    // Off, <C-f> pages past the whole line.
+    let map = redraw_after(&rpc, &mut incoming, ":set nodisplaymotion<CR>gg<C-f>").await;
+    assert!(!view_lines(&map)[0].contains('r'));
+}
+
+#[tokio::test]
+async fn the_wheel_scrolls_screen_rows_under_displaymotion() {
+    let (rpc, mut incoming) = wrapped("dmwheel", &tall_then_short(10, 40)).await;
+    feed(&rpc, ":set displaymotion mousescroll=ver:3<CR>gg0");
+    let _ = lines(&rpc).await;
+    bemtvi_test_harness::feed_mouse(&rpc, "wheel", "down", 3, 10);
+    let map = redraw_after(&rpc, &mut incoming, "").await;
+    assert!(
+        view_lines(&map)[0].contains("r03"),
+        "a notch is three screen rows: {:?}",
+        view_lines(&map)[0]
+    );
+    assert_eq!(
+        cursor(&rpc).await,
+        (1, 3 * 80),
+        "pulled onto the first row shown"
+    );
+    bemtvi_test_harness::feed_mouse(&rpc, "wheel", "up", 3, 10);
+    let map = redraw_after(&rpc, &mut incoming, "").await;
+    assert!(view_lines(&map)[0].contains("r00"));
+}
+
+/// The text of band row `row` of the redraw's scroll gesture.
+fn scroll_line(map: &[(Value, Value)], row: usize) -> String {
+    scroll(map)
+        .and_then(|s| s.iter().find(|(k, _)| k.as_str() == Some("lines")))
+        .and_then(|(_, v)| v.as_array())
+        .and_then(|a| a.get(row))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+#[tokio::test]
+async fn page_scrolls_slide_by_rows_under_displaymotion() {
+    // <C-d> inside a tall wrapped line slides the band by screen rows: it starts on
+    // the row the view opened on and settles on the row it opens on now, partway
+    // through the line, and the cursor slides down its wrap rows with it.
+    let (rpc, mut incoming) = wrapped("dmslide", &tall_then_short(60, 5)).await;
+    let map = redraw_after(&rpc, &mut incoming, ":set displaymotion<CR>gg0").await;
+    let th = view_lines(&map).len();
+    let half = th / 2;
+
+    let map = scroll_after(&rpc, &mut incoming, "<C-d>").await;
+    assert_eq!(scroll_u64(&map, "from_row"), 0);
+    assert_eq!(scroll_u64(&map, "to_row") as usize, half);
+    assert!(scroll_line(&map, half).contains(&format!("r{half:02}")));
+    assert_eq!(scroll_u64(&map, "from_cursor_row"), 0);
+    assert_eq!(scroll_u64(&map, "to_cursor_row") as usize, half);
+    // Settled, the view opens on that same row.
+    assert!(view_lines(&map)[0].contains(&format!("r{half:02}")));
+
+    // From a partial top: the band starts on the row that view opened on (so it
+    // never carries the rows above it), and slides down half a window from there.
+    let map = scroll_after(&rpc, &mut incoming, "<C-d>").await;
+    assert_eq!(scroll_u64(&map, "from_row"), 0);
+    assert!(scroll_line(&map, 0).contains(&format!("r{half:02}")));
+    assert_eq!(scroll_u64(&map, "to_row") as usize, half);
+    assert!(scroll_line(&map, half).contains(&format!("r{:02}", 2 * half)));
+}
+
+#[tokio::test]
+async fn a_one_row_ctrl_e_does_not_slide_under_displaymotion() {
+    // As a one-line <C-e> stays crisp, so does a one-row one.
+    let (rpc, mut incoming) = wrapped("dmcrisp", &tall_then_short(10, 40)).await;
+    let _ = redraw_after(&rpc, &mut incoming, ":set displaymotion<CR>gg0").await;
+    let map = redraw_after(&rpc, &mut incoming, "<C-e>").await;
+    assert!(view_lines(&map)[0].contains("r01"));
+    assert!(scroll(&map).is_none(), "a one-row scroll carries no slide");
+    // Three rows does.
+    let map = scroll_after(&rpc, &mut incoming, "3<C-e>").await;
+    assert_eq!(
+        scroll_u64(&map, "from_row"),
+        0,
+        "the band starts where the view was"
+    );
+    assert_eq!(scroll_u64(&map, "to_row"), 3);
+    assert!(scroll_line(&map, 3).contains("r04"));
+}
+
+#[tokio::test]
+async fn h_m_l_land_on_the_rows_a_partial_view_shows() {
+    // With the view opening partway through a wrapped line, `H` is the first row it
+    // shows (not the line's hidden start), and `M` / `L` count screen rows, so none
+    // of the three scrolls the view to reach its row.
+    let (rpc, mut incoming) = wrapped("dmhml", &tall_then_short(6, 60)).await;
+    let map = redraw_after(&rpc, &mut incoming, ":set displaymotion<CR>gg0").await;
+    let th = view_lines(&map).len();
+    let map = redraw_after(&rpc, &mut incoming, "3j2<C-e>").await;
+    assert!(view_lines(&map)[0].starts_with("<<<r02"));
+
+    for (keys, row) in [("H", 0), ("L", th - 1), ("M", (th - 1) / 2), ("2H", 1)] {
+        let map = redraw_after(&rpc, &mut incoming, keys).await;
+        assert!(
+            view_lines(&map)[0].starts_with("<<<r02"),
+            "{keys} leaves the view where it is: {:?}",
+            view_lines(&map)[0]
+        );
+        assert_eq!(
+            view_u64(&map, "cursor_row") as usize,
+            row,
+            "{keys} lands on row {row}"
+        );
+    }
+    // `H` lands on the row's own start, two rows into the tall line.
+    feed(&rpc, "H");
+    assert_eq!(cursor(&rpc).await, (1, 2 * 80));
+}
+
+#[tokio::test]
+async fn a_partial_top_reads_back_restores_and_fires_winscrolled() {
+    let (rpc, mut incoming) = wrapped("dmview", &tall_then_short(6, 60)).await;
+    let _ = redraw_after(&rpc, &mut incoming, ":set displaymotion<CR>gg0").await;
+    exec_lua(
+        &rpc,
+        "_G.n = 0
+         vim.api.nvim_create_autocmd('WinScrolled', { callback = function() _G.n = _G.n + 1 end })",
+    )
+    .await;
+
+    // A <C-e> that keeps the same top line still scrolls the window.
+    let _ = redraw_after(&rpc, &mut incoming, "<C-e>").await;
+    assert_eq!(exec_lua(&rpc, "return _G.n").await.as_u64(), Some(1));
+    let _ = redraw_after(&rpc, &mut incoming, "<C-e>").await;
+    assert_eq!(exec_lua(&rpc, "return _G.n").await.as_u64(), Some(2));
+
+    // `winsaveview()` says where: two rows (160 columns) into line 1.
+    let v = exec_lua(
+        &rpc,
+        "local v = btv.win.saveview() return v.topline .. ',' .. v.skiprow .. ',' .. v.skipcol",
+    )
+    .await;
+    assert_eq!(v.as_str(), Some("1,2,160"));
+
+    // …and `restview` puts a partial top back.
+    let _ = redraw_after(&rpc, &mut incoming, "gg").await;
+    exec_lua(&rpc, "btv.win.restview(0, { topline = 1, skiprow = 3 })").await;
+    let map = redraw_after(&rpc, &mut incoming, "").await;
+    assert!(
+        view_lines(&map)[0].starts_with("<<<r03"),
+        "restored three rows in: {:?}",
+        view_lines(&map)[0]
+    );
+
+    // Leaving the buffer and coming back restores its top line, but whole: a partial
+    // top is never restored (nor is one in a session or shada).
+    let other = write_temp("dmother", "txt", "other\n");
+    let _ = redraw_after(&rpc, &mut incoming, &format!(":e {other}<CR>")).await;
+    let map = redraw_after(&rpc, &mut incoming, ":b#<CR>").await;
+    assert!(
+        view_lines(&map)[0].starts_with("...r"),
+        "back on the whole line: {:?}",
+        view_lines(&map)[0]
+    );
+    exec_lua(&rpc, "btv.win.restview(0, { topline = 1, skiprow = 3 })").await;
+
+    // Without the option there is no partial top to restore: the whole line shows.
+    let _ = redraw_after(&rpc, &mut incoming, ":set nodisplaymotion<CR>").await;
+    exec_lua(&rpc, "btv.win.restview(0, { topline = 1, skiprow = 3 })").await;
+    let map = redraw_after(&rpc, &mut incoming, "").await;
+    assert!(view_lines(&map)[0].starts_with("...r00"));
+}
+
 #[tokio::test]
 async fn overlays_clip_and_rebase_to_the_wrap_segment() {
     // The proof of the segment-aware projection fix: a per-row overlay computed in
@@ -2685,5 +3111,490 @@ async fn the_showbreak_marker_is_drawn_in_nontext() {
         row_spans(&map, 1).contains(&(0, 2, "NonText".to_string())),
         "{:?}",
         row_spans(&map, 1)
+    );
+}
+
+// ===== review round 1: 'displaymotion' must never freeze, nor go stale =========
+
+/// Feed `keys` and wait until the server has applied them.
+async fn timed(rpc: &Rpc, keys: &str) -> std::time::Duration {
+    let started = std::time::Instant::now();
+    feed(rpc, keys);
+    let _ = lines(rpc).await;
+    started.elapsed()
+}
+
+#[tokio::test]
+async fn row_scrolls_through_a_huge_line_stay_fast() {
+    // The editor must never freeze: scrolling a wrapped line row by row used to
+    // re-wrap the whole line at every row, so a minified file's one long line cost
+    // its length squared (seconds to minutes per key).
+    let body = format!("{}\nend\n", "ab ".repeat(100_000));
+    let (rpc, mut incoming) = wrapped("dmhuge", &body).await;
+    let _ = redraw_after(&rpc, &mut incoming, ":set displaymotion<CR>gg0").await;
+    let mut total = std::time::Duration::ZERO;
+    for keys in [
+        "500<C-e>", "<C-f>", "<C-d>", "H", "L", "M", "200<C-y>", "G", "gg", "jjjj",
+    ] {
+        total += timed(&rpc, keys).await;
+    }
+    // Generous against the ~0.1s these take now (debug), yet a fraction of what one
+    // row walk re-wrapping the line, or one frame walking it per row, costs here.
+    assert!(
+        total < std::time::Duration::from_secs(3),
+        "row scrolls on a 300 KB line took {total:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_far_restview_parks_the_cursor_fast() {
+    // Moving the view far from the cursor parks the cursor at the view's edge: a
+    // walk from the cursor, re-measuring a window of rows at every step, froze for
+    // most of a minute on a long file.
+    let body: String = (0..200_000).map(|i| format!("l{i}\n")).collect();
+    let (rpc, _incoming) = wrapped("dmfar", &body).await;
+    feed(&rpc, ":set displaymotion so=5<CR>gg");
+    let _ = lines(&rpc).await;
+    let started = std::time::Instant::now();
+    exec_lua(&rpc, "btv.win.restview(0, { topline = 190000 })").await;
+    let (line, _) = cursor(&rpc).await;
+    let took = started.elapsed();
+    assert_eq!(line, 190_005, "parked `so` rows below the new top");
+    assert!(took < std::time::Duration::from_secs(3), "took {took:?}");
+}
+
+#[tokio::test]
+async fn editing_far_from_a_huge_last_line_does_not_measure_it() {
+    // The end-of-buffer cap on the view only matters near the end; measuring the
+    // last line on every key made typing on line 1 as slow as wrapping a 1 MB line.
+    let mut body: String = (0..200).map(|i| format!("short {i}\n")).collect();
+    body.push_str(&"x".repeat(1_000_000));
+    body.push('\n');
+    let (rpc, _incoming) = wrapped("dmlast", &body).await;
+    feed(&rpc, ":set displaymotion<CR>gg0");
+    let _ = lines(&rpc).await;
+    let took = timed(&rpc, &"l".repeat(40)).await;
+    assert!(
+        took < std::time::Duration::from_secs(2),
+        "40 × `l` took {took:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_short_slide_deep_in_a_long_line_carries_a_short_band() {
+    // The slide's band holds the rows it travels plus a window, not the whole part
+    // of the line scrolled off above it.
+    let (rpc, mut incoming) = wrapped("dmband", &tall_then_short(400, 2)).await;
+    let map = redraw_after(&rpc, &mut incoming, ":set displaymotion<CR>gg0").await;
+    let th = view_lines(&map).len();
+    let _ = redraw_after(&rpc, &mut incoming, "300<C-e>").await;
+    let map = scroll_after(&rpc, &mut incoming, "3<C-y>").await;
+    let band = scroll_lines_len(&map);
+    assert!(band <= th + 3, "a 3-row slide carried {band} rows");
+    assert!(scroll_line(&map, scroll_u64(&map, "to_row") as usize).contains("r297"));
+}
+
+/// Window `win`'s `skiprow`, as the Lua mirror reports it.
+async fn window_skiprow(rpc: &Rpc, win: u64) -> Option<u64> {
+    exec_lua(rpc, &format!("return btv._wins[{win}].skiprow"))
+        .await
+        .as_u64()
+}
+
+#[tokio::test]
+async fn an_unfocused_window_drops_a_skip_it_can_no_longer_show() {
+    // Only the focused window revalidates its view each frame. Another window must
+    // not keep showing (or reporting) a partial top its options or text no longer
+    // allow.
+    let body = format!("{}\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n", "a".repeat(400));
+    let (rpc, _incoming) = wrapped("dmstale", &body).await;
+    feed(&rpc, ":set displaymotion so=0<CR>:split<CR>");
+    let _ = lines(&rpc).await;
+    let other = exec_lua(
+        &rpc,
+        "local cur = btv.win.current()
+         for _, w in ipairs(btv.win.list()) do if w ~= cur then return w end end",
+    )
+    .await
+    .as_u64()
+    .expect("a second window");
+    exec_lua(&rpc, &format!("btv.win.set_topline({other}, 1, 3)")).await;
+    feed(&rpc, "<Esc>");
+    let _ = lines(&rpc).await;
+    assert_eq!(
+        window_skiprow(&rpc, other).await,
+        Some(3),
+        "set on the other window"
+    );
+
+    // Its top line shrinks to one row, from this window.
+    feed(&rpc, "gg0d$ishort<Esc>");
+    let _ = lines(&rpc).await;
+    assert_eq!(
+        window_skiprow(&rpc, other).await,
+        Some(0),
+        "a one-row line has no rows to skip"
+    );
+
+    exec_lua(&rpc, &format!("btv.win.set_topline({other}, 1, 0)")).await;
+    feed(&rpc, "u<Esc>");
+    let _ = lines(&rpc).await;
+    exec_lua(&rpc, &format!("btv.win.set_topline({other}, 1, 3)")).await;
+    exec_lua(&rpc, &format!("btv.wo[{other}].wrap = false")).await;
+    feed(&rpc, "<Esc>");
+    let _ = lines(&rpc).await;
+    assert_eq!(
+        window_skiprow(&rpc, other).await,
+        Some(0),
+        "nowrap has no rows to skip"
+    );
+}
+
+#[tokio::test]
+async fn gj_with_several_cursors_keeps_each_cursors_column() {
+    // Each cursor keeps its own column on its display-row move: none takes the
+    // column of the cursor moved before it.
+    let body = format!("{}\n{}\n", "a".repeat(200), "b".repeat(200));
+    let (rpc, _incoming) = wrapped("dmmulti", &body).await;
+    feed(&rpc, "gg5|<A-c>j20|c<Esc>gjiX<Esc>");
+    let got = lines(&rpc).await;
+    assert_eq!(
+        got[0].find('X'),
+        Some(84),
+        "line 1: column 5 of its second row"
+    );
+    assert_eq!(
+        got[1].find('X'),
+        Some(99),
+        "line 2: column 20 of its second row"
+    );
+}
+
+#[tokio::test]
+async fn zt_opens_on_the_whole_line() {
+    let body = format!("short\n{}\n{}", "a".repeat(400), "z\n".repeat(60));
+    let (rpc, mut incoming) = wrapped("dmzt", &body).await;
+    let map = redraw_after(
+        &rpc,
+        &mut incoming,
+        ":set displaymotion so=0<CR>2Gzt<C-e><C-e>",
+    )
+    .await;
+    assert!(view_lines(&map)[0].starts_with("<<<"));
+    let map = redraw_after(&rpc, &mut incoming, "zt").await;
+    assert!(
+        !view_lines(&map)[0].starts_with("<<<"),
+        "zt puts the line's start at the top: {:?}",
+        view_lines(&map)[0]
+    );
+}
+
+#[tokio::test]
+async fn set_topline_refuses_a_skiprow_that_is_not_a_row_count() {
+    let (rpc, _incoming) = start(None).await;
+    for bad in ["0/0", "-1", "1.5", "'3'"] {
+        let msg = exec_lua(
+            &rpc,
+            &format!(
+                "local ok, err = pcall(btv.win.set_topline, 0, 1, {bad})
+                 return ok and 'accepted' or tostring(err)"
+            ),
+        )
+        .await;
+        let msg = msg.as_str().unwrap_or_default().to_string();
+        assert!(msg.contains("skiprow"), "{bad}: {msg}");
+    }
+}
+
+#[tokio::test]
+async fn frames_deep_inside_a_huge_tabbed_line_cost_the_window() {
+    // A view opening deep inside a megabyte line used to cost the line once per row
+    // per frame (each row's overlays walked it from its start), and a whole-line row
+    // walk re-measured it at every row: frames of over a second, walks of many.
+    let body = format!("{}\nend\n", "ab\tcd ".repeat(170_000));
+    let (rpc, mut incoming) = wrapped("dmdeep", &body).await;
+    let _ = redraw_after(&rpc, &mut incoming, ":set displaymotion<CR>gg0").await;
+    let walk = timed(&rpc, "99999<C-e>").await;
+    assert!(
+        walk < std::time::Duration::from_secs(2),
+        "a whole-line walk took {walk:?}"
+    );
+    let _ = timed(&rpc, "G").await;
+    let started = std::time::Instant::now();
+    for _ in 0..10 {
+        let _ = redraw_after(&rpc, &mut incoming, "k").await;
+    }
+    let deep = started.elapsed();
+    assert!(
+        deep < std::time::Duration::from_secs(3),
+        "10 deep frames took {deep:?}"
+    );
+}
+
+// ===== review round 2 =========================================================
+
+#[tokio::test]
+async fn a_window_in_another_tab_keeps_its_partial_top() {
+    // Its skip is read across tabs like its top line, so a background tab neither
+    // reports it lost nor fires `WinScrolled` when it comes back unmoved.
+    let body = format!("{}\nx\ny\n", "abcdefghij".repeat(60));
+    let (rpc, _incoming) = wrapped("dmtab", &body).await;
+    feed(&rpc, ":set displaymotion so=0<CR>gg<C-e><C-e>");
+    let _ = lines(&rpc).await;
+    let w1 = exec_lua(&rpc, "return btv.win.current()")
+        .await
+        .as_u64()
+        .unwrap();
+    assert_eq!(window_skiprow(&rpc, w1).await, Some(2));
+    exec_lua(
+        &rpc,
+        "_G.n = 0
+         vim.api.nvim_create_autocmd('WinScrolled', { callback = function() _G.n = _G.n + 1 end })",
+    )
+    .await;
+    feed(&rpc, ":tabnew<CR>");
+    let _ = lines(&rpc).await;
+    assert_eq!(
+        window_skiprow(&rpc, w1).await,
+        Some(2),
+        "still two rows in, in its tab"
+    );
+    exec_lua(&rpc, &format!("btv.win.set_current({w1})")).await;
+    let _ = lines(&rpc).await;
+    feed(&rpc, "<Esc>");
+    let _ = lines(&rpc).await;
+    assert_eq!(
+        exec_lua(&rpc, "return _G.n").await.as_u64(),
+        Some(0),
+        "nothing scrolled"
+    );
+}
+
+/// A 100-line buffer whose last line carries `n` `virt_lines` below it.
+async fn virt_below_last(name: &str, n: usize) -> (Rpc, UnboundedReceiver<Incoming>) {
+    let body: String = (1..=100).map(|i| format!("line {i}\n")).collect();
+    let (rpc, incoming) = wrapped(name, &body).await;
+    exec_lua(
+        &rpc,
+        &format!(
+            "local ns = btv.ns.create('below')
+             local vl = {{}}
+             for i = 1, {n} do vl[i] = {{ {{ 'virt ' .. i, 'Comment' }} }} end
+             vim.api.nvim_buf_set_extmark(0, ns, 99, 0, {{ virt_lines = vl }})"
+        ),
+    )
+    .await;
+    (rpc, incoming)
+}
+
+#[tokio::test]
+async fn g_pins_the_last_line_to_the_bottom_past_many_virt_lines_below() {
+    // The end-of-buffer cap is measured from the last *text* row: however many
+    // `virt_lines` hang below it, `G` puts the last line on the bottom row (as it
+    // does with a few), never `'scrolloff'` rows up into the virtual rows.
+    for n in [3usize, 60] {
+        let (rpc, mut incoming) = virt_below_last(&format!("dmvb{n}"), n).await;
+        let map = redraw_after(&rpc, &mut incoming, ":set displaymotion so=5<CR>G").await;
+        let th = view_lines(&map).len();
+        assert_eq!(
+            view_u64(&map, "cursor_row") as usize,
+            th - 1,
+            "{n} virt lines below: the last line on the bottom row"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_wheel_stops_with_the_last_line_past_many_virt_lines_below() {
+    // A window you are not in has no cursor margin to stop it: the scroll limit
+    // itself must be measured from the last text row, not from the virtual rows
+    // hung below it, or the last line scrolls clean off the top.
+    for n in [3usize, 60] {
+        let (rpc, _incoming) = virt_below_last(&format!("dmwb{n}"), n).await;
+        feed(&rpc, ":set displaymotion so=5<CR>:vsplit<CR>");
+        let _ = lines(&rpc).await;
+        let other = exec_lua(
+            &rpc,
+            "local cur = btv.win.current()
+             for _, w in ipairs(btv.win.list()) do if w ~= cur then return w end end",
+        )
+        .await
+        .as_u64()
+        .unwrap();
+        for _ in 0..80 {
+            bemtvi_test_harness::feed_mouse(&rpc, "wheel", "down", 5, 70);
+        }
+        let _ = lines(&rpc).await;
+        let top = exec_lua(&rpc, &format!("return btv._wins[{other}].topline"))
+            .await
+            .as_u64();
+        assert_eq!(
+            top,
+            Some(95),
+            "{n} virt lines below: the last line keeps 5 rows above it"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_scroll_parks_the_cursor_on_the_first_row_past_tall_virt_lines() {
+    // When the row the view shows at its margin is a `virt_lines` row, the cursor
+    // goes to the first text row past it, not one further.
+    for so in [0usize, 3] {
+        let body: String = (1..=100).map(|i| format!("line {i}\n")).collect();
+        let (rpc, _incoming) = wrapped(&format!("dmpark{so}"), &body).await;
+        exec_lua(
+            &rpc,
+            "local ns = btv.ns.create('above')
+             local vl = {}
+             for i = 1, 30 do vl[i] = { { 'virt ' .. i, 'Comment' } } end
+             vim.api.nvim_buf_set_extmark(0, ns, 49, 0, { virt_lines = vl, virt_lines_above = true })",
+        )
+        .await;
+        feed(&rpc, &format!(":set displaymotion so={so}<CR>gg49<C-e>"));
+        assert_eq!(cursor(&rpc).await.0, 50, "so={so}: parked on line 50");
+    }
+}
+
+#[tokio::test]
+async fn list_frames_deep_inside_a_huge_line_cost_the_window() {
+    // `'list'` substitutions carry state along the line (tab widths, blank runs), and
+    // were worked out over the whole line once per frame in the core and again in
+    // each server projection: a megabyte line cost the line several times a frame.
+    let body = format!("{}\nend\n", "ab\tcd  ef ".repeat(100_000));
+    let (rpc, mut incoming) = wrapped("dmlist", &body).await;
+    let _ = redraw_after(&rpc, &mut incoming, ":set displaymotion list<CR>G").await;
+    let started = std::time::Instant::now();
+    for _ in 0..10 {
+        let _ = redraw_after(&rpc, &mut incoming, "k").await;
+    }
+    let deep = started.elapsed();
+    assert!(
+        deep < std::time::Duration::from_secs(3),
+        "10 deep 'list' frames took {deep:?}"
+    );
+}
+
+#[tokio::test]
+async fn three_windows_on_three_huge_lines_stay_fast() {
+    // A long line's rows are remembered across the many times one key asks for them;
+    // three windows each on a different long line must not push one another's rows
+    // out on every frame.
+    let line = |c: &str| c.repeat(400_000);
+    let body = format!("{}\n{}\n{}\n", line("a "), line("b "), line("c "));
+    let (rpc, mut incoming) = wrapped("dmthree", &body).await;
+    feed(&rpc, ":set displaymotion<CR>:split<CR>:split<CR>");
+    exec_lua(
+        &rpc,
+        "local ws = btv.win.list()
+         for i, w in ipairs(ws) do btv.win.set_cursor(w, i, 0) end",
+    )
+    .await;
+    let _ = redraw_after(&rpc, &mut incoming, "<Esc>").await;
+    let started = std::time::Instant::now();
+    for _ in 0..10 {
+        let _ = redraw_after(&rpc, &mut incoming, "l").await;
+    }
+    let took = started.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(3),
+        "10 keys took {took:?}"
+    );
+}
+
+#[tokio::test]
+async fn list_frames_deep_inside_a_huge_run_of_blanks_cost_the_window() {
+    // A row deep inside a long run of spaces counts its place in the run instead of
+    // replaying every space before it, which cost the run once per row per frame.
+    let body = format!("x{}y\nend\n", " ".repeat(1_000_000));
+    let (rpc, mut incoming) = wrapped("dmblank", &body).await;
+    let _ = redraw_after(
+        &rpc,
+        &mut incoming,
+        ":set displaymotion list listchars=multispace:ab,eol:$<CR>G",
+    )
+    .await;
+    let started = std::time::Instant::now();
+    for _ in 0..10 {
+        let _ = redraw_after(&rpc, &mut incoming, "k").await;
+    }
+    let deep = started.elapsed();
+    assert!(
+        deep < std::time::Duration::from_secs(3),
+        "10 deep frames took {deep:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_line_with_a_huge_blank_head_measures_its_indent_from_a_head() {
+    // The continuation indent is clamped below the window width, so only the first
+    // `width` bytes of blanks can decide it: a line opening with megabytes of them
+    // used to be copied out whole on every ask for its rows.
+    let body = format!("{}x\nend\n", " ".repeat(2_000_000));
+    let (rpc, _incoming) = wrapped("dmindent", &body).await;
+    feed(&rpc, ":set displaymotion breakindent<CR>gg");
+    let _ = lines(&rpc).await;
+    let took = timed(&rpc, &"j".repeat(20)).await;
+    assert!(
+        took < std::time::Duration::from_secs(3),
+        "20 × `j` took {took:?}"
+    );
+}
+
+#[tokio::test]
+async fn list_frames_deep_inside_long_leading_and_trailing_blanks_cost_the_window() {
+    // Where the leading run ends is only scanned for when it reaches the row, and
+    // where the trailing run starts is worked out once per line per pass, not walked
+    // for every row.
+    for (name, body) in [
+        ("dmlead", format!("{}y\nend\n", " ".repeat(1_000_000))),
+        ("dmtrail", format!("x{}\nend\n", " ".repeat(1_000_000))),
+    ] {
+        let (rpc, mut incoming) = wrapped(name, &body).await;
+        let _ = redraw_after(
+            &rpc,
+            &mut incoming,
+            ":set displaymotion list listchars=lead:.,leadmultispace:ab,trail:-,eol:$<CR>G",
+        )
+        .await;
+        let started = std::time::Instant::now();
+        for _ in 0..10 {
+            let _ = redraw_after(&rpc, &mut incoming, "k").await;
+        }
+        let deep = started.elapsed();
+        assert!(
+            deep < std::time::Duration::from_secs(3),
+            "{name}: 10 deep frames took {deep:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ten_windows_on_ten_long_lines_stay_fast() {
+    // Each window asks for its line's rows many times a key: with more windows on
+    // distinct long lines than the memo holds, the asks evict one another and every
+    // one re-wraps its line.
+    let body: String = (0..10)
+        .map(|i| format!("{}\n", format!("w{i} ").repeat(80_000)))
+        .collect();
+    let (rpc, mut incoming) = wrapped("dmten", &body).await;
+    feed(&rpc, ":set displaymotion<CR>");
+    for _ in 0..9 {
+        feed(&rpc, ":split<CR>");
+    }
+    exec_lua(
+        &rpc,
+        "for i, w in ipairs(btv.win.list()) do btv.win.set_cursor(w, i, 0) end",
+    )
+    .await;
+    let _ = redraw_after(&rpc, &mut incoming, "<Esc>").await;
+    let started = std::time::Instant::now();
+    for _ in 0..10 {
+        let _ = redraw_after(&rpc, &mut incoming, "l").await;
+    }
+    let took = started.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(3),
+        "10 keys took {took:?}"
     );
 }

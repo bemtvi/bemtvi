@@ -808,7 +808,10 @@ cell (past a dock's title prefix) to a `(layer, tab)`. (Design:
 Already on `WindowOptions`: the number gutter (`number`/`relativenumber`/
 `numberwidth`), the
 cursor-line highlight (`cursorline`), soft word-wrap (`wrap`, with its `gj`/`gk`
-display motions, `linebreak`/`breakindent`/`showbreak`), the horizontal-scroll options, and
+display motions, `linebreak`/`breakindent`/`showbreak`, and `displaymotion`, which
+makes plain `j`/`k` take those motions and every scroll move by screen row, so a
+view can open partway through its top line: a `TopSkip` on the window), the
+horizontal-scroll options, and
 the later arrivals — `scrolloff`, `signcolumn`, `colorcolumn`, `foldcolumn`,
 `fillchars`, `winhighlight`, `list`/`listchars`.
 Still pending: the long tail of vim's window-local options beyond those.

@@ -2700,3 +2700,56 @@ fn the_cursor_paints_before_the_inline_text_the_server_says_it_precedes() {
     let (_, cursor) = cursor_at_inline(0);
     assert_eq!(cursor, Some((7, 0)), "the block sits on the real character");
 }
+
+#[test]
+fn a_slide_onto_a_partial_top_line_is_not_cut_short_by_its_repaint_and_vice_versa() {
+    // Under `'displaymotion'` a view can open partway through a wrapped line, with the
+    // same top line as a view opening on it. A scroll-less redraw that repaints the
+    // slide's destination (a delayed highlight reply) must let the slide finish; one
+    // that shows the line from its start instead is a different view and stops it.
+    let nums = |ns: &[u64]| Value::Array(ns.iter().map(|n| Value::from(*n)).collect());
+    let flags = |bs: &[bool]| Value::Array(bs.iter().map(|b| Value::from(*b)).collect());
+    // Band: line 1's four rows, then line 2. The slide settles one row into line 1.
+    let scroll = Value::Map(vec![
+        (Value::from("from_row"), Value::from(0u64)),
+        (Value::from("to_row"), Value::from(1u64)),
+        (Value::from("from_cursor_row"), Value::from(1u64)),
+        (Value::from("to_cursor_row"), Value::from(1u64)),
+        (Value::from("duration_ms"), Value::from(10_000u64)),
+        (Value::from("lines"), lines(&["r0", "r1", "r2", "r3", "l2"])),
+        (Value::from("numbers"), nums(&[1, 1, 1, 1, 2])),
+        (
+            Value::from("continuation"),
+            flags(&[false, true, true, true, false]),
+        ),
+    ]);
+    let partial = |extra: Vec<(&'static str, Value)>| {
+        let mut f = vec![
+            ("lines", lines(&["r1", "r2", "r3"])),
+            ("numbers", nums(&[1, 1, 1])),
+            ("continuation", flags(&[true, true, true])),
+        ];
+        f.extend(extra);
+        redraw(f)
+    };
+    let mut client = ScrollHarness::new();
+    client.on_redraw(&partial(vec![("scroll", scroll.clone())]));
+    assert!(client.animating());
+    client.on_redraw(&partial(vec![]));
+    assert!(
+        client.animating(),
+        "repainting the partial-top destination lets the slide play out"
+    );
+
+    let mut client = ScrollHarness::new();
+    client.on_redraw(&partial(vec![("scroll", scroll)]));
+    client.on_redraw(&redraw(vec![
+        ("lines", lines(&["r0", "r1", "r2"])),
+        ("numbers", nums(&[1, 1, 1])),
+        ("continuation", flags(&[false, true, true])),
+    ]));
+    assert!(
+        !client.animating(),
+        "the line from its start is not the destination: the slide stops"
+    );
+}

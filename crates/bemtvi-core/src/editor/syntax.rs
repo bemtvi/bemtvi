@@ -163,7 +163,10 @@ impl Editor {
                 if let Some(ft) = language_of_path(buffer.path.as_deref()) {
                     return Some(ft.to_string());
                 }
-                shebang_filetype(&buffer.line_cow(0)).map(str::to_string)
+                // A shebang is read from the line's head (a kernel reads a few
+                // hundred bytes of it), never a huge first line copied out whole on
+                // every call.
+                shebang_filetype(&buffer.line_head(0, 1024)).map(str::to_string)
             }
         }
     }

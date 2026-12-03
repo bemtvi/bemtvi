@@ -98,6 +98,51 @@ btv.test.describe("examples/word-wrap", function()
     btv.test.expect(t:cursor()[1]).to_be(4)
   end)
 
+  -- ":set displaymotion — make plain j/k step display rows like gj/gk … A count
+  --  (`2j`) and an operator (`dj`) still count buffer lines. `:set dmo!` toggles"
+  btv.test.it("'displaymotion' makes j and k step display rows", function(t)
+    open(t)
+    t:cmd("set displaymotion")
+    t:feed("3G0j")
+    -- Still the long paragraph, one display row further along.
+    btv.test.expect(t:cursor()[1]).to_be(3)
+    btv.test.expect(t:cursor()[2] > 0).to_be(true)
+    t:feed("k")
+    btv.test.expect(t:cursor()).to_equal({ 3, 0 })
+    -- A count still counts buffer lines.
+    t:feed("2j")
+    btv.test.expect(t:cursor()[1]).to_be(5)
+    -- `dmo!` turns it back off: `j` leaves the paragraph again.
+    t:cmd("set dmo!")
+    btv.test.expect(btv.wo.displaymotion).to_be(false)
+    t:feed("3G0j")
+    btv.test.expect(t:cursor()[1]).to_be(4)
+  end)
+
+  -- "It moves the view by screen row too: with it on, <C-e>/<C-y> … scroll the long
+  --  paragraph a row at a time, so the window can open partway through it"
+  btv.test.it("'displaymotion' makes <C-e> scroll one screen row", function(t)
+    open(t)
+    t:cmd("set displaymotion nonumber norelativenumber")
+    -- The paragraph on line 3 at the top of the window, then one <C-e>.
+    t:feed("3Gzt")
+    local first = t:screen()[1]
+    local second = t:screen()[2]
+    t:feed("<C-e>")
+    -- Its second row is now the top row: still line 3, just not its start, which the
+    -- `<<<` over its first three cells says.
+    local top = t:screen()[1]
+    btv.test.expect(top:sub(1, 3)).to_be("<<<")
+    btv.test.expect(top:sub(-40)).to_be(second:sub(-40))
+    btv.test.expect(t:view().numbers[1]).to_be(3)
+    t:feed("<C-y>")
+    btv.test.expect(t:screen()[1]).to_be(first)
+    -- Off, <C-e> drops the whole paragraph off the top at once.
+    t:cmd("set nodisplaymotion")
+    t:feed("<C-e>")
+    btv.test.expect(t:view().numbers[1]).to_be(4)
+  end)
+
   -- "g0 / g$ — the first / last column of the DISPLAY row, unlike 0/$"
   btv.test.it("g0 and g$ act on the display row, 0 and $ on the line", function(t)
     open(t)

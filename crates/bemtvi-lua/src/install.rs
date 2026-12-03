@@ -3002,10 +3002,14 @@ pub(crate) fn install_runtime_api(
     let sh = shared.clone();
     btv.set(
         "_win_set_topline",
-        lua.create_function(move |_, (win, top): (u64, usize)| {
-            sh.borrow_mut()
-                .window_ops
-                .push(WindowOp::SetTopline { win, top });
+        // `skip` as `u64` and saturated, so a valid but large count isn't refused on a
+        // 32-bit (wasm32) build; it is clamped to the line's rows anyway.
+        lua.create_function(move |_, (win, top, skip): (u64, usize, Option<u64>)| {
+            sh.borrow_mut().window_ops.push(WindowOp::SetTopline {
+                win,
+                top,
+                skip: skip.map_or(0, |s| usize::try_from(s).unwrap_or(usize::MAX)),
+            });
             Ok(())
         })?,
     )?;

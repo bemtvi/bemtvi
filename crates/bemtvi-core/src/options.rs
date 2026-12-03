@@ -968,6 +968,17 @@ pub struct WindowOptions {
     /// where vim consults its `'breakat'` set and also splits at `-`, `.`, `/`, `,` …
     /// inside a word; a word too long to fit a row on its own still breaks at the edge.
     pub linebreak: bool,
+    /// `'displaymotion'` (abbrev `dmo`): move the cursor and the view by *display*
+    /// row on a soft-wrapped line. `j`/`k` (and `<Down>`/`<Up>`) step its rows like
+    /// `gj`/`gk` before crossing to the next buffer line (bemtvi's own: vim and neovim
+    /// have no such option, the usual stand-in being a `j`→`gj` map). `<C-e>`/`<C-y>`,
+    /// `<C-d>`/`<C-u>`/`<C-f>`/`<C-b>`, the mouse wheel and the view's own
+    /// cursor-following scroll by screen row, so the window can open partway through a
+    /// line, with `<<<` over its top row (vim's `'smoothscroll'`); `H`/`M`/`L` count
+    /// those rows. A bare, plain `j`/`k` follows it: a count (`5j`, the line count
+    /// `'relativenumber'` shows) and an operator (`dj`) still count buffer lines.
+    /// Nothing to follow under `nowrap`; off by default.
+    pub displaymotion: bool,
     /// `'breakindent'`: indent each soft-wrap continuation row to match the start of
     /// the wrapped line, so the wrapped text reads as a hanging block under the
     /// line's own indent rather than starting at the window's left edge. Only takes
@@ -1329,6 +1340,7 @@ impl Default for WindowOptions {
             // last cell that fits and start at the left edge with no marker, matching
             // vim's out-of-the-box look).
             linebreak: false,
+            displaymotion: false,
             breakindent: false,
             showbreak: String::new(),
             breakindentopt: String::new(),
@@ -2013,6 +2025,13 @@ static OPTIONS: &[OptionInfo] = {
             kind: Bool,
             scope: Window,
             doc: "Wrap long lines at a blank instead of cutting a word in half.",
+        },
+        OptionInfo {
+            name: "displaymotion",
+            abbrev: Some("dmo"),
+            kind: Bool,
+            scope: Window,
+            doc: "Move j/k and scroll by display row on wrapped lines (gj/gk, smoothscroll).",
         },
         OptionInfo {
             name: "breakindent",

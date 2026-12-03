@@ -1907,7 +1907,9 @@ pub enum WindowOp {
     /// `vim.fn.winrestview({ topline = N })` (run via `nvim_win_call`) — scroll
     /// window `win` so its first visible line is `top` (0-based; the prelude
     /// converts neovim's 1-based `topline`).
-    SetTopline { win: u64, top: usize },
+    /// `skip` opens the view partway through it: that many of its screen rows
+    /// scrolled off above the window (`'displaymotion'` only).
+    SetTopline { win: u64, top: usize, skip: usize },
     /// `btv.win.set_leftcol(win, N)` — horizontally scroll window `win` so its first
     /// visible screen column is `leftcol` (0-based). The `'nowrap'` companion of
     /// [`SetTopline`](Self::SetTopline) for a side-by-side / scrollbind plugin.

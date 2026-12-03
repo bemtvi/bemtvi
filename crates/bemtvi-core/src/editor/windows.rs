@@ -362,6 +362,23 @@ pub struct WindowConfigSpec {
     pub title: Option<Option<String>>,
 }
 
+/// A viewport that starts partway through a line: `rows` of buffer `line`'s screen
+/// rows (its `virt_lines` above, then its wrap rows) are scrolled off above the
+/// window, so the window opens on that line's next row. Only `'displaymotion'`
+/// scrolling makes one (vim's `'smoothscroll'`).
+///
+/// It is kept with the buffer and line it was taken on rather than as a bare count,
+/// so whatever moves the view's top elsewhere (`gg`, a jump, a buffer switch, a
+/// session restore) leaves it behind without knowing it exists: it applies only
+/// while the window's top is still that line of that buffer
+/// ([`Window::skip_at`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TopSkip {
+    pub(crate) buffer: BufferId,
+    pub(crate) line: usize,
+    pub(crate) rows: usize,
+}
+
 /// A window: one viewport onto a buffer. Mirrors the way [`OpenBuffer`] splits
 /// state — the buffer binding plus, *while this window is not focused*, its saved
 /// cursor/scroll so refocusing restores the view. While the window *is* focused
@@ -379,6 +396,9 @@ pub(crate) struct Window {
     pub(crate) saved_cursor: Cursor,
     pub(crate) saved_top: usize,
     pub(crate) saved_leftcol: usize,
+    /// The screen rows of the top line scrolled off above the window (vim's
+    /// `w_skipcol`, in rows), for the line it was taken on. See [`TopSkip`].
+    pub(crate) top_skip: Option<TopSkip>,
     /// The modeless selection the window was left with, if any (its head is
     /// `saved_cursor`). See [`Editor::caret_to_stash`].
     pub(crate) saved_sel: Option<super::modeless::CaretSel>,
@@ -559,6 +579,18 @@ pub(crate) struct WindowTree {
     pub(crate) floats: Vec<WindowId>,
 }
 
+impl Window {
+    /// The rows of the top line scrolled off above this window when its top is
+    /// `top`: its [`TopSkip`] if that was taken on `top` of the buffer it shows, else
+    /// `0`.
+    pub(crate) fn skip_at(&self, top: usize) -> usize {
+        match self.top_skip {
+            Some(s) if s.buffer == self.buffer && s.line == top => s.rows,
+            _ => 0,
+        }
+    }
+}
+
 impl WindowTree {
     /// A tree seeded with a single window (id 1) bound to `buffer` and focused,
     /// the window analogue of [`BufferStore::with_one`]. The first tab uses this;
@@ -612,6 +644,7 @@ impl WindowTree {
             saved_cursor,
             saved_top,
             saved_leftcol,
+            top_skip: None,
             saved_sel: None,
             leftcol_needs_clamp: false,
             saved_cursors: Vec::new(),
@@ -1282,6 +1315,8 @@ pub(crate) struct WindowLayout {
     pub(crate) buffer: BufferId,
     pub(crate) cursor: Cursor,
     pub(crate) top: usize,
+    /// The screen rows of `top` scrolled off above the window (see [`TopSkip`]).
+    pub(crate) top_skip: usize,
     /// First visible screen column (horizontal scroll offset). `0` unless a long
     /// line under `nowrap` has scrolled the viewport right.
     pub(crate) leftcol: usize,
@@ -1354,6 +1389,28 @@ pub(crate) struct PendingScroll {
     pub from_leftcol: usize,
     pub to_leftcol: usize,
     pub duration_ms: u64,
+    /// The rows of `from_top` / `to_top` scrolled off above the window (see
+    /// [`TopSkip`]); `0` unless the window scrolls by row (`'displaymotion'`).
+    pub from_skip: usize,
+    pub to_skip: usize,
+    /// The wrap row of its line the cursor is on at either end, so the slide moves it
+    /// within a wrapped line too; `0` unless the window scrolls by row.
+    pub from_cursor_seg: usize,
+    pub to_cursor_seg: usize,
+}
+
+/// The focused window's viewport and cursor as a scroll gesture starts, which
+/// [`Editor::finalize_scroll_gesture`] turns into a [`PendingScroll`] once it sees
+/// where they ended up.
+#[derive(Clone, Copy)]
+pub(crate) struct ScrollFrom {
+    pub top: usize,
+    pub cursor: usize,
+    pub leftcol: usize,
+    /// The rows of `top` scrolled off above the window.
+    pub skip: usize,
+    /// The cursor's wrap row within its line; `0` unless the window scrolls by row.
+    pub cursor_seg: usize,
 }
 
 impl Editor {
@@ -1510,8 +1567,8 @@ impl Editor {
 
     /// Set a boolean window-local option on window `id` (`vim.wo` /
     /// `nvim_win_set_option`). Recognizes `number` / `relativenumber` /
-    /// `cursorline` / `foldenable` / `wrap` / `linebreak` / `breakindent` / `list` /
-    /// `scrollanim`; a no-op
+    /// `cursorline` / `foldenable` / `wrap` / `linebreak` / `displaymotion` /
+    /// `breakindent` / `list` / `scrollanim`; a no-op
     /// for any other name or an unknown id. `0` is resolved to the focused window by
     /// the caller.
     pub fn set_window_option_bool(&mut self, id: WindowId, name: &str, value: bool) {
@@ -1526,6 +1583,7 @@ impl Editor {
             "foldenable" => w.options.foldenable = value,
             "wrap" => w.options.wrap = value,
             "linebreak" => w.options.linebreak = value,
+            "displaymotion" => w.options.displaymotion = value,
             "breakindent" => w.options.breakindent = value,
             "list" => w.options.list = value,
             // A per-window override of the global `'scrollanim'` (see
@@ -2099,25 +2157,48 @@ impl Editor {
     /// no-op for an unknown id. Backs `vim.fn.winrestview`'s `topline`. The focused
     /// window's cursor comes into the view, as under the wheel, or the next frame would
     /// scroll straight back to it; a modeless session's caret stays, its view detached.
-    pub fn set_window_topline(&mut self, id: WindowId, top: usize) {
+    ///
+    /// `skip` opens the view partway through `top`: that many of its screen rows
+    /// scrolled off above the window (see [`TopSkip`]), clamped to the line's rows.
+    /// Only a window that scrolls by row (`'displaymotion'` on a wrapping window)
+    /// takes one; any other opens on the whole line, as its next frame would anyway.
+    pub fn set_window_topline(&mut self, id: WindowId, top: usize, skip: usize) {
         let Some((_, t)) = self.tree_of_window(id) else {
             return;
         };
-        let buf = t.get(id).buffer;
+        let w = t.get(id);
+        let buf = w.buffer;
+        let by_row = w.options.displaymotion && w.options.wrap;
         let last = self.buffers.get(buf).buffer.line_count().saturating_sub(1);
         let top = top.min(last);
+        let skip = if by_row {
+            self.window_row_geom(id)
+                .map_or(0, |g| skip.min(g.pos_rows(top).saturating_sub(1)))
+        } else {
+            0
+        };
         if id == self.windows.current {
-            let old = self.top;
-            self.top = top;
-            if top != old && !self.detach_view((old, self.leftcol)) {
+            let old = (self.top, self.top_skip());
+            self.set_top_pos((top, skip));
+            if (top, skip) != old && !self.detach_view((old.0, self.leftcol)) {
                 let height = self.window_text_height(id);
-                self.keep_cursor_in_scroll_margin(height);
+                if self.scrolls_by_row() {
+                    self.keep_cursor_by_row(height);
+                } else {
+                    self.keep_cursor_in_scroll_margin(height);
+                }
             }
         } else {
-            self.tree_of_window_mut(id)
+            let w = self
+                .tree_of_window_mut(id)
                 .expect("checked above")
-                .get_mut(id)
-                .saved_top = top;
+                .get_mut(id);
+            w.saved_top = top;
+            w.top_skip = (skip > 0).then_some(TopSkip {
+                buffer: buf,
+                line: top,
+                rows: skip,
+            });
         }
     }
 
@@ -2524,6 +2605,7 @@ impl Editor {
                     buffer: w.buffer,
                     cursor: if focused { self.cursor } else { w.saved_cursor },
                     top: if focused { self.top } else { w.saved_top },
+                    top_skip: self.window_top_skip(id),
                     leftcol: if focused {
                         self.leftcol
                     } else {
@@ -3334,14 +3416,25 @@ impl Editor {
         // gone for that instant. Only floats consume this, so (0, 0) is harmless.
         // It is meaningful only for the *focused* tree (it reads the live cursor);
         // parked dock/main trees lay out with (0, 0).
-        let cursor_off = if self.windows.windows.contains_key(&self.windows.current) {
-            (
-                self.cursor_virtcol(),
-                self.cursor.line.saturating_sub(self.top),
-            )
-        } else {
-            (0, 0)
-        };
+        // Measured only when a float hangs off the cursor: the column walks the
+        // cursor's line up to it, which deep inside a huge line costs the line on
+        // every frame for nothing.
+        let cursor_floats = self.windows.floats.iter().any(|id| {
+            self.windows
+                .windows
+                .get(id)
+                .and_then(|w| w.float.as_ref())
+                .is_some_and(|f| f.relative == FloatRelative::Cursor)
+        });
+        let cursor_off =
+            if cursor_floats && self.windows.windows.contains_key(&self.windows.current) {
+                (
+                    self.cursor_virtcol(),
+                    self.cursor.line.saturating_sub(self.top),
+                )
+            } else {
+                (0, 0)
+            };
         let chrome = self.tabline_rows() + self.global_statusline_rows();
         // The middle band (left dock | main | right docks) height, and the main
         // tree's width — what's left after the docks and the global chrome.

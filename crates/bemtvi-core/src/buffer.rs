@@ -723,20 +723,111 @@ impl Buffer {
         self.inlay_splices = hints;
     }
 
-    /// The window soft-wrap rows of `line` (0-based, its text passed as `text`), counting
-    /// the line's [`inline_splices`](Self::inline_splices). Everything that lays out or
-    /// counts a line's rows goes through this, so they all see the same rows.
-    pub fn wrap_rows(
+    /// The window soft-wrap rows of `line` (0-based), counting the line's
+    /// [`inline_splices`](Self::inline_splices) and its `'breakindent'`/`'showbreak'`
+    /// continuation indent under `wo`. Everything that lays out or counts a line's rows
+    /// goes through this, so they all see the same rows.
+    ///
+    /// A long line's rows are remembered ([`WRAP_MEMO`]): one keystroke on a long
+    /// wrapped line asks for them many times over (the motion, the view's clamp, the
+    /// frame, a slide, the Lua mirror), and wrapping a minified file's one line costs
+    /// milliseconds. A hit is checked against the rope in place, its text compared
+    /// byte for byte, so it is exact without copying the line out first; the rows are
+    /// shared, not cloned.
+    pub fn line_wrap_rows(
         &self,
         line: usize,
-        text: &str,
         tabstop: usize,
         width: usize,
-        indent: usize,
         wo: crate::unicode::WrapOpts,
-    ) -> Vec<crate::unicode::WrapSeg> {
+    ) -> std::rc::Rc<[crate::unicode::WrapSeg]> {
+        let indent = self.line_cont_indent(line, tabstop, width, wo);
         let splices = self.inline_splices(line, tabstop);
-        crate::unicode::window_wrap_segments(text, tabstop, width, indent, wo, &splices)
+        let len = self.line_len(line);
+        if len < WRAP_MEMO_MIN_BYTES {
+            let text = self.line_cow(line);
+            return crate::unicode::window_wrap_segments(
+                &text, tabstop, width, indent, wo, &splices,
+            )
+            .into();
+        }
+        let key = WrapKey {
+            tabstop,
+            width,
+            indent,
+            linebreak: wo.linebreak,
+            eol: wo.eol,
+        };
+        let slice = self.text.line(line, LINE_TYPE).slice(..len);
+        let hit = WRAP_MEMO.with(|memo| {
+            let mut memo = memo.borrow_mut();
+            let at = memo.iter().position(|m| {
+                m.key == key
+                    && m.len == len
+                    && m.splices == splices
+                    && same_text(slice, m.rope.slice(m.start..m.start + m.len))
+            })?;
+            // Most recent first, so the oldest entry is the one replaced.
+            let m = memo.remove(at);
+            let segs = m.segs.clone();
+            memo.insert(0, m);
+            Some(segs)
+        });
+        if let Some(segs) = hit {
+            return segs;
+        }
+        let text = self.line_cow(line);
+        let segs: std::rc::Rc<[crate::unicode::WrapSeg]> =
+            crate::unicode::window_wrap_segments(&text, tabstop, width, indent, wo, &splices)
+                .into();
+        WRAP_MEMO.with(|memo| {
+            let mut memo = memo.borrow_mut();
+            memo.insert(
+                0,
+                WrapMemo {
+                    // A clone of the rope shares its chunks: the text costs nothing to
+                    // keep, and an unchanged line compares by pointer.
+                    rope: self.text.clone(),
+                    start: self.line_start(line),
+                    len,
+                    key,
+                    splices,
+                    segs: segs.clone(),
+                },
+            );
+            // At most a few lines, and a bounded amount of row memory, kept; the
+            // newest always, however large.
+            let mut kept = 0;
+            let mut n = 0;
+            for m in memo.iter() {
+                let size = m.segs.len() * std::mem::size_of::<crate::unicode::WrapSeg>();
+                if n == WRAP_MEMO_ENTRIES || kept + size > WRAP_MEMO_ROW_BYTES {
+                    break;
+                }
+                kept += size;
+                n += 1;
+            }
+            memo.truncate(n.max(1));
+        });
+        segs
+    }
+
+    /// The `'breakindent'`/`'showbreak'` continuation indent of `line` under `wo`
+    /// ([`cont_indent`](crate::unicode::cont_indent)), read from the line's head:
+    /// only its leading blanks decide it, and the indent is clamped below the width,
+    /// so blanks past the first `width` bytes (each at least a cell) change nothing.
+    pub fn line_cont_indent(
+        &self,
+        line: usize,
+        tabstop: usize,
+        width: usize,
+        wo: crate::unicode::WrapOpts,
+    ) -> usize {
+        if !wo.breakindent && wo.showbreak.is_empty() {
+            return 0;
+        }
+        let head = self.line_head(line, width.saturating_add(1).max(4096));
+        crate::unicode::cont_indent(&head, tabstop, width, wo)
     }
 
     /// The cells spliced into `line` (0-based) beyond its own text: its inline
@@ -1587,6 +1678,63 @@ fn prev_boundary_slice(sl: ropey::RopeSlice<'_>, byte: usize) -> usize {
             Err(_) => return crate::unicode::prev_grapheme(&sl.to_string(), byte),
         }
     }
+}
+
+/// Lines shorter than this wrap faster than a memo lookup pays for itself.
+const WRAP_MEMO_MIN_BYTES: usize = 8 * 1024;
+
+/// How many long lines' rows [`Buffer::line_wrap_rows`] remembers. Every window
+/// asks for its line's rows many times a key, so with more windows on distinct long
+/// lines than this the asks evict one another and every one re-wraps its line.
+const WRAP_MEMO_ENTRIES: usize = 16;
+
+/// The most row memory the memo keeps across its entries (a row is a few words; a
+/// narrow window has many). The newest entry is always kept, however large, so even
+/// a huge line is wrapped once per change rather than on every ask a key makes. The
+/// text itself costs nothing: entries share the rope's chunks.
+const WRAP_MEMO_ROW_BYTES: usize = 256 * 1024 * 1024;
+
+/// Everything besides the text and the inline splices that decides a line's rows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WrapKey {
+    tabstop: usize,
+    width: usize,
+    indent: usize,
+    linebreak: bool,
+    eol: bool,
+}
+
+/// A remembered wrap of one long line, keyed on everything it was computed from:
+/// its text is `rope[start..start + len]`, a clone of the buffer's rope as it was.
+struct WrapMemo {
+    rope: Rope,
+    start: usize,
+    len: usize,
+    key: WrapKey,
+    splices: Vec<(usize, usize)>,
+    segs: std::rc::Rc<[crate::unicode::WrapSeg]>,
+}
+
+/// Whether two rope slices hold the same text. Slices of an unchanged line in two
+/// clones of one rope walk the very same chunks, so equal chunk pointers settle it
+/// without reading the text; anything else compares the bytes.
+fn same_text(a: ropey::RopeSlice<'_>, b: ropey::RopeSlice<'_>) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let (mut ca, mut cb) = (a.chunks(), b.chunks());
+    loop {
+        match (ca.next(), cb.next()) {
+            (None, None) => return true,
+            (Some(x), Some(y)) if x.len() == y.len() && std::ptr::eq(x.as_ptr(), y.as_ptr()) => {}
+            _ => return a == b,
+        }
+    }
+}
+
+thread_local! {
+    /// The long lines [`Buffer::line_wrap_rows`] wrapped last, most recent first.
+    static WRAP_MEMO: std::cell::RefCell<Vec<WrapMemo>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Strip a single trailing line break from `s`: the `\n` that ends a rope line (see

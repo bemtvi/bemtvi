@@ -423,6 +423,13 @@ impl Editor {
     /// view while it stays outside the margin.
     /// A count scrolls that many lines, stopping where the view can go no further.
     pub(crate) fn scroll_line(&mut self, down: bool, count: usize) {
+        if self.scrolls_by_row() {
+            let th = self.text_height();
+            if self.scroll_view_rows(count.max(1), down) > 0 {
+                self.keep_cursor_by_row(th);
+            }
+            return;
+        }
         let mut moved = false;
         for _ in 0..count.max(1) {
             if !self.scroll_view_line(down) {
@@ -435,6 +442,65 @@ impl Editor {
         }
         let th = self.text_height();
         self.keep_cursor_in_scroll_margin(th);
+    }
+
+    /// Move the focused window's view `rows` screen rows down (`down`) or up under
+    /// `'displaymotion'`, leaving the cursor where it is, so a wrapped line scrolls
+    /// through a row at a time and the window can open partway through it. Down stops
+    /// with the buffer's last row `'scrolloff'` rows below the top
+    /// ([`RowGeom::scroll_limit`](super::rows::RowGeom::scroll_limit)), never stepping
+    /// back up from a deeper start; up at the first row. Returns the rows it moved.
+    pub(crate) fn scroll_view_rows(&mut self, rows: usize, down: bool) -> usize {
+        let th = self.text_height();
+        let so = scroll_margin(self.windows.cur().options.scrolloff, th);
+        let cur = (self.top, self.top_skip());
+        let g = self.row_geom();
+        let limit = g.scroll_limit(cur, rows, so).max(cur);
+        let (pos, moved) = g.step_pos(cur, rows, down, limit);
+        self.set_top_pos(pos);
+        moved
+    }
+
+    /// [`keep_cursor_in_scroll_margin`](Self::keep_cursor_in_scroll_margin) under
+    /// `'displaymotion'`: a cursor the view-only scroll left inside the margin (or off
+    /// screen) moves a row at a time to the margin's edge, onto the row the view now
+    /// shows there, at its remembered display column as `j`/`k` would land it.
+    pub(crate) fn keep_cursor_by_row(&mut self, th: usize) {
+        let so = scroll_margin(self.windows.cur().options.scrolloff, th);
+        let g = self.row_geom();
+        let pos = (self.top, self.top_skip());
+        let max_pos = g.end_cap(pos, th);
+        let cursor = (
+            self.cursor.line,
+            g.wrap_seg(self.cursor.line, self.cursor.col),
+        );
+        let Some((line, seg)) = g.park_pos(pos, th, so, max_pos, cursor) else {
+            return; // still outside the margin: leave it (and its curswant) put
+        };
+        let want = self.display_want();
+        let landing = self.display_landing(line, seg, want);
+        self.apply_movement(landing);
+    }
+
+    /// `<C-d>`/`<C-u>`/`<C-f>`/`<C-b>` under `'displaymotion'`: move the view and
+    /// the cursor together by `delta` screen rows, so a line taller than the window
+    /// pages through its rows instead of being skipped whole, and the cursor keeps
+    /// its screen row where it can.
+    fn scroll_by_rows(&mut self, delta: i64) {
+        let down = delta > 0;
+        let rows = usize::try_from(delta.unsigned_abs()).unwrap_or(usize::MAX);
+        let g = self.row_geom();
+        let cur = (self.top, self.top_skip());
+        // As far as the buffer's last row at the top of the window, where the walk
+        // stops by itself.
+        let (pos, moved) = g.step_pos(cur, rows, down, (usize::MAX, usize::MAX));
+        self.set_top_pos(pos);
+        // The cursor travels as far as the view did, when the view moved at all; at
+        // the buffer's edge (the view can't move) it goes the whole way, as in vim.
+        let travel = if moved > 0 { moved } else { rows };
+        if let Some(m) = self.display_motion(down, travel) {
+            self.apply_movement(m);
+        }
     }
 
     /// Pull the cursor into the focused window's `'scrolloff'` band after a
@@ -471,6 +537,10 @@ impl Editor {
     /// snapshotted by [`input`](Self::input), which turns it into a `PendingScroll`
     /// once `top` has moved more than a line.
     fn scroll_by(&mut self, delta: i64) {
+        if self.scrolls_by_row() {
+            self.scroll_by_rows(delta);
+            return;
+        }
         let last = self.last_line() as i64;
         self.top = (self.top as i64 + delta).clamp(0, last) as usize;
         self.move_vertical(delta, false);
@@ -510,12 +580,14 @@ impl Editor {
 
         let th = self.text_height();
         let line = self.cursor.line;
-        self.top = match place {
+        let top = match place {
             ViewPlace::Top => line,
             ViewPlace::Center => line.saturating_sub(th / 2),
             ViewPlace::Bottom => (line + 1).saturating_sub(th),
         }
         .min(self.last_line());
+        // On the whole line, even when it was already the top one, opened partway.
+        self.set_top_pos((top, 0));
     }
 
     pub(crate) fn ensure_visible(&mut self) {
@@ -530,6 +602,13 @@ impl Editor {
         // the margin selects where the pointer is instead of scrolling the buffer.
         let so = self.scroll_margin_now(th);
 
+        if self.scrolls_by_row() {
+            self.ensure_visible_by_row(th, so);
+            self.ensure_visible_horizontal();
+            return;
+        }
+        // Off the row-exact path the view always opens on a whole line.
+        self.windows.cur_mut().top_skip = None;
         let (top_min, top_max) = self.scroll_band(th, so);
         // Panic-safe clamp: a pathological `virt_lines` layout could invert the
         // bounds, in which case keeping the cursor visible (the bottom target) wins.
@@ -543,6 +622,36 @@ impl Editor {
         // one, so every motion that calls `ensure_visible` also keeps the cursor's
         // column on screen under `nowrap`.
         self.ensure_visible_horizontal();
+    }
+
+    /// [`ensure_visible`](Self::ensure_visible) under `'displaymotion'`: the same
+    /// band, measured in screen rows, so the view follows the caret a row at a time
+    /// and may open partway through its top line ([`TopSkip`](super::windows::TopSkip))
+    /// rather than dropping a whole wrapped line off the top at once.
+    fn ensure_visible_by_row(&mut self, th: usize, so: usize) {
+        let g = self.row_geom();
+        let line = self.reveal_line();
+        let col = match self.modeless_caret_head() {
+            Some(head) if head.line == line => head.col,
+            _ => self.cursor.col,
+        };
+        let seg = g.wrap_seg(line, col);
+        // The deepest useful position: the buffer's last row on the bottom text row
+        // (measured only when the caret is near enough the end for it to matter).
+        let max_pos = g.end_cap((line, g.virt_above(line) + seg), th);
+        let (lo, hi) = g.band_pos(line, seg, th, so, max_pos);
+        // A skip left over from before an edit may now overrun its (shorter) line.
+        // A closed fold is one row, with nothing to skip.
+        let skip = if g.fold_at(self.top).is_some() {
+            0
+        } else {
+            self.top_skip()
+                .min(g.line_total_rows(self.top).saturating_sub(1))
+        };
+        let cur = (self.top, skip);
+        // As in `ensure_visible`, an inverted band keeps the caret on screen.
+        let pos = if lo <= hi { cur.clamp(lo, hi) } else { lo };
+        self.set_top_pos(pos);
     }
 
     /// The band of `top` values that keeps the drawn caret `so` screen rows in from
@@ -629,8 +738,10 @@ impl Editor {
             line += 1;
         }
         // The cursor's own row sits *after* its `virt_lines_above` and the wrap
-        // segments of its line above the cursor's segment.
-        rows + g.virt_above(self.cursor.line) + g.wrap_seg(self.cursor.line, self.cursor.col)
+        // segments of its line above the cursor's segment; the rows of the top line
+        // scrolled off above the window are not on screen.
+        (rows + g.virt_above(self.cursor.line) + g.wrap_seg(self.cursor.line, self.cursor.col))
+            .saturating_sub(self.top_skip())
     }
 
     /// The largest `top` (≤ `target`) such that buffer line `target`'s cursor row

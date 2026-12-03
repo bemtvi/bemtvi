@@ -103,6 +103,15 @@ fn repaints_destination(view: &View, anim: &ScrollAnim) -> bool {
         return false;
     };
     win.numbers.first().copied().flatten() == dest_top
+        // A view opening partway through a wrapped line (`'displaymotion'`) has the
+        // same top line as one opening on it, but starts on a continuation row.
+        && win.continuation.first().copied().unwrap_or(false)
+            == anim
+                .data
+                .continuation
+                .get(anim.data.to_row.round() as usize)
+                .copied()
+                .unwrap_or(false)
         && Some(win.cursor_line) == dest_cursor
         && f32::from(win.leftcol) == anim.data.to_leftcol
 }

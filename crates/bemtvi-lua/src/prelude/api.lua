@@ -1340,8 +1340,10 @@ vim.api.nvim_replace_termcodes = btv.replace_termcodes
 
 -- `btv.win.saveview()` [alias `vim.fn.winsaveview`]: the current window's view — cursor
 -- position, scroll (`topline`/`leftcol`), and the cursor-restore fields neovim
--- returns. bemtvi has no separate `curswant`/`coladd`/`skipcol` state, so those
--- mirror `col` / are 0.
+-- returns. bemtvi has no separate `curswant`/`coladd` state, so those mirror `col` /
+-- are 0. Under `'displaymotion'` a view can open partway through its top line:
+-- `skipcol` is then the screen column its first row begins at (as in vim), and
+-- `skiprow` (bemtvi's own) how many of that line's screen rows are scrolled off.
 function btv.win.saveview()
   local win = btv._cur_win or 1000
   local w = (btv._wins or {})[win] or {}
@@ -1355,7 +1357,8 @@ function btv.win.saveview()
     curswant = col,
     topline = w.topline or 1,
     leftcol = w.leftcol or 0,
-    skipcol = 0,
+    skipcol = w.skipcol or 0,
+    skiprow = w.skiprow or 0,
   }
 end
 vim.fn.winsaveview = btv.win.saveview
@@ -1366,10 +1369,30 @@ vim.fn.winsaveview = btv.win.saveview
 -- call-context lock. Built for a side-by-side diff / scrollbind plugin that mirrors
 -- one window's view onto another. A `WinScrolled` autocmd fires for the moved window.
 
--- `btv.win.set_topline(win, topline)`: scroll `win` so its first visible buffer line is
--- `topline` (1-based, neovim/`winsaveview` convention; clamped to the last line).
-function btv.win.set_topline(win, topline)
-  btv._win_set_topline(win or 0, math.max(0, (topline or 1) - 1))
+-- `btv.win.set_topline(win, topline[, skiprow])`: scroll `win` so its first visible
+-- buffer line is `topline` (1-based, neovim/`winsaveview` convention; clamped to the
+-- last line). `skiprow` opens the view partway through that line, with that many of
+-- its screen rows scrolled off above the window. Only a wrapping window with
+-- `'displaymotion'` on takes it; any other opens on the whole line.
+function btv.win.set_topline(win, topline, skiprow)
+  local rows = 0
+  if skiprow ~= nil then
+    -- A whole, finite, non-negative number (NaN fails `skiprow == skiprow`).
+    local whole = type(skiprow) == "number"
+      and skiprow == skiprow
+      and skiprow >= 0
+      and skiprow < 2 ^ 53
+      and math.floor(skiprow) == skiprow
+    rows = whole and math.floor(skiprow) or nil
+    if not rows then
+      error(
+        "btv.win.set_topline: skiprow must be a whole number of rows >= 0, got "
+          .. tostring(skiprow),
+        2
+      )
+    end
+  end
+  btv._win_set_topline(win or 0, math.max(0, (topline or 1) - 1), rows)
 end
 
 -- `btv.win.set_leftcol(win, leftcol)`: horizontally scroll `win` so its first visible
@@ -1437,13 +1460,14 @@ function btv.win.select_range(win, s_row, s_col, e_row, e_col, opts)
 end
 
 -- `btv.win.restview(win, view)`: restore `win`'s view from a `winsaveview`-shaped table
--- (`topline` 1-based, `leftcol` 0-based, optional `lnum`/`col` cursor) — the
--- explicit-win `winrestview` analogue. Only the present fields are applied.
+-- (`topline` 1-based, `leftcol` 0-based, optional `skiprow`, optional `lnum`/`col`
+-- cursor) — the explicit-win `winrestview` analogue. Only the present fields are
+-- applied.
 function btv.win.restview(win, view)
   win = win or 0
   view = view or {}
   if view.topline then
-    btv.win.set_topline(win, view.topline)
+    btv.win.set_topline(win, view.topline, view.skiprow)
   end
   if view.leftcol then
     btv.win.set_leftcol(win, view.leftcol)

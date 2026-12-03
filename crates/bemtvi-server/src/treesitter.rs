@@ -562,6 +562,8 @@ impl EditHost {
         // The extmark lookup structure for this frame, built once rather than
         // re-scanning every mark on each of the rows below (see `HlMarkIndex`).
         let mark_index = buf.map(|b| crate::extmarks::HlMarkIndex::build(b, segs));
+        // Long lines copied once for this pass's rows (see `RowSeg::text_in`).
+        let mut line_text = crate::redraw::LineTextCache::default();
         let rows = segs
             .iter()
             .map(|seg| {
@@ -577,7 +579,9 @@ impl EditHost {
                 // Only the head of the line this row can paint: everything past it is
                 // off screen, and walking a huge line here for every row every frame
                 // is what froze the editor on a minified file.
-                let Some(row_text) = seg.text(b, tab) else {
+                // Read before the row borrows the line cache for its text.
+                let trail = list.map(|_| line_text.trailing_blank_start(b, line_idx));
+                let Some(row_text) = seg.text_in(b, tab, &mut line_text) else {
                     return Value::Array(Vec::new());
                 };
                 // Spans starting past a cut head can't reach the screen.
@@ -594,7 +598,8 @@ impl EditHost {
                 // `lines_value`); overlay `SpecialKey` on those cells so the
                 // substitution is visibly distinct from real text. Forces the
                 // merge path even with no other highlight source.
-                let control = unicode::unprintable_positions(&text);
+                // From the row's own start: positions before it are clipped away.
+                let control = unicode::unprintable_positions_from(&text, seg.start_byte);
                 // The `'list'` glyphs core drew in place of tabs / blanks (`Whitespace`)
                 // and past the line's end (`eol`, `NonText`). Like the control chars,
                 // they force the merge path.
@@ -608,7 +613,15 @@ impl EditHost {
                     .map(|span| crate::extmarks::list_eol_value(self, span, winhl, styles))
                     .collect();
                 let list = match list {
-                    Some(l) => crate::extmarks::list_intervals(b, line_idx, &text, clipped, tab, l),
+                    Some(l) => crate::extmarks::list_intervals(
+                        line_idx,
+                        &text,
+                        clipped,
+                        tab,
+                        l,
+                        seg,
+                        trail.unwrap_or(0),
+                    ),
                     None => Vec::new(),
                 };
 
@@ -637,7 +650,8 @@ impl EditHost {
                     let Some(spans) = ts_spans else {
                         return Value::Array(eol);
                     };
-                    let mut vc = unicode::LineVirtcol::new(&text, tab);
+                    let mut vc =
+                        unicode::LineVirtcol::from_seg(&text, tab, seg.start_byte, seg.start);
                     let mut row: Vec<Value> = spans
                         .iter()
                         .filter(|s| s.start < limit)
@@ -701,7 +715,11 @@ impl EditHost {
                     });
                 }
                 intervals.extend(list);
-                let mut vc = unicode::LineVirtcol::new(&text, tab);
+                let mut vc = unicode::LineVirtcol::from_seg(&text, tab, seg.start_byte, seg.start);
+                // What ends before this row starts can't paint it; on a row deep inside a
+                // huge line that is nearly every span, and merging them for every row cost
+                // the line once per row.
+                intervals.retain(|iv| iv.end > seg.start_byte);
                 let mut row: Vec<Value> = crate::extmarks::merge_intervals(&intervals)
                     .into_iter()
                     .filter_map(|(sb, eb, group, capture, priority)| {

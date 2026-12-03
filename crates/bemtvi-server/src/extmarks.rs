@@ -294,6 +294,8 @@ impl EditHost {
         };
         // Built once for the whole frame; see `HlMarkIndex`.
         let mark_index = HlMarkIndex::build(b, segs);
+        // Long lines copied once for this pass's rows (see `RowSeg::text_in`).
+        let mut line_text = crate::redraw::LineTextCache::default();
         let rows = segs
             .iter()
             .map(|seg| {
@@ -303,7 +305,9 @@ impl EditHost {
                 let line_idx = n - 1;
                 let tab = b.options.effective_tabstop();
                 // Only the head of the line this row can paint (see `RowSeg::text`).
-                let Some(row_text) = seg.text(b, tab) else {
+                // Read before the row borrows the line cache for its text.
+                let trail = list.map(|_| line_text.trailing_blank_start(b, line_idx));
+                let Some(row_text) = seg.text_in(b, tab, &mut line_text) else {
                     return Value::Array(Vec::new());
                 };
                 let limit = if row_text.clipped() {
@@ -326,7 +330,15 @@ impl EditHost {
                 ));
                 let clipped = limit != usize::MAX;
                 if let Some(list) = list {
-                    intervals.extend(list_intervals(b, line_idx, &text, clipped, tab, list));
+                    intervals.extend(list_intervals(
+                        line_idx,
+                        &text,
+                        clipped,
+                        tab,
+                        list,
+                        seg,
+                        trail.unwrap_or(0),
+                    ));
                 }
                 // The glyphs core drew that are no buffer text: the `eol` cell, and the
                 // `'showbreak'` marker of a continuation row, both `NonText`.
@@ -339,8 +351,12 @@ impl EditHost {
                 if intervals.is_empty() {
                     return Value::Array(eol);
                 }
-                let mut vc = unicode::LineVirtcol::new(&text, tab);
+                let mut vc = unicode::LineVirtcol::from_seg(&text, tab, seg.start_byte, seg.start);
                 let line_bg = self.line_bg_priority(b, winhl, line_idx);
+                // What ends before this row starts can't paint it; on a row deep inside a
+                // huge line that is nearly every span, and merging them for every row cost
+                // the line once per row.
+                intervals.retain(|iv| iv.end > seg.start_byte);
                 let mut row: Vec<Value> = merge_intervals(&intervals)
                     .into_iter()
                     .filter_map(|(sb, eb, group, capture, priority)| {
@@ -427,6 +443,8 @@ impl EditHost {
             return Value::Array(segs.iter().map(|_| Value::Array(Vec::new())).collect());
         }
         let tabstop = buf.options.effective_tabstop();
+        // Long lines copied once for this pass's rows (see `RowSeg::text_in`).
+        let mut line_text = crate::redraw::LineTextCache::default();
         let rows = segs
             .iter()
             .enumerate()
@@ -459,7 +477,7 @@ impl EditHost {
                 // `virtcol` the inlay hints and hl spans use). Computed once per row.
                 let line_start = buf.line_start(line_idx);
                 // Only the head of the line this row can show (see `RowSeg::text`).
-                let Some(row_text) = seg.text(buf, tabstop) else {
+                let Some(row_text) = seg.text_in(buf, tabstop, &mut line_text) else {
                     return Value::Array(Vec::new());
                 };
                 let text = &row_text.text;
@@ -468,12 +486,18 @@ impl EditHost {
                 // the inline and overlay positions. The marks are sorted by anchor, so
                 // one forward walk serves them all; an anchor past a cut head is off
                 // screen (`None`).
-                let mut vc = unicode::LineVirtcol::new(text, tabstop);
+                // Walked from the row's own start: an anchor before it belongs to an
+                // earlier row of the line, never this one.
+                let mut vc =
+                    unicode::LineVirtcol::from_seg(text, tabstop, seg.start_byte, seg.start);
                 let anchor_cols: Vec<Option<u64>> = marks
                     .iter()
                     .map(|m| {
                         let byte_col = m.start.saturating_sub(line_start);
                         if row_text.clipped() && byte_col > text.len() {
+                            return None;
+                        }
+                        if byte_col < seg.start_byte {
                             return None;
                         }
                         Some(vc.at(byte_col.min(text.len())) as u64)
@@ -1111,17 +1135,24 @@ pub(crate) struct ListPaint<'a> {
 /// [`RowSeg::text`](crate::redraw::RowSeg::text) returns it, and `clipped` whether it
 /// stops short of the line. A marker on the `eol` cell needs no interval: that cell
 /// is `NonText` already ([`list_eol_span`]).
+///
+/// Only this row's bytes are worked out ([`unicode::list_subs_in`], from the row's
+/// own start), so a row deep inside a huge wrapped line costs the row. `trail` is
+/// where the line's trailing blanks start, worked out once per line per pass
+/// ([`LineTextCache::trailing_blank_start`](crate::redraw::LineTextCache::trailing_blank_start)).
 pub(crate) fn list_intervals(
-    buf: &bemtvi_core::Buffer,
     line_idx: usize,
     text: &str,
     clipped: bool,
     tabstop: usize,
     list: ListPaint,
+    seg: &crate::redraw::RowSeg,
+    trail: usize,
 ) -> Vec<HlInterval<'static>> {
     let lcs = list.lcs;
+    let to = seg.end_byte.min(text.len());
     let mut out: Vec<HlInterval<'static>> =
-        unicode::list_subs(text, buf.trailing_blank_start(line_idx), tabstop, lcs)
+        unicode::list_subs_in(text, seg.start_byte, to, seg.start, trail, tabstop, lcs)
             .into_iter()
             .map(|sub| HlInterval {
                 start: sub.start,
@@ -1168,7 +1199,9 @@ pub(crate) fn list_eol_span(
     if clipped {
         return None;
     }
-    let col = unicode::virtcol(text, text.len(), tabstop);
+    // From the row's own start: the last row of a huge line costs the row.
+    let col =
+        unicode::LineVirtcol::from_seg(text, tabstop, seg.start_byte, seg.start).at(text.len());
     seg.clip(col, col + 1)
 }
 

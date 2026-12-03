@@ -298,8 +298,15 @@ pub fn str_display_width(s: &str, start_col: usize, tabstop: usize) -> usize {
 /// still gets a one-cell cursor.
 pub fn cursor_cell_width(line: &str, byte: usize, tabstop: usize) -> usize {
     let start = floor_grapheme(line, byte);
+    cursor_cell_width_at(line, byte, virtcol(line, start, tabstop), tabstop)
+}
+
+/// [`cursor_cell_width`] for a cursor whose (floored) column `col` is already known,
+/// sparing the walk from the line's start that only a tab's width needs.
+pub fn cursor_cell_width_at(line: &str, byte: usize, col: usize, tabstop: usize) -> usize {
+    let start = floor_grapheme(line, byte);
     match line[start..].graphemes(true).next() {
-        Some(g) => grapheme_width(g, virtcol(line, start, tabstop), tabstop).max(1),
+        Some(g) => grapheme_width(g, col, tabstop).max(1),
         None => 1,
     }
 }
@@ -656,6 +663,10 @@ pub struct LineVirtcol<'a> {
     /// Grapheme walk state for the general path: the iterator's front sits at
     /// byte `walked_byte`, which is at virtual column `walked_col`.
     graphemes: Peekable<GraphemeIndices<'a>>,
+    /// Where the walk starts (see [`from_seg`](Self::from_seg)); `0`, `0` for a
+    /// whole-line mapper.
+    seed_byte: usize,
+    seed_col: usize,
     walked_byte: usize,
     walked_col: usize,
 }
@@ -664,19 +675,33 @@ impl<'a> LineVirtcol<'a> {
     /// Build a mapper for `line`. The O(line_len) `simple` scan is paid once per
     /// line, replacing the per-offset re-walk.
     pub fn new(line: &'a str, tabstop: usize) -> Self {
+        Self::from_seg(line, tabstop, 0, 0)
+    }
+
+    /// A mapper that starts walking at byte `start_byte` of `line`, known to sit at
+    /// virtual column `start_col` (a wrap row's start), so a row deep inside a huge
+    /// line costs the row rather than everything before it. Any byte up to
+    /// `start_byte` maps to `start_col`: a span or anchor before the row clips to the
+    /// row's start, which is where a caller clipping to the row puts it anyway.
+    /// `start_byte` must be a grapheme boundary.
+    pub fn from_seg(line: &'a str, tabstop: usize, start_byte: usize, start_col: usize) -> Self {
+        let start_byte = start_byte.min(line.len());
         // The 1-byte-1-cell shortcut holds only for printable ASCII: a tab expands,
         // and C0 controls / DEL are ASCII yet render as 2-cell `^X` tokens (see
         // [`grapheme_width`] / [`control_width`]). `is_ascii_control` covers both the
         // C0 range and DEL, so excluding it (plus the high bytes) keeps the fast path
         // correct on lines with embedded control chars.
-        let simple = line.bytes().all(|b| b.is_ascii() && !b.is_ascii_control());
+        let rest = &line[start_byte..];
+        let simple = rest.bytes().all(|b| b.is_ascii() && !b.is_ascii_control());
         LineVirtcol {
             line,
             tabstop,
             simple,
-            graphemes: line.grapheme_indices(true).peekable(),
-            walked_byte: 0,
-            walked_col: 0,
+            graphemes: rest.grapheme_indices(true).peekable(),
+            seed_byte: start_byte,
+            seed_col: start_col,
+            walked_byte: start_byte,
+            walked_col: start_col,
         }
     }
 
@@ -684,19 +709,25 @@ impl<'a> LineVirtcol<'a> {
     /// exactly as [`virtcol`] does). Cheapest when called with non-decreasing
     /// `byte` values.
     pub fn at(&mut self, byte: usize) -> usize {
+        if byte <= self.seed_byte {
+            return self.seed_col;
+        }
         if self.simple {
-            return byte.min(self.line.len());
+            return self.seed_col + byte.min(self.line.len()) - self.seed_byte;
         }
         // A backward query can't be served by the forward walk — restart it.
         if byte < self.walked_byte {
-            self.graphemes = self.line.grapheme_indices(true).peekable();
-            self.walked_byte = 0;
-            self.walked_col = 0;
+            self.graphemes = self.line[self.seed_byte..]
+                .grapheme_indices(true)
+                .peekable();
+            self.walked_byte = self.seed_byte;
+            self.walked_col = self.seed_col;
         }
         // Consume every grapheme that ends at or before `byte` (one extending
         // past `byte` would be the grapheme `byte` floors into — excluded, matching
-        // `virtcol`/`floor_grapheme`).
-        while let Some(&(start, g)) = self.graphemes.peek() {
+        // `virtcol`/`floor_grapheme`). The walk's offsets are relative to the seed.
+        while let Some(&(rel, g)) = self.graphemes.peek() {
+            let start = self.seed_byte + rel;
             if start + g.len() > byte {
                 break;
             }
@@ -728,6 +759,41 @@ pub fn byte_at_virtcol(line: &str, target: usize, tabstop: usize) -> usize {
     line.len()
 }
 
+/// [`byte_at_virtcol`] walking from byte `start_byte` of `line`, known to sit at
+/// column `start_col` (a wrap row's start, a grapheme boundary), so a target on a row
+/// deep inside a huge line costs the row. A `target` before `start_col` answers
+/// `start_byte`.
+pub fn byte_at_virtcol_from(
+    line: &str,
+    tabstop: usize,
+    start_byte: usize,
+    start_col: usize,
+    target: usize,
+) -> usize {
+    let start_byte = start_byte.min(line.len());
+    if target <= start_col {
+        return start_byte;
+    }
+    start_byte + byte_at_virtcol_seeded(&line[start_byte..], start_col, target, tabstop)
+}
+
+/// The walk of [`byte_at_virtcol`] over `rest`, whose first byte sits at column
+/// `col`; the answer is relative to `rest`.
+fn byte_at_virtcol_seeded(rest: &str, mut col: usize, target: usize, tabstop: usize) -> usize {
+    let n = (target - col).saturating_add(1).min(rest.len());
+    if all_printable_ascii(&rest.as_bytes()[..n]) {
+        return (target - col).min(rest.len());
+    }
+    for (i, g) in rest.grapheme_indices(true) {
+        let w = grapheme_width(g, col, tabstop);
+        if col + w > target || (w == 0 && col == target) {
+            return i;
+        }
+        col += w;
+    }
+    rest.len()
+}
+
 /// One invisible character `'list'` draws visibly: the byte range `[start, end)` of
 /// the line it covers and the glyphs drawn in its place. The glyphs always cover as
 /// many cells as the original did (a tab's full width, one cell for a space or nbsp),
@@ -756,26 +822,126 @@ pub fn list_subs(
     tabstop: usize,
     lcs: &crate::options::ListChars,
 ) -> Vec<ListSub> {
+    list_subs_in(line, 0, line.len(), 0, trail_start, tabstop, lcs)
+}
+
+/// Where the run of spaces ending at byte `to` of `bytes` starts (`to` itself when
+/// the byte before it is no space). Compared a block at a time against a block of
+/// spaces, then byte by byte, so a megabyte-long run costs a few hundred `memcmp`s.
+fn space_run_start(bytes: &[u8], to: usize) -> usize {
+    const BLOCK: usize = 4096;
+    static SPACES: [u8; BLOCK] = [b' '; BLOCK];
+    let mut at = to;
+    while at >= BLOCK && bytes[at - BLOCK..at] == SPACES {
+        at -= BLOCK;
+    }
+    while at > 0 && bytes[at - 1] == b' ' {
+        at -= 1;
+    }
+    at
+}
+
+/// Where the run of blanks (spaces and tabs) starting at byte `from` of `bytes` ends,
+/// spaces a block at a time (see [`space_run_start`]).
+fn blank_run_end(bytes: &[u8], from: usize) -> usize {
+    const BLOCK: usize = 4096;
+    static SPACES: [u8; BLOCK] = [b' '; BLOCK];
+    let mut at = from.min(bytes.len());
+    loop {
+        while at + BLOCK <= bytes.len() && bytes[at..at + BLOCK] == SPACES {
+            at += BLOCK;
+        }
+        match bytes.get(at) {
+            Some(b' ' | b'\t') => at += 1,
+            _ => return at,
+        }
+    }
+}
+
+/// [`list_subs`] for the bytes `[from, to)` of `line` only — one wrap row, whose
+/// first byte `from` (a grapheme boundary) sits at column `start_col` — so a row
+/// deep inside a huge line costs the row. `line` holds at least the line through
+/// `to` (and a byte past it when there is one, which decides whether a last blank
+/// is part of a run). The one piece of state the walk carries from earlier in the
+/// line, the position inside a run of blanks, is counted rather than replayed: every
+/// space of a run is part of it, so the counter advances once per space that takes a
+/// repeating glyph, which only where the leading and trailing runs start decides.
+pub fn list_subs_in(
+    line: &str,
+    from: usize,
+    to: usize,
+    start_col: usize,
+    trail_start: usize,
+    tabstop: usize,
+    lcs: &crate::options::ListChars,
+) -> Vec<ListSub> {
     let bytes = line.as_bytes();
+    let to = to.min(bytes.len());
+    let from = from.min(to);
     let mut out = Vec::new();
-    if !bytes.iter().any(|&b| b == b' ' || b == b'\t' || b >= 0x80) {
+    if !bytes[from..to]
+        .iter()
+        .any(|&b| b == b' ' || b == b'\t' || b >= 0x80)
+    {
         return out;
+    }
+    // The run of spaces `from` falls in starts here (a byte scan, never a grapheme
+    // walk). A Prepend character before it (U+0600, …) joins its first space into
+    // one grapheme that is no space at all, so the run proper starts one later.
+    let mut run_start = space_run_start(bytes, from);
+    if run_start < from {
+        if let Some(prev) = line[..run_start].chars().next_back() {
+            let mut pair = String::with_capacity(8);
+            pair.push(prev);
+            pair.push(' ');
+            if pair.graphemes(true).nth(1).is_none() {
+                run_start += 1;
+            }
+        }
     }
     // The leading run ends at the first non-blank; a line that is blank throughout
     // (its trailing run starts at 0) has no leading run, only a trailing one.
-    let lead_end = if trail_start == 0 {
+    let lead_on = lcs.lead.is_some() || lcs.leadmultispace.is_some();
+    // Where the line's leading run of blanks ends, as far as this row can tell it
+    // apart: only rows the leading run reaches need the exact place, so it isn't
+    // scanned for from the line's start on every row of a huge line.
+    let lead_end = if trail_start == 0 || !lead_on {
         0
+    } else if run_start > 0 && bytes[run_start - 1] != b'\t' {
+        // A non-blank sits before this row's run of spaces: the leading run ended
+        // before it, so to this row it might as well end at 0.
+        0
+    } else if run_start == 0 {
+        // Every byte before `from` is a space: the leading run goes on from here.
+        blank_run_end(bytes, from)
     } else {
         bytes
             .iter()
             .position(|&b| b != b' ' && b != b'\t')
             .unwrap_or(bytes.len())
     };
-    let lead_on = lcs.lead.is_some() || lcs.leadmultispace.is_some();
-    // Position in the current space run, for the repeating `*multispace` glyphs.
-    let mut run_pos = 0;
-    let mut col = 0;
-    for (i, g) in line.grapheme_indices(true) {
+    // Position in the current space run, for the repeating `*multispace` glyphs: the
+    // spaces of the run before `from` that took one. None in the trailing run (it
+    // takes `trail`); in the leading run, a `leadmultispace` glyph; elsewhere, a
+    // `multispace` one.
+    let mut run_pos = {
+        let untrailed = if lcs.trail.is_some() {
+            from.min(trail_start).max(run_start)
+        } else {
+            from
+        };
+        let (lead, rest) = if lead_on {
+            let split = lead_end.clamp(run_start, untrailed);
+            (split - run_start, untrailed - split)
+        } else {
+            (0, untrailed - run_start)
+        };
+        lead * usize::from(lcs.leadmultispace.is_some())
+            + rest * usize::from(lcs.multispace.is_some())
+    };
+    let mut col = start_col;
+    for (rel, g) in line[from..to].grapheme_indices(true) {
+        let i = from + rel;
         let w = grapheme_width(g, col, tabstop);
         col += w;
         let glyph = match g {
@@ -1041,12 +1207,20 @@ pub fn display_char_offset(line: &str, char_idx: usize) -> usize {
 /// chars [`display_line`] substitutes), in order. Used to overlay a `SpecialKey`
 /// highlight on the `^X` / `<xx>` tokens. Empty for the common all-printable line.
 pub fn unprintable_positions(line: &str) -> Vec<(usize, usize)> {
-    if all_printable_ascii_or_tab(line.as_bytes()) {
+    unprintable_positions_from(line, 0)
+}
+
+/// [`unprintable_positions`] from byte `from` on (a char boundary), offsets still
+/// relative to the line: what one wrap row starting there needs.
+pub fn unprintable_positions_from(line: &str, from: usize) -> Vec<(usize, usize)> {
+    let from = from.min(line.len());
+    let rest = &line[from..];
+    if all_printable_ascii_or_tab(rest.as_bytes()) {
         return Vec::new();
     }
-    line.char_indices()
+    rest.char_indices()
         .filter(|&(_, c)| control_width(c).is_some())
-        .map(|(i, c)| (i, i + c.len_utf8()))
+        .map(|(i, c)| (from + i, from + i + c.len_utf8()))
         .collect()
 }
 

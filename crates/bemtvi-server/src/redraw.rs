@@ -2025,6 +2025,43 @@ pub(crate) struct RowSeg {
     /// widened over a horizontal slide) — the same reach [`clip_row_text`] cuts the
     /// shipped text at.
     pub reach: usize,
+    /// The byte where this row's segment starts in its line, at column
+    /// [`start`](Self::start): where a per-row walk begins, so a row deep inside a
+    /// huge wrapped line costs the row, not the line before it.
+    pub start_byte: usize,
+    /// The byte where the next row's segment starts (`usize::MAX` on the line's
+    /// last or only row).
+    pub end_byte: usize,
+}
+
+/// Lines at least this long are served to a projection pass's rows from one copy
+/// ([`RowSeg::text_in`]); shorter ones are cheaper to read per row.
+const LINE_TEXT_CACHE_MIN_BYTES: usize = 64 * 1024;
+
+/// One long line's text, copied once for the rows of one projection pass (see
+/// [`RowSeg::text_in`]), and where its trailing blanks start.
+#[derive(Default)]
+pub(crate) struct LineTextCache {
+    line: Option<usize>,
+    text: String,
+    trail: Option<usize>,
+}
+
+impl LineTextCache {
+    /// Where buffer line `idx`'s trailing run of blanks starts
+    /// ([`Buffer::trailing_blank_start`]), worked out once per line per pass: the
+    /// `'list'` glyphs of every row of a line need it, and on a line ending in a long
+    /// run of blanks it walks the whole run.
+    pub(crate) fn trailing_blank_start(&mut self, buf: &Buffer, idx: usize) -> usize {
+        if self.line != Some(idx) {
+            self.line = Some(idx);
+            self.text.clear();
+            self.trail = None;
+        }
+        *self
+            .trail
+            .get_or_insert_with(|| buf.trailing_blank_start(idx))
+    }
 }
 
 /// The head of a buffer line one [`RowSeg`] projection needs: the text through the
@@ -2060,9 +2097,93 @@ impl RowSeg {
     /// ships). `O(head)`, not `O(line)`: the per-row overlay projections run every
     /// frame for every visible row, so materializing and walking a whole megabyte
     /// line here froze each frame. `None` for a row with no buffer line.
+    /// [`text`](Self::text), with a long line copied out of the rope once per
+    /// projection pass into `cache` and every row of it sliced from that copy. A row
+    /// deep inside a huge line otherwise copied the whole line before it (a long line
+    /// is never one contiguous rope chunk), once per row per pass. The copy is a head
+    /// grown as rows further in ask for more, so a view of a huge line's start copies
+    /// the start; only a row of the line's end needs all of it.
+    pub(crate) fn text_in<'c>(
+        &self,
+        buf: &'c Buffer,
+        tabstop: usize,
+        cache: &'c mut LineTextCache,
+    ) -> Option<RowText<'c>> {
+        let idx = self.line? - 1;
+        let full_len = buf.line_len(idx);
+        if full_len < LINE_TEXT_CACHE_MIN_BYTES {
+            return self.text(buf, tabstop);
+        }
+        if cache.line != Some(idx) {
+            cache.line = Some(idx);
+            cache.text.clear();
+            cache.trail = None;
+        }
+        // Bytes this row needs: through its end and the grapheme past it (any number
+        // of bytes, so grow until it is whole), or the whole line for its last row.
+        let mut want = if self.end_byte < full_len {
+            self.end_byte.saturating_add(64)
+        } else {
+            full_len
+        };
+        loop {
+            if cache.text.len() < want.min(full_len) {
+                let grow = want.max(cache.text.len().saturating_mul(2)).min(full_len);
+                cache.text = buf.line_head(idx, grow).into_owned();
+            }
+            let whole = cache.text.len() >= full_len;
+            if self.end_byte >= full_len || whole {
+                break;
+            }
+            if unicode::next_grapheme(&cache.text, self.end_byte) < cache.text.len() {
+                break;
+            }
+            want = want.saturating_mul(2);
+        }
+        let text: &'c str = &cache.text;
+        let end = if self.end_byte < full_len {
+            unicode::next_grapheme(text, self.end_byte)
+        } else {
+            let bound = self.col_bound().saturating_add(1);
+            let at =
+                unicode::byte_at_virtcol_from(text, tabstop, self.start_byte, self.start, bound);
+            if at < text.len() {
+                unicode::next_grapheme(text, at)
+            } else {
+                text.len()
+            }
+        };
+        Some(RowText {
+            text: Cow::Borrowed(&text[..end]),
+            full_len,
+        })
+    }
+
     pub(crate) fn text<'b>(&self, buf: &'b Buffer, tabstop: usize) -> Option<RowText<'b>> {
         let idx = self.line? - 1;
         let full_len = buf.line_len(idx);
+        // A row that isn't its line's last ends at a known byte: cut there (plus the
+        // grapheme past it, the cell of slack), with no walk over the columns before
+        // it, which on a row deep inside a huge line is the whole line before it.
+        if self.end_byte < full_len {
+            let mut budget = self.end_byte.saturating_add(64);
+            loop {
+                let head = buf.line_head(idx, budget);
+                let whole = head.len() >= full_len;
+                let end = unicode::next_grapheme(&head, self.end_byte.min(head.len()));
+                if end < head.len() || whole {
+                    let text = match head {
+                        Cow::Borrowed(s) => Cow::Borrowed(&s[..end]),
+                        Cow::Owned(mut s) => {
+                            s.truncate(end);
+                            Cow::Owned(s)
+                        }
+                    };
+                    return Some(RowText { text, full_len });
+                }
+                budget = budget.saturating_mul(4);
+            }
+        }
         let bound = self.col_bound().saturating_add(1);
         // Every grapheme is at least one byte, so a line no longer in bytes than the
         // bound can't overrun it.
@@ -2073,12 +2194,19 @@ impl RowSeg {
             });
         }
         // A cell can take any number of bytes (combining marks), so grow the fetched
-        // head geometrically until the bound column falls inside it.
-        let mut budget = bound.saturating_mul(4).max(256);
+        // head geometrically until the bound column falls inside it. The bound is a
+        // column and the row starts at `start_byte` (column `start`), so budget from
+        // there: the bytes before the row are all there before a cell of it is.
+        let mut budget = self
+            .start_byte
+            .saturating_add(bound.saturating_sub(self.start).saturating_mul(4))
+            .max(256);
         loop {
             let head = buf.line_head(idx, budget);
             let whole = head.len() >= full_len;
-            let at = unicode::byte_at_virtcol(&head, bound, tabstop);
+            // From the row's own start: a last row deep inside a huge line costs the row.
+            let at =
+                unicode::byte_at_virtcol_from(&head, tabstop, self.start_byte, self.start, bound);
             if at < head.len() {
                 let end = unicode::next_grapheme(&head, at);
                 if end < head.len() || whole {
@@ -2310,6 +2438,8 @@ fn unbundle_rows(rows: &[RenderRow], reach: usize) -> RowArrays<'_> {
                 indent: r.indent,
                 marker: r.break_marker,
                 reach,
+                start_byte: r.seg_bytes.0,
+                end_byte: r.seg_bytes.1,
             })
             .collect(),
         continuation: rows.iter().map(|r| r.is_continuation()).collect(),

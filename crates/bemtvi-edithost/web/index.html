@@ -1492,6 +1492,9 @@
       // `to_cursor_row`), which are 1-based like the window's.
       const nums = a.band.numbers;
       return w.numbers?.[0] === nums[Math.round(a.to_row)]
+        // A view opening partway through a wrapped line (`'displaymotion'`) has the
+        // same top line as one opening on it, but starts on a continuation row.
+        && !!w.continuation?.[0] === !!a.band.continuation?.[Math.round(a.to_row)]
         && w.cursor_line === nums[Math.round(a.to_cursor_row)]
         && (w.leftcol || 0) === a.to_leftcol;
     }

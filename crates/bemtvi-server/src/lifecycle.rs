@@ -16,6 +16,10 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// One window's scroll offset for the `WinScrolled` diff: `(id, (topline, skipped
+/// rows of it), leftcol)`. The skipped rows make a `'displaymotion'` scroll within
+/// the top line a scroll too.
+pub(crate) type WindowScroll = (WindowId, (usize, usize), usize);
 impl EditHost {
     /// Apply the result of an off-tick fetch (`docs/plans/2026-06-09-edit-host-and-browser-lua.md`
     /// → Phase 3, fs leg) into `buffer` — the deferred startup file (which fills the
@@ -1699,17 +1703,18 @@ impl EditHost {
             .collect()
     }
 
-    /// Every window's `(id, topline, leftcol)` in layout order, for the
-    /// [`WinScrolled`] diff. Only computed when a `WinScrolled` handler is active.
-    /// Spans every tab, for the same reason as [`EditHost::window_rects_snapshot`].
-    pub(crate) fn window_scroll_snapshot(&self) -> Vec<(WindowId, usize, usize)> {
+    /// Every window's `(id, (topline, skipped rows), leftcol)` in layout order, for
+    /// the [`WinScrolled`] diff: a `'displaymotion'` scroll that moves the view a row
+    /// within its top line is a scroll too. Spans every tab, for the same reason as
+    /// [`EditHost::window_rects_snapshot`].
+    pub(crate) fn window_scroll_snapshot(&self) -> Vec<WindowScroll> {
         self.editor
             .all_window_ids()
             .into_iter()
             .filter(|w| !self.editor.is_doc_float_window(*w))
             .map(|w| {
                 let (top, left) = self.editor.window_scroll(w).unwrap_or((0, 0));
-                (w, top, left)
+                (w, (top, self.editor.window_top_skip(w)), left)
             })
             .collect()
     }

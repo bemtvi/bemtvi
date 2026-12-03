@@ -205,6 +205,9 @@ impl Editor {
                     axis: MoveAxis::EndOfLine,
                 }
             }
+            // `'displaymotion'`: a bare `j`/`k` is `gj`/`gk` (see `follows_display`).
+            Motion::Down if self.follows_display() => return self.display_motion(true, count),
+            Motion::Up if self.follows_display() => return self.display_motion(false, count),
             Motion::Down => {
                 // Already on the last line: the motion FAILS (vim's `cursor_down`
                 // returns FAIL there and beeps) rather than resolving to a move that
@@ -230,8 +233,8 @@ impl Editor {
                 let l = self.line_above_folds(line, count);
                 MotionResult::linewise(self.buffer().line_start(l), MoveAxis::VerticalKeep)
             }
-            Motion::DisplayDown => self.display_motion(true, count),
-            Motion::DisplayUp => self.display_motion(false, count),
+            Motion::DisplayDown => return self.display_motion(true, count),
+            Motion::DisplayUp => return self.display_motion(false, count),
             Motion::DisplayLineStart => self.display_line_motion(DisplayCol::Start),
             Motion::DisplayFirstNonBlank => self.display_line_motion(DisplayCol::FirstNonBlank),
             Motion::DisplayLineEnd => self.display_line_motion(DisplayCol::End),
@@ -327,6 +330,11 @@ impl Editor {
             }
             // `H` / `L`: the `count`-th line from the top / bottom of the window,
             // `M` its middle line — linewise, onto the first non-blank.
+            Motion::WindowTop | Motion::WindowMiddle | Motion::WindowBottom
+                if self.scrolls_by_row() =>
+            {
+                return Some(self.window_row_motion(motion, count));
+            }
             Motion::WindowTop | Motion::WindowMiddle | Motion::WindowBottom => {
                 let top = self.top.min(last_line);
                 let bottom = (top + self.text_height().max(1) - 1).min(last_line);
@@ -700,7 +708,24 @@ impl Editor {
                 self.settle_desired_col(false);
                 self.preserve_desired = true;
             }
+            MoveAxis::DisplayKeep { desired } => {
+                self.set_cursor_char(m.target);
+                self.clamp_cursor();
+                self.desired_col = desired;
+                self.preserve_desired = true;
+            }
         }
+    }
+
+    /// Whether a bare `j`/`k` moves by display row: `'displaymotion'` is on, the
+    /// window wraps, and the move is a plain one — no count (`5j` counts buffer lines,
+    /// the numbers `'relativenumber'` shows) and no operator (`dj` stays linewise).
+    fn follows_display(&self) -> bool {
+        let opts = &self.windows.cur().options;
+        opts.displaymotion
+            && opts.wrap
+            && self.pending.operator.is_none()
+            && self.pending.count.is_none()
     }
 
     /// Resolve `gj` / `gk`: move `count` *display* rows down / up, keeping the
@@ -708,8 +733,10 @@ impl Editor {
     /// Under `nowrap` (or a zero-width area) this is plain `j` / `k`. When wrapping,
     /// the soft-wrap continuation rows of a buffer line are stepped before crossing
     /// to the next / previous buffer line, so the cursor walks the screen one row at
-    /// a time rather than one buffer line at a time.
-    fn display_motion(&self, down: bool, count: usize) -> MotionResult {
+    /// a time rather than one buffer line at a time. A closed fold is one row, as on
+    /// screen. `None` when there is no row to move to (the first / last row), the
+    /// failure `j`/`k` give at the buffer's edge.
+    pub(crate) fn display_motion(&self, down: bool, count: usize) -> Option<MotionResult> {
         let width = self.text_width();
         let wrap = self.windows.cur().options.wrap;
         if !wrap || width == 0 {
@@ -719,43 +746,47 @@ impl Editor {
             } else {
                 self.cursor.line.saturating_sub(count)
             };
-            return MotionResult::linewise(self.buffer().line_start(l), MoveAxis::VerticalKeep);
+            return Some(MotionResult::linewise(
+                self.buffer().line_start(l),
+                MoveAxis::VerticalKeep,
+            ));
         }
-        let tab = self.tabstop();
-        let opts = &self.windows.cur().options;
-        let wo = opts.wrap_opts();
-        let buf = self.buffer();
-        // Segment a line with the window's `'breakindent'`/`'showbreak'` continuation
-        // indent, so gj/gk step the same display rows the window renders.
-        let segs_of = |line: usize, text: &str| {
-            let indent = unicode::cont_indent(text, tab, width, wo);
-            buf.wrap_rows(line, text, tab, width, indent, wo)
+        // Each line is wrapped once: the cursor's for its row and wanted column, then
+        // each line the walk enters, whose rows the landing reuses. (A closed fold
+        // draws as a single row on its header line.)
+        let rows_of = |line: usize| {
+            let segs = self.display_segs(line);
+            let n = if self.fold_line_end(line) > line {
+                1
+            } else {
+                segs.len()
+            };
+            (segs, n)
         };
-        let seg_count = |line: usize| segs_of(line, &buf.line_cow(line)).len();
-
-        // The cursor's current display column: its screen column minus the start
-        // column of the wrap segment it sits in.
-        let text0 = buf.line_cow(self.cursor.line);
-        let segs0 = segs_of(self.cursor.line, &text0);
-        let cur_full = unicode::virtcol(&text0, self.cursor.col, tab);
-        let cur_seg = segs0
+        let (mut segs, _) = rows_of(self.cursor.line);
+        let cur_seg = segs
             .iter()
             .rposition(|s| self.cursor.col >= s.start_byte)
             .unwrap_or(0);
-        let want = cur_full - segs0[cur_seg].start_col;
+        let want = self.display_want_in(&segs, cur_seg);
 
         // Walk `count` display rows: step wrap segments within a line, then cross to
-        // the next / previous buffer line's first / last segment.
-        let mut line = self.cursor.line;
-        let mut seg = cur_seg;
-        let mut nseg = segs0.len();
+        // the next / previous visible buffer line's first / last segment.
+        let mut line = self.fold_line_start(self.cursor.line);
+        // A cursor inside (or on) a closed fold starts on its header's single row.
+        let mut nseg = segs.len();
+        if line != self.cursor.line || self.fold_line_end(line) > line {
+            (segs, nseg) = rows_of(line);
+        }
+        let mut seg = cur_seg.min(nseg - 1);
+        let mut moved = false;
         for _ in 0..count {
             if down {
                 if seg + 1 < nseg {
                     seg += 1;
-                } else if line < self.last_line() {
-                    line += 1;
-                    nseg = seg_count(line);
+                } else if self.fold_line_end(line) < self.last_line() {
+                    line = self.line_below_folds(line, 1);
+                    (segs, nseg) = rows_of(line);
                     seg = 0;
                 } else {
                     break;
@@ -763,23 +794,129 @@ impl Editor {
             } else if seg > 0 {
                 seg -= 1;
             } else if line > 0 {
-                line -= 1;
-                nseg = seg_count(line);
+                line = self.line_above_folds(line, 1);
+                (segs, nseg) = rows_of(line);
                 seg = nseg - 1;
             } else {
                 break;
             }
+            moved = true;
         }
+        if !moved {
+            return None;
+        }
+        Some(self.display_landing_in(line, &segs, seg, want))
+    }
 
-        // Land at the target row's start column + the wanted display column, clamped
-        // to the row's own extent so it doesn't spill into the next row's content.
+    /// `H` / `M` / `L` under `'displaymotion'`: the `count`-th screen row from the
+    /// top / bottom of the window, or its middle row, counted in the rows the view
+    /// shows — so a wrapped line counts as its rows, and a view opening partway
+    /// through its top line starts at the first row it shows rather than the line's
+    /// hidden start. Lands on that row's first non-blank (the line's, on its first
+    /// row); still linewise under an operator.
+    fn window_row_motion(&self, motion: Motion, count: usize) -> MotionResult {
+        let th = self.text_height().max(1);
+        let g = self.row_geom();
+        let pos = (self.top, self.top_skip());
+        // The rows holding text: a short buffer leaves `~` rows below its end.
+        let shown = g.step_pos(pos, th - 1, true, (usize::MAX, usize::MAX)).1 + 1;
+        let k = match motion {
+            Motion::WindowTop => (count - 1).min(shown - 1),
+            Motion::WindowBottom => shown.saturating_sub(count),
+            _ => (shown - 1) / 2,
+        };
+        let (line, seg) = g.text_row_at(pos, k);
+        let segs = self.display_segs(line);
+        let text = self.buffer().line_cow(line);
+        let start = segs.get(seg).map_or(0, |s| s.start_byte);
+        let end = segs.get(seg + 1).map_or(text.len(), |s| s.start_byte);
+        // The row's first non-blank, if it has one.
+        let col = text[start..end]
+            .find(|c: char| c != ' ' && c != '\t')
+            .map_or(start, |i| start + i);
+        let col = col.min(unicode::prev_grapheme(&text, text.len()));
+        MotionResult {
+            target: self.buffer().line_start(line) + col,
+            kind: MotionKind::Linewise,
+            axis: MoveAxis::Horizontal,
+        }
+    }
+
+    /// The focused window's soft-wrap rows of `line`, with its `'breakindent'` /
+    /// `'showbreak'` continuation indent, so a display move steps the rows the window
+    /// renders. Callers check the window wraps.
+    fn display_segs(&self, line: usize) -> std::rc::Rc<[unicode::WrapSeg]> {
+        let (tab, width) = (self.tabstop(), self.text_width());
+        let wo = self.windows.cur().options.wrap_opts();
+        self.buffer().line_wrap_rows(line, tab, width, wo)
+    }
+
+    /// The display column a display-row move wants within the row it lands on: the
+    /// remembered `curswant` (`desired_col`, kept across vertical moves so a short
+    /// row doesn't lose it) less the start column of the cursor's wrap row. A
+    /// `$`-sticky cursor wants its row's end.
+    pub(crate) fn display_want(&self) -> usize {
+        let segs = self.display_segs(self.cursor.line);
+        let seg = segs
+            .iter()
+            .rposition(|s| self.cursor.col >= s.start_byte)
+            .unwrap_or(0);
+        self.display_want_in(&segs, seg)
+    }
+
+    /// [`display_want`](Self::display_want) given the cursor line's wrap rows and
+    /// the one the cursor is on. With several cursors each takes its own column, as
+    /// they do for `gj`/`gk` without the option: the one remembered `curswant` is
+    /// shared, and each cursor's move would hand its column to the next.
+    fn display_want_in(&self, segs: &[unicode::WrapSeg], seg: usize) -> usize {
+        if self.desired_eol {
+            return usize::MAX / 2;
+        }
+        let start = segs.get(seg).map_or(0, |s| s.start_col);
+        let col = if self.has_secondary_cursors() {
+            let text = self.buffer().line_cow(self.cursor.line);
+            unicode::virtcol(&text, self.cursor.col, self.tabstop())
+        } else {
+            self.desired_col
+        };
+        col.saturating_sub(start)
+    }
+
+    /// Where a display-row move lands on wrap row `seg` of `line`, wanting display
+    /// column `want` ([`display_want`](Self::display_want)): that row's start column
+    /// plus `want`, clamped to the row's own extent so it doesn't spill into the next
+    /// row's content, remembering the unclamped column for the next move.
+    pub(crate) fn display_landing(&self, line: usize, seg: usize, want: usize) -> MotionResult {
+        self.display_landing_in(line, &self.display_segs(line), seg, want)
+    }
+
+    /// [`display_landing`](Self::display_landing) given `line`'s wrap rows.
+    fn display_landing_in(
+        &self,
+        line: usize,
+        segs: &[unicode::WrapSeg],
+        seg: usize,
+        want: usize,
+    ) -> MotionResult {
+        let buf = self.buffer();
         let text = buf.line_cow(line);
-        let segs = segs_of(line, &text);
         let start_col = segs.get(seg).map_or(0, |s| s.start_col);
         let next_start = segs.get(seg + 1).map_or(usize::MAX, |s| s.start_col);
-        let screen_col = (start_col + want).min(next_start.saturating_sub(1).max(start_col));
-        let byte = unicode::floor_grapheme(&text, unicode::byte_at_virtcol(&text, screen_col, tab));
-        MotionResult::horizontal(buf.line_start(line) + byte, MotionKind::Inclusive)
+        let screen_col =
+            (start_col.saturating_add(want)).min(next_start.saturating_sub(1).max(start_col));
+        // Walked from the row's own start (its start byte sits at its text column).
+        let seg_start = segs.get(seg).map_or(0, |s| s.start_byte);
+        let byte = unicode::floor_grapheme(
+            &text,
+            unicode::byte_at_virtcol_from(&text, self.tabstop(), seg_start, start_col, screen_col),
+        );
+        MotionResult {
+            target: buf.line_start(line) + byte,
+            kind: MotionKind::Inclusive,
+            axis: MoveAxis::DisplayKeep {
+                desired: start_col.saturating_add(want),
+            },
+        }
     }
 
     /// Resolve `g0` / `g^` / `g$`: move within the cursor's current *display* row to
@@ -802,8 +939,7 @@ impl Editor {
             let tab = self.tabstop();
             let opts = &self.windows.cur().options;
             let wo = opts.wrap_opts();
-            let indent = unicode::cont_indent(&text, tab, width, wo);
-            let segs = buf.wrap_rows(line, &text, tab, width, indent, wo);
+            let segs = buf.line_wrap_rows(line, tab, width, wo);
             let seg = segs
                 .iter()
                 .rposition(|s| self.cursor.col >= s.start_byte)

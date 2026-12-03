@@ -652,6 +652,8 @@ impl EditHost {
         // from the current buffer's), so the underline columns line up with the
         // text the client paints for that window.
         let tabstop = buf.options.effective_tabstop();
+        // Long lines copied once for this pass's rows (see `RowSeg::text_in`).
+        let mut line_text = crate::redraw::LineTextCache::default();
         let rows = segs
             .iter()
             .map(|seg| {
@@ -659,8 +661,12 @@ impl EditHost {
                     return Value::Array(Vec::new());
                 };
                 let line_idx = n - 1;
+                // A line with no diagnostics has nothing to underline: don't read it.
+                if index.candidates_for(line_idx as u32).next().is_none() {
+                    return Value::Array(Vec::new());
+                }
                 // Only the head of the line this row can show (see `RowSeg::text`).
-                let Some(row_text) = seg.text(buf, tabstop) else {
+                let Some(row_text) = seg.text_in(buf, tabstop, &mut line_text) else {
                     return Value::Array(Vec::new());
                 };
                 let text = &row_text.text;
@@ -673,6 +679,11 @@ impl EditHost {
                         if row_text.clipped() && s > text.len() {
                             return None;
                         }
+                        // Over before this row starts: an earlier row's (and a zero-width
+                        // one here would be widened onto this row's first cell).
+                        if s < seg.start_byte && e <= seg.start_byte {
+                            return None;
+                        }
                         Some((i, s, e.min(text.len())))
                     })
                     .collect();
@@ -682,7 +693,9 @@ impl EditHost {
                 let mut bytes: Vec<usize> = hits.iter().flat_map(|&(_, s, e)| [s, e]).collect();
                 bytes.sort_unstable();
                 bytes.dedup();
-                let mut vc = unicode::LineVirtcol::new(text, tabstop);
+                // Walked from the row's own start (see `RowSeg::start_byte`).
+                let mut vc =
+                    unicode::LineVirtcol::from_seg(text, tabstop, seg.start_byte, seg.start);
                 let cols: Vec<usize> = bytes.iter().map(|&b| vc.at(b)).collect();
                 let col_of = |b: usize| cols[bytes.partition_point(|&x| x < b)];
                 let spans = hits

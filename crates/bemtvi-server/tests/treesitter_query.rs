@@ -16,33 +16,10 @@ use bemtvi_rpc::Rpc;
 use bemtvi_server::ServerInit;
 use bemtvi_test_harness::*;
 
-/// Locate an unpacked crate source dir in the cargo registry by its
-/// `<name>-<version>` folder (a dev-dependency, so cargo guarantees presence).
-fn registry_crate_dir(crate_dir: &str) -> PathBuf {
-    let cargo_home = std::env::var("CARGO_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            PathBuf::from(
-                std::env::var("HOME")
-                    .or_else(|_| std::env::var("USERPROFILE"))
-                    .expect("HOME, USERPROFILE or CARGO_HOME must be set"),
-            )
-            .join(".cargo")
-        });
-    let registry = cargo_home.join("registry").join("src");
-    for index in std::fs::read_dir(&registry).expect("read cargo registry src") {
-        let candidate = index.unwrap().path().join(crate_dir);
-        if candidate.is_dir() {
-            return candidate;
-        }
-    }
-    panic!("{crate_dir} source not found under {registry:?}");
-}
-
 /// Compile the markdown block grammar into `<root>/parser/markdown.so` and write its
 /// bundled highlights query. Returns `false` when no C compiler is available.
 fn install_markdown_grammar(root: &Path) -> bool {
-    let md = registry_crate_dir("tree-sitter-md-0.5.3").join("tree-sitter-markdown");
+    let md = crate_src_dir("tree-sitter-md").join("tree-sitter-markdown");
     let src = md.join("src");
     let parser_dir = root.join("parser");
     std::fs::create_dir_all(&parser_dir).unwrap();

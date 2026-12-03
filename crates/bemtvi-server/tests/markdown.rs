@@ -11,8 +11,8 @@
 use bemtvi_rpc::{Incoming, Rpc};
 use bemtvi_server::ServerInit;
 use bemtvi_test_harness::{
-    attach, barrier, drain_to_latest_redraw, exec_lua, feed, map_get, poll_true, spawn,
-    start_attached, temp_dir,
+    attach, barrier, drain_to_latest_redraw, exec_lua, feed, map_get, markdown_grammar_dir,
+    poll_true, spawn, start_attached, temp_dir,
 };
 use rmpv::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -583,6 +583,10 @@ async fn a_view_component_renders_markdown_into_a_float() {
 /// injected code doesn't colour, a few stray blanks, where a buffer shows a full block.
 #[tokio::test]
 async fn the_stateless_highlighter_reports_a_fences_line_background() {
+    if markdown_grammar_dir().is_none() {
+        eprintln!("skip: no C compiler to build the markdown grammar fixture");
+        return;
+    }
     let (rpc, _incoming) = start().await;
     exec_lua(
         &rpc,

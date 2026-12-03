@@ -16,8 +16,8 @@ use std::time::Duration;
 use bemtvi_rpc::{Incoming, Rpc};
 use bemtvi_server::ServerInit;
 use bemtvi_test_harness::{
-    drain_latest_redraw, exec_lua, feed, message_of, serial_lock as test_lock, start_attached,
-    temp_dir, window0, write_temp,
+    crate_src_dir, drain_latest_redraw, exec_lua, feed, message_of, serial_lock as test_lock,
+    start_attached, temp_dir, window0, write_temp,
 };
 use bemtvi_tui::paint;
 use bemtvi_view::View;
@@ -42,7 +42,7 @@ fn fixture_data_dir() -> &'static Path {
 
         // `rust`: the workhorse grammar most tests use. Its highlights query is the
         // crate constant; no injection query on disk (injection tests set their own).
-        let rust_src = registry_crate_dir("tree-sitter-rust-0.24.2").join("src");
+        let rust_src = crate_src_dir("tree-sitter-rust").join("src");
         compile_grammar(&dir, "rust", &rust_src);
         write_query(
             &dir,
@@ -57,7 +57,7 @@ fn fixture_data_dir() -> &'static Path {
         // injections, not just rust-in-rust. Only the block grammar is installed;
         // its `markdown_inline` / html / yaml injections resolve to uninstalled
         // grammars and are silently skipped (best-effort), which is fine here.
-        let md = registry_crate_dir("tree-sitter-md-0.5.3").join("tree-sitter-markdown");
+        let md = crate_src_dir("tree-sitter-md").join("tree-sitter-markdown");
         compile_grammar(&dir, "markdown", &md.join("src"));
         for name in ["highlights", "injections"] {
             let scm = std::fs::read_to_string(md.join("queries").join(format!("{name}.scm")))
@@ -120,29 +120,6 @@ fn write_query(data_dir: &Path, lang: &str, name: &str, scm: &str) {
     let dir = data_dir.join("queries").join(lang);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(format!("{name}.scm")), scm).unwrap();
-}
-
-/// Locate an unpacked crate source directory in the cargo registry by its
-/// `<name>-<version>` folder name (a dev-dependency, so cargo guarantees presence).
-fn registry_crate_dir(crate_dir: &str) -> PathBuf {
-    let cargo_home = std::env::var("CARGO_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| home_dir().join(".cargo"));
-    let registry = cargo_home.join("registry").join("src");
-    for index in std::fs::read_dir(&registry).expect("read cargo registry src") {
-        let candidate = index.unwrap().path().join(crate_dir);
-        if candidate.is_dir() {
-            return candidate;
-        }
-    }
-    panic!("{crate_dir} source not found under {registry:?}");
-}
-
-fn home_dir() -> PathBuf {
-    std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .map(PathBuf::from)
-        .expect("HOME")
 }
 
 // ----- server harness -------------------------------------------------------

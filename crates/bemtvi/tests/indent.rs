@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 use bemtvi_rpc::{Incoming, Rpc};
 use bemtvi_server::ServerInit;
 use bemtvi_test_harness::{
-    cursor, feed, lines, serial_lock as test_lock, start_attached, write_temp,
+    crate_src_dir, cursor, feed, lines, serial_lock as test_lock, start_attached, write_temp,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -146,7 +146,7 @@ fn fixture_data_dir() -> &'static Path {
 
         // Compile the grammar's C sources into parser/rust.so (named `.so` on
         // every OS, which our loader tries first), via the system C compiler.
-        let src = grammar_src_dir().join("src");
+        let src = crate_src_dir("tree-sitter-rust").join("src");
         let out = parser_dir.join("rust.so");
         let cc = bemtvi_test_harness::c_compiler();
         let status = std::process::Command::new(&cc[0])
@@ -172,29 +172,6 @@ fn fixture_data_dir() -> &'static Path {
         std::env::set_var("BEMTVI_DATA_DIR", &dir);
         dir
     })
-}
-
-/// Locate the unpacked `tree-sitter-rust` crate source in the cargo registry
-/// (a dev-dependency, so cargo guarantees it is present).
-fn grammar_src_dir() -> PathBuf {
-    let cargo_home = std::env::var("CARGO_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| home_dir().join(".cargo"));
-    let registry = cargo_home.join("registry").join("src");
-    for index in std::fs::read_dir(&registry).expect("read cargo registry src") {
-        let candidate = index.unwrap().path().join("tree-sitter-rust-0.24.2");
-        if candidate.is_dir() {
-            return candidate;
-        }
-    }
-    panic!("tree-sitter-rust-0.24.2 source not found under {registry:?}");
-}
-
-fn home_dir() -> PathBuf {
-    std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .map(PathBuf::from)
-        .expect("HOME")
 }
 
 // ----- server harness -------------------------------------------------------

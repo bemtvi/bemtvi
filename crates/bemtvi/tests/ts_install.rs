@@ -19,7 +19,7 @@ use std::time::Duration;
 use bemtvi_rpc::{Incoming, Rpc};
 use bemtvi_server::ServerInit;
 use bemtvi_test_harness::{
-    cursor, drain_to_latest_redraw, exec_lua, feed, lines, message, mode, poll_true,
+    crate_src_dir, cursor, drain_to_latest_redraw, exec_lua, feed, lines, message, mode, poll_true,
     serial_lock as test_lock, start_attached, window0_field, write_temp,
 };
 use rmpv::Value;
@@ -145,7 +145,10 @@ fn build_source_tarball(out: &Path, top_dir: &str) {
     let _ = std::fs::remove_dir_all(&stage);
     let pkg = stage.join(top_dir);
     std::fs::create_dir_all(&pkg).unwrap();
-    copy_dir(&grammar_src_dir().join("src"), &pkg.join("src"));
+    copy_dir(
+        &crate_src_dir("tree-sitter-rust").join("src"),
+        &pkg.join("src"),
+    );
     let status = std::process::Command::new("tar")
         .arg("czf")
         .arg(out)
@@ -155,29 +158,6 @@ fn build_source_tarball(out: &Path, top_dir: &str) {
         .status()
         .expect("tar czf");
     assert!(status.success(), "building source tarball failed");
-}
-
-/// Locate the unpacked `tree-sitter-rust` crate source in the cargo registry (a
-/// dev-dependency, so cargo guarantees it is present).
-fn grammar_src_dir() -> PathBuf {
-    let cargo_home = std::env::var("CARGO_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| home_dir().join(".cargo"));
-    let registry = cargo_home.join("registry").join("src");
-    for index in std::fs::read_dir(&registry).expect("read cargo registry src") {
-        let candidate = index.unwrap().path().join("tree-sitter-rust-0.24.2");
-        if candidate.is_dir() {
-            return candidate;
-        }
-    }
-    panic!("tree-sitter-rust-0.24.2 source not found under {registry:?}");
-}
-
-fn home_dir() -> PathBuf {
-    std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .map(PathBuf::from)
-        .expect("HOME")
 }
 
 // ----- harness --------------------------------------------------------------
@@ -716,7 +696,10 @@ fn build_repo_tarball(out: &Path, top_dir: &str, tree_sitter_json: &str) {
     let _ = std::fs::remove_dir_all(&stage);
     let pkg = stage.join(top_dir);
     std::fs::create_dir_all(&pkg).unwrap();
-    copy_dir(&grammar_src_dir().join("src"), &pkg.join("src"));
+    copy_dir(
+        &crate_src_dir("tree-sitter-rust").join("src"),
+        &pkg.join("src"),
+    );
     write_under(&pkg.join("tree-sitter.json"), tree_sitter_json.as_bytes());
     write_under(
         &pkg.join("queries/highlights.scm"),
@@ -1089,7 +1072,7 @@ async fn ts_install_catalog_generate_entry_builds_from_grammar_js() {
 #[tokio::test]
 async fn ts_install_repo_rejects_a_grammar_path_outside_the_repo() {
     let _guard = test_lock().lock().await;
-    let outside = grammar_src_dir();
+    let outside = crate_src_dir("tree-sitter-rust");
     for (tag, path) in [
         ("abs", outside.to_string_lossy().into_owned()),
         ("dotdot", "../../..".to_string()),
@@ -1142,7 +1125,10 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 fn serve_rust_head(mirror: &Path) -> String {
     let repo = mirror.parent().unwrap().join("rust-repo");
     let _ = std::fs::remove_dir_all(&repo);
-    copy_dir(&grammar_src_dir().join("src"), &repo.join("src"));
+    copy_dir(
+        &crate_src_dir("tree-sitter-rust").join("src"),
+        &repo.join("src"),
+    );
     git(&repo, &["init", "-q"]);
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "grammar"]);

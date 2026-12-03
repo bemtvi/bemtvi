@@ -101,10 +101,34 @@ pub fn write_query(root: &Path, lang: &str, name: &str, scm: &str) {
     std::fs::write(dir.join(format!("{name}.scm")), scm).unwrap();
 }
 
-/// Locate an unpacked crate source directory in the cargo registry by its
-/// `<name>-<version>` folder name (a dev-dependency, so cargo guarantees
-/// presence).
-pub fn registry_crate_dir(crate_dir: &str) -> PathBuf {
+/// The unpacked source of the dependency `name` in the cargo registry, at the version
+/// the workspace's `Cargo.lock` resolves (a dev-dependency, so cargo guarantees it is
+/// unpacked). A directory name with the version written out goes stale with the next
+/// upgrade and keeps passing only where an old copy lingers in the registry. A copy of
+/// `bemtvi_test_harness::crate_src_dir`, which this crate can't depend on: the harness
+/// depends on it.
+pub fn crate_src_dir(name: &str) -> PathBuf {
+    let lock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+    let text =
+        std::fs::read_to_string(&lock).unwrap_or_else(|e| panic!("read {}: {e}", lock.display()));
+    let mut versions = Vec::new();
+    for pkg in text.split("[[package]]") {
+        let field = |key: &str| {
+            pkg.lines()
+                .find_map(|l| l.strip_prefix(&format!("{key} = \"")))
+                .and_then(|v| v.strip_suffix('"'))
+        };
+        if field("name") == Some(name)
+            && field("source").is_some_and(|s| s.starts_with("registry+"))
+        {
+            versions.extend(field("version"));
+        }
+    }
+    let version = match versions.as_slice() {
+        [v] => *v,
+        [] => panic!("{name} is not a registry package in {}", lock.display()),
+        many => panic!("{name} is locked at several versions ({many:?}); name one"),
+    };
     let cargo_home = std::env::var("CARGO_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
@@ -116,19 +140,20 @@ pub fn registry_crate_dir(crate_dir: &str) -> PathBuf {
             .join(".cargo")
         });
     let registry = cargo_home.join("registry").join("src");
+    let dir = format!("{name}-{version}");
     for index in std::fs::read_dir(&registry).expect("read cargo registry src") {
-        let candidate = index.unwrap().path().join(crate_dir);
+        let candidate = index.unwrap().path().join(&dir);
         if candidate.is_dir() {
             return candidate;
         }
     }
-    panic!("{crate_dir} source not found under {registry:?}");
+    panic!("{dir} (the locked version) not found under {registry:?}");
 }
 
 /// Install the Rust grammar (compiled parser + its bundled highlights query)
 /// under `root`.
 pub fn install_rust_grammar(root: &Path) {
-    let src = registry_crate_dir("tree-sitter-rust-0.24.2").join("src");
+    let src = crate_src_dir("tree-sitter-rust").join("src");
     compile_grammar(root, "rust", &src);
     write_query(
         root,
@@ -143,7 +168,7 @@ pub fn install_rust_grammar(root: &Path) {
 /// queries to compile), so a document can inject several languages that each cost a
 /// real cold load.
 pub fn install_rust_grammar_as(root: &Path, lang: &str) {
-    let src = registry_crate_dir("tree-sitter-rust-0.24.2").join("src");
+    let src = crate_src_dir("tree-sitter-rust").join("src");
     compile_grammar_as(root, lang, "rust", &src);
     write_query(root, lang, "highlights", tree_sitter_rust::HIGHLIGHTS_QUERY);
 }
@@ -151,7 +176,7 @@ pub fn install_rust_grammar_as(root: &Path, lang: &str) {
 /// Install the Markdown block grammar + its bundled queries under `root` — a
 /// host grammar whose `(section)` nodes nest, for the injection tests.
 pub fn install_markdown_grammar(root: &Path) {
-    let md = registry_crate_dir("tree-sitter-md-0.5.3").join("tree-sitter-markdown");
+    let md = crate_src_dir("tree-sitter-md").join("tree-sitter-markdown");
     compile_grammar(root, "markdown", &md.join("src"));
     for name in ["highlights", "injections"] {
         let scm = std::fs::read_to_string(md.join("queries").join(format!("{name}.scm")))
@@ -163,7 +188,7 @@ pub fn install_markdown_grammar(root: &Path) {
 /// Install the Markdown inline grammar + its highlights query under `root`: the one
 /// the block grammar's bundled injection query hands every paragraph to.
 pub fn install_markdown_inline_grammar(root: &Path) {
-    let md = registry_crate_dir("tree-sitter-md-0.5.3").join("tree-sitter-markdown-inline");
+    let md = crate_src_dir("tree-sitter-md").join("tree-sitter-markdown-inline");
     compile_grammar(root, "markdown_inline", &md.join("src"));
     let scm = std::fs::read_to_string(md.join("queries").join("highlights.scm"))
         .expect("read markdown_inline query");

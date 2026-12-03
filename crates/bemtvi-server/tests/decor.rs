@@ -18,8 +18,8 @@
 use bemtvi_rpc::{Incoming, Rpc};
 use bemtvi_server::ServerInit;
 use bemtvi_test_harness::{
-    attach, drain_to_latest_redraw, exec_lua, feed, lua_u64, spawn, temp_dir, wait_redraw,
-    window0_field,
+    attach, drain_to_latest_redraw, exec_lua, feed, lua_u64, markdown_grammar_dir, spawn, temp_dir,
+    wait_redraw, window0_field,
 };
 use rmpv::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -1763,6 +1763,10 @@ fn span_colors_at(
 /// no line background is untouched. Treesitter spans and extmark spans alike.
 #[tokio::test]
 async fn a_line_background_outranks_a_lower_spans_background() {
+    if markdown_grammar_dir().is_none() {
+        eprintln!("skip: no C compiler to build the markdown grammar fixture");
+        return;
+    }
     let dir = temp_dir("decor_line_bg_outranks");
     let file = dir.join("a.md");
     std::fs::write(&file, "a `code` b\nhigh span\nno tint\nlow span\n").expect("write file");

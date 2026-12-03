@@ -1711,3 +1711,149 @@ impl FakeClipboard {
         self.0.lock().unwrap().clone()
     }
 }
+
+/// The unpacked source of the dependency `name` in the cargo registry, at the version
+/// the workspace's `Cargo.lock` resolves. Grammar fixtures compile a parser from a
+/// grammar crate's C sources (`tree-sitter-rust`, `tree-sitter-md`), which a
+/// dev-dependency guarantees is unpacked, but only at the LOCKED version: a directory
+/// name with the version written out (`tree-sitter-md-0.5.3`) goes stale with the next
+/// upgrade, and keeps passing only where an old copy still lingers in the registry.
+pub fn crate_src_dir(name: &str) -> PathBuf {
+    let lock = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+    registry_src_dir(&lock, name)
+}
+
+/// [`crate_src_dir`] against the lockfile at `lock`. `bemtvi-ts`, which the harness
+/// depends on and so can't use it, keeps a copy in its `tests/fixture`.
+fn registry_src_dir(lock: &std::path::Path, name: &str) -> PathBuf {
+    let text =
+        std::fs::read_to_string(lock).unwrap_or_else(|e| panic!("read {}: {e}", lock.display()));
+    let mut versions = Vec::new();
+    for pkg in text.split("[[package]]") {
+        let field = |key: &str| {
+            pkg.lines()
+                .find_map(|l| l.strip_prefix(&format!("{key} = \"")))
+                .and_then(|v| v.strip_suffix('"'))
+        };
+        if field("name") == Some(name)
+            && field("source").is_some_and(|s| s.starts_with("registry+"))
+        {
+            versions.extend(field("version"));
+        }
+    }
+    let version = match versions.as_slice() {
+        [v] => *v,
+        [] => panic!("{name} is not a registry package in {}", lock.display()),
+        many => panic!("{name} is locked at several versions ({many:?}); name one"),
+    };
+    let cargo_home = std::env::var("CARGO_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            PathBuf::from(
+                std::env::var("HOME")
+                    .or_else(|_| std::env::var("USERPROFILE"))
+                    .expect("HOME, USERPROFILE or CARGO_HOME must be set"),
+            )
+            .join(".cargo")
+        });
+    let registry = cargo_home.join("registry").join("src");
+    let dir = format!("{name}-{version}");
+    for index in std::fs::read_dir(&registry).expect("read cargo registry src") {
+        let candidate = index.unwrap().path().join(&dir);
+        if candidate.is_dir() {
+            return candidate;
+        }
+    }
+    panic!("{dir} (the locked version) not found under {registry:?}");
+}
+
+/// A grammar data dir holding the markdown block and inline grammars, compiled from
+/// the locked `tree-sitter-md` sources, and point `$BEMTVI_DATA_DIR` at it. Built once
+/// per test binary; `None` when no C compiler is available (the caller skips, saying
+/// so).
+///
+/// The injections are the crate's own (the block grammar hands `inline` to
+/// `markdown_inline` and a fence's body to its language, as nvim-treesitter's do). The
+/// highlights are [`MARKDOWN_HIGHLIGHTS`] / [`MARKDOWN_INLINE_HIGHLIGHTS`], not the
+/// crate's: those still use the old capture names (`@text.literal`), while what
+/// `:TSInstall` fetches, and what the editor's paint keys on, is nvim-treesitter's
+/// `@markup.*` set.
+///
+/// For a test that needs markdown parsed. Without it the server looks in the real
+/// `stdpath("data")`, so such a test passes only on a machine where the user happens
+/// to have installed the grammar. The dir is never deleted during the run: a server
+/// may still be loading a grammar when its test ends, and on macOS removing a library
+/// while `dlopen` maps it hangs every later load in the process.
+pub fn markdown_grammar_dir() -> Option<&'static std::path::Path> {
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let dir = DIR
+        .get_or_init(|| {
+            let root = crate_src_dir("tree-sitter-md");
+            let data = temp_dir("md-grammar");
+            let cc = c_compiler();
+            for (lang, sub) in [
+                ("markdown", "tree-sitter-markdown"),
+                ("markdown_inline", "tree-sitter-markdown-inline"),
+            ] {
+                let src = root.join(sub).join("src");
+                let parser_dir = data.join("parser");
+                std::fs::create_dir_all(&parser_dir).unwrap();
+                let built = std::process::Command::new(&cc[0])
+                    .args(&cc[1..])
+                    .args(["-shared", "-fPIC", "-O1"])
+                    .arg("-I")
+                    .arg(&src)
+                    .arg(src.join("parser.c"))
+                    .arg(src.join("scanner.c"))
+                    .arg("-o")
+                    .arg(parser_dir.join(format!("{lang}.so")))
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if !built {
+                    return None;
+                }
+                let qdir = data.join("queries").join(lang);
+                std::fs::create_dir_all(&qdir).unwrap();
+                let injections = root.join(sub).join("queries").join("injections.scm");
+                let injections = std::fs::read_to_string(&injections)
+                    .unwrap_or_else(|e| panic!("read {}: {e}", injections.display()));
+                std::fs::write(qdir.join("injections.scm"), injections).unwrap();
+                let highlights = match lang {
+                    "markdown" => MARKDOWN_HIGHLIGHTS,
+                    _ => MARKDOWN_INLINE_HIGHLIGHTS,
+                };
+                std::fs::write(qdir.join("highlights.scm"), highlights).unwrap();
+            }
+            Some(data)
+        })
+        .as_deref()?;
+    std::env::set_var("BEMTVI_DATA_DIR", dir);
+    Some(dir)
+}
+
+/// The block-grammar captures [`markdown_grammar_dir`] installs: the code-block lines of
+/// nvim-treesitter's `markdown/highlights.scm`, whose `@markup.raw.block` is what backs
+/// a fenced block's lines with a background.
+pub const MARKDOWN_HIGHLIGHTS: &str = r#"(atx_heading (inline) @markup.heading)
+
+(indented_code_block) @markup.raw.block
+
+((fenced_code_block) @markup.raw.block
+  (#set! priority 90))
+
+(fenced_code_block
+  (fenced_code_block_delimiter) @markup.raw.block)
+
+(fenced_code_block
+  (info_string
+    (language) @label))
+"#;
+
+/// The inline-grammar captures [`markdown_grammar_dir`] installs, from nvim-treesitter's
+/// `markdown_inline/highlights.scm`.
+pub const MARKDOWN_INLINE_HIGHLIGHTS: &str = r#"(code_span) @markup.raw
+
+(emphasis) @markup.italic
+
+(strong_emphasis) @markup.strong
+"#;

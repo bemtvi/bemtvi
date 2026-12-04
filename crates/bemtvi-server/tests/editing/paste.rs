@@ -242,8 +242,8 @@ async fn replace_mode_paste_overtypes_and_still_keeps_its_indentation() {
 
 #[tokio::test]
 async fn a_paste_into_the_command_line_still_types_into_it() {
-    // The cmdline declines the single-edit path too (its "buffer" is the command
-    // being composed), so the payload types in key by key exactly as before.
+    // The command line takes the payload as one edit too (`paste_cmdline`), and
+    // it lands exactly as typing it would.
     let (rpc, _incoming) = start(None).await;
     feed(&rpc, "ione<CR>two<CR>three<Esc>");
     feed(&rpc, ":");
@@ -406,4 +406,34 @@ async fn a_select_mode_paste_replaces_the_selection_and_stays_in_insert() {
     assert_eq!(mode(&rpc).await, "i");
     feed(&rpc, "!");
     assert_eq!(lines(&rpc).await, vec!["XY! world"]);
+}
+
+/// A paste onto the `/` line in a very large file must not run the incsearch
+/// preview once per pasted character. Each preview scans from the origin, and a
+/// prefix that matches nowhere scans the whole buffer (both legs of the wrap), so
+/// per-key replay made a paste cost characters × file size: a long search term
+/// pasted into a big file lagged for seconds.
+#[tokio::test]
+async fn a_search_paste_in_a_large_file_previews_once_not_per_character() {
+    let content: String = (0..20_000)
+        .map(|i| format!("line {i} with some ordinary content here\n"))
+        .collect();
+    let (rpc, _incoming) = start_with_file(&content).await;
+    // `q` appears nowhere in the file, so every prefix of the term misses and
+    // a per-character preview scans all of it.
+    let term = "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
+    feed(&rpc, "/");
+    let started = std::time::Instant::now();
+    feed(&rpc, &paste(term));
+    let _ = lines(&rpc).await;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_millis(500),
+        "pasting a {}-char term took {elapsed:?} — a preview per character?",
+        term.len(),
+    );
+    // The whole term landed on the search line: submitting searches for it.
+    feed(&rpc, "<CR>");
+    let searched = exec_lua(&rpc, "return btv.reg.get('/')").await;
+    assert_eq!(searched.as_str(), Some(term));
 }

@@ -1300,3 +1300,37 @@ async fn huge_search_offsets_clamp_without_hanging() {
     feed(&rpc, "G/foo/-9223372036854775807<CR>");
     assert_eq!(cursor(&rpc).await, (1, 0));
 }
+
+/// A large file whose only `needle` sits on line 40001 (1-based), column 5 — far
+/// enough from either end that a search walks across many rope chunks to reach it.
+fn far_needle_file() -> String {
+    (0..50_000)
+        .map(|i| {
+            if i == 40_000 {
+                "line needle here\n".to_string()
+            } else {
+                format!("line {i} with some ordinary content here\n")
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn search_reaches_a_far_match_in_both_directions_and_across_the_wrap() {
+    let (rpc, _incoming) = start_with_file(&far_needle_file()).await;
+    // Forward from the top.
+    feed(&rpc, "gg/needle<CR>");
+    assert_eq!(cursor(&rpc).await, (40_001, 5));
+    // Backward from below it.
+    feed(&rpc, "45000G?needle<CR>");
+    assert_eq!(cursor(&rpc).await, (40_001, 5));
+    // Backward from above it: wraps past the top to the match below.
+    feed(&rpc, "10G?needle<CR>");
+    assert_eq!(cursor(&rpc).await, (40_001, 5));
+    // Forward from below it: wraps past the end to the match above.
+    feed(&rpc, "45000G/needle<CR>");
+    assert_eq!(cursor(&rpc).await, (40_001, 5));
+    // The incsearch preview hops there too, before `<CR>`.
+    feed(&rpc, "gg/needle");
+    assert_eq!(cursor(&rpc).await, (40_001, 5));
+}

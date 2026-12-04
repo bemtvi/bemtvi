@@ -2514,7 +2514,12 @@ impl Editor {
         let cw = is_dock_chord_key(key);
         match self.dock_chord {
             DockChord::Idle => {
-                if grammar_owns_cw || !cw {
+                // A key read as an argument is not a chord: the `<C-w>` of
+                // `<C-r><C-w>` (insert or command line) names what to insert, and a
+                // confirm dialog answers on one key. Holding it would leave the read
+                // armed for the *next* key, which then lands as its argument instead
+                // (`/<C-r><C-w><CR>` never submitted the search).
+                if grammar_owns_cw || !cw || self.awaiting_register || self.cmdline_reads_raw() {
                     return false;
                 }
                 // First `<C-w>` in a non-grammar mode: hold it for the second.

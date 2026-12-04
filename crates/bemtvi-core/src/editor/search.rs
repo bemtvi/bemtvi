@@ -427,16 +427,16 @@ impl Editor {
     /// `[start, end_of_buffer)`.
     fn match_forward_from(&self, re: &SearchRegex, start: usize) -> Option<MatchRange> {
         let buf = self.buffer();
-        let line_count = buf.line_count();
-        let mut line = buf.byte_to_line(start.min(self.last_char_idx()));
-        let mut col = start.saturating_sub(buf.line_start(line));
-        while line < line_count {
-            let text = buf.line(line);
+        let first = buf.byte_to_line(start.min(self.last_char_idx()));
+        let mut col = start.saturating_sub(buf.line_start(first));
+        // One walk down the rope, not a lookup per line: a miss scans every line
+        // below the cursor (and the wrap scans the rest), on each keystroke of an
+        // incsearch preview, so per-line cost is what a big file feels.
+        for (line, text) in (first..).zip(buf.lines_cow_from(first)) {
             if let Some((s, e)) = re.find_from(&text, col) {
                 let base = buf.line_start(line);
                 return Some((base + s, base + e));
             }
-            line += 1;
             col = 0;
         }
         None
@@ -449,10 +449,11 @@ impl Editor {
         let buf = self.buffer();
         let limit_line = buf.byte_to_line(limit.min(self.last_char_idx()));
         let limit_col = limit.saturating_sub(buf.line_start(limit_line));
-        let mut line = limit_line as isize;
-        while line >= 0 {
-            let l = line as usize;
-            let text = buf.line(l);
+        // One walk up the rope, not a lookup per line (see `match_forward_from`).
+        for (l, text) in (0..=limit_line)
+            .rev()
+            .zip(buf.lines_cow_back_from(limit_line))
+        {
             // On the limit line a match must start strictly before the cursor;
             // earlier lines admit any match.
             let cap = if l == limit_line {
@@ -469,7 +470,6 @@ impl Editor {
                 let base = buf.line_start(l);
                 return Some((base + s, base + e));
             }
-            line -= 1;
         }
         None
     }

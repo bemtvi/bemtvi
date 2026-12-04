@@ -398,6 +398,11 @@ async fn ctrl_r_ctrl_w_in_search_finds_word_under_cursor() {
                      // landing on the next "foo".
     feed(&rpc, "/<C-r><C-w><CR>");
     assert_eq!(cursor(&rpc).await, (1, 8));
+    // The `<CR>` submitted the line, rather than landing as `<C-r><C-w>`'s argument.
+    let open = exec_lua(&rpc, "return btv.cmdtype.get()").await;
+    assert_eq!(open.as_str(), Some(""), "the search line is still open");
+    let searched = exec_lua(&rpc, "return btv.reg.get('/')").await;
+    assert_eq!(searched.as_str(), Some("foo"));
 }
 
 #[tokio::test]

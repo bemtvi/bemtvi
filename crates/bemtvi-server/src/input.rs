@@ -198,8 +198,8 @@ impl EditHost {
     /// ([`Editor::paste_literal`]): one rope insert, one settle, and — because the
     /// text never becomes keys — no way for it to trip a mapping, a snippet jump or
     /// a completion confirm. Core declines when the payload has to stay a key
-    /// stream (Normal mode, the command line, a terminal job, a grabbing menu,
-    /// Replace mode's overtype), and then it is replayed key by key *inside* a paste
+    /// stream (Normal mode, a terminal job, a grabbing menu, Replace mode's
+    /// overtype), and then it is replayed key by key *inside* a paste
     /// span, where the insert-mode guards still keep it literal — slower, same text.
     ///
     /// The payload is clipboard text, which anyone can shape, so it never runs as
@@ -210,6 +210,9 @@ impl EditHost {
     /// line break cannot submit it.
     fn apply_paste(&mut self, payload: Vec<Key>) {
         let text = payload_text(&payload);
+        if self.editor.paste_cmdline(&text) {
+            return;
+        }
         if self.editor.paste_literal(&text) || self.editor.paste_put(&text) {
             // The paste lands outside `Editor::input`: note where it left the cursor
             // now, before anything moves it (redo returns there).

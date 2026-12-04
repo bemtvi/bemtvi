@@ -177,9 +177,7 @@ impl Editor {
         // The command line still has focus: refresh the live incsearch preview
         // for the just-edited search pattern (a no-op for an ex command line), and
         // the `:s///` replacement diff overlay (a no-op teardown for anything else).
-        if let CmdlineKind::Search(dir) = self.cmdline_kind {
-            self.update_incsearch_preview(dir);
-        }
+        self.refresh_incsearch_preview();
         self.refresh_subst_preview();
         // An edit / cursor move refreshes an open completion popup against the new
         // token (a no-op when no cmdline menu is open — typing never opens it).
@@ -305,9 +303,7 @@ impl Editor {
             } else if let Some(name) = key.as_char() {
                 self.cmdline_insert_register(name);
             }
-            if let CmdlineKind::Search(dir) = self.cmdline_kind {
-                self.update_incsearch_preview(dir);
-            }
+            self.refresh_incsearch_preview();
             self.refresh_subst_preview();
             return;
         }
@@ -316,15 +312,59 @@ impl Editor {
         if let KeyCode::Char(c) = key.code {
             if !key.ctrl {
                 self.cmdline_insert(c);
-                if let CmdlineKind::Search(dir) = self.cmdline_kind {
-                    self.update_incsearch_preview(dir);
-                }
+                self.refresh_incsearch_preview();
                 self.refresh_subst_preview();
                 // Narrow an open completion popup against the new prefix (no-op when
                 // none is open — typing never opens the wildmenu, only `<Tab>` does).
                 self.cmdline_complete_refresh();
             }
         }
+    }
+
+    /// Refresh the live incsearch preview for the open search line's pattern; a
+    /// no-op for any other command line.
+    fn refresh_incsearch_preview(&mut self) {
+        if let CmdlineKind::Search(dir) = self.cmdline_kind {
+            self.update_incsearch_preview(dir);
+        }
+    }
+
+    /// Apply a bracketed paste to the open command line as **one** edit: the
+    /// payload's first line goes in at the command cursor, and the previews (the
+    /// incsearch hop, the `:s///` diff, an open wildmenu) refresh once for the whole
+    /// of it rather than once per character. Only the first line is typed, so a
+    /// pasted line break cannot submit the line, and control characters other than a
+    /// tab are dropped, so the clipboard cannot reach a cmdline action. Returns
+    /// `false` — the server then replays the payload key by key — for a confirm
+    /// dialog (it resolves on one keypress), a half-typed `<C-r>` (its next key names
+    /// a register), and a grabbing menu.
+    pub fn paste_cmdline(&mut self, text: &str) -> bool {
+        if self.mode != Mode::Command
+            || matches!(self.cmdline_kind, CmdlineKind::Confirm)
+            || self.awaiting_register
+            || self.menu_grabs_input()
+        {
+            return false;
+        }
+        let first = text.split(['\n', '\r']).next().unwrap_or_default();
+        let literal: String = first
+            .chars()
+            .filter(|&c| c == '\t' || !c.is_control())
+            .collect();
+        if literal.is_empty() {
+            return true;
+        }
+        // The line may be part of a change (`d/{pattern}<CR>`): record the text as
+        // the plain characters it is, so `.` retypes it. A tab goes in as a literal
+        // character, not `<Tab>`, which would open the wildmenu on the replay.
+        if !self.replaying_change {
+            self.redo_recording.extend(literal.chars().map(Key::char));
+        }
+        self.cmdline_insert_str(&literal);
+        self.refresh_incsearch_preview();
+        self.refresh_subst_preview();
+        self.cmdline_complete_refresh();
+        true
     }
 
     /// Abandon the open command line and return to normal mode. For a search
@@ -784,9 +824,7 @@ impl Editor {
         }
         // The outer line is live again, so its previews are too — the result may
         // have completed a `/` pattern or a `:s` replacement.
-        if let CmdlineKind::Search(dir) = self.cmdline_kind {
-            self.update_incsearch_preview(dir);
-        }
+        self.refresh_incsearch_preview();
         self.refresh_subst_preview();
     }
 }

@@ -553,11 +553,31 @@ impl Buffer {
         if idx >= self.line_count() {
             return Cow::Borrowed("");
         }
-        let sl = self.text.line(idx, LINE_TYPE);
-        match sl.as_str() {
-            Some(s) => Cow::Borrowed(strip_eol(s)),
-            None => Cow::Owned(strip_eol(&sl.to_string()).to_owned()),
-        }
+        line_slice_cow(self.text.line(idx, LINE_TYPE))
+    }
+
+    /// Editable lines `idx`, `idx + 1`, … to the last, each as
+    /// [`line_cow`](Self::line_cow) gives it. The sequential twin of a
+    /// `line_cow(l)` per line, for a scan over many lines: `line_cow` descends the
+    /// rope from its root on every call (~175ns a line, most of a search's cost
+    /// over a big file), where this walks the leaves once.
+    pub fn lines_cow_from(&self, idx: usize) -> impl Iterator<Item = Cow<'_, str>> {
+        let n = self.line_count();
+        let idx = idx.min(n);
+        let mut it = self.text.lines_at(idx, LINE_TYPE);
+        (idx..n).map_while(move |_| it.next().map(line_slice_cow))
+    }
+
+    /// Editable lines `idx`, `idx - 1`, … to the first — the backward twin of
+    /// [`lines_cow_from`](Self::lines_cow_from). Empty when `idx` is past the
+    /// last line.
+    pub fn lines_cow_back_from(&self, idx: usize) -> impl Iterator<Item = Cow<'_, str>> {
+        let n = idx
+            .checked_add(1)
+            .filter(|&end| end <= self.line_count())
+            .unwrap_or(0);
+        let mut it = self.text.lines_at(n, LINE_TYPE);
+        (0..n).map_while(move |_| it.prev().map(line_slice_cow))
     }
 
     /// At most the first `max_bytes` of editable line `idx` (cut back to a char
@@ -1735,6 +1755,15 @@ fn same_text(a: ropey::RopeSlice<'_>, b: ropey::RopeSlice<'_>) -> bool {
 thread_local! {
     /// The long lines [`Buffer::line_wrap_rows`] wrapped last, most recent first.
     static WRAP_MEMO: std::cell::RefCell<Vec<WrapMemo>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A rope line as a `&str` without its line end — borrowed when the line sits in
+/// one contiguous chunk (nearly always), copied only when it straddles two.
+fn line_slice_cow(sl: ropey::RopeSlice<'_>) -> Cow<'_, str> {
+    match sl.as_str() {
+        Some(s) => Cow::Borrowed(strip_eol(s)),
+        None => Cow::Owned(strip_eol(&sl.to_string()).to_owned()),
+    }
 }
 
 /// Strip a single trailing line break from `s`: the `\n` that ends a rope line (see

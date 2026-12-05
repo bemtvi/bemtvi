@@ -672,6 +672,16 @@ pub struct ServerInit {
     /// runs (a config's own `btv.plugins.recommend{...}` still overrides it). Mirrors
     /// how `shada` / `clipboard` keep tests hermetic while the binary opts in.
     pub offer_default_recommended: bool,
+    /// Whether `btv.plugins` works in the user's own directories: clones under
+    /// `stdpath("data")/plugins`, the lockfile and first-run `lua/plugins.lua` in
+    /// `stdpath("config")`, system plugins under `stdpath("data")/system`. `false` (the
+    /// default) points all three at a private per-server dir under the system temp dir
+    /// (random, owner-only, removed at exit) before `init.lua` runs, so a test that runs
+    /// `:PluginClean` or `:PluginLock` can never delete a developer's clones or rewrite
+    /// their lockfile. The binaries that run the user's config set it `true`;
+    /// a config's own `btv.plugins.setup_manager{...}` still wins either way. Mirrors how
+    /// `shada` / `clipboard` keep tests hermetic while the binary opts in.
+    pub user_plugin_dirs: bool,
     /// Whether this session runs in `bemtvi-gui`, the program Windows file associations
     /// name (`btv.file_associations`: Explorer's "Open with" and bemtvi's document icon).
     /// It enables registering, and arms a one-time offer to register before `init.lua`,
@@ -4842,6 +4852,69 @@ fn pin_c_locale() {
     }
 }
 
+/// The plugin manager's dirs for a launch without [`ServerInit::user_plugin_dirs`]: a
+/// fresh directory under the system temp dir, randomly named and owner-only, created
+/// so it fails rather than reuse one that exists. (A fixed name could be planted by
+/// another local user, and the manager loads whatever plugin it finds installed.)
+///
+/// Removed when the server returns, as this drops, and otherwise at process exit: the
+/// test harness and the `--test-plugin` runner both leave through `process::exit`,
+/// which runs no destructors, so each dir is also listed for an `atexit` hook.
+#[cfg(feature = "native")]
+struct PrivatePluginDir(PathBuf);
+
+#[cfg(feature = "native")]
+static PRIVATE_PLUGIN_DIRS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(feature = "native")]
+impl PrivatePluginDir {
+    fn create() -> std::io::Result<Self> {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("bemtvi-plugins-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder.tempdir()?.keep();
+        #[cfg(unix)]
+        {
+            static ARMED: std::sync::Once = std::sync::Once::new();
+            // SAFETY: `remove_private_plugin_dirs` is a plain `extern "C" fn` that
+            // never unwinds.
+            ARMED.call_once(|| unsafe {
+                libc::atexit(remove_private_plugin_dirs);
+            });
+        }
+        if let Ok(mut dirs) = PRIVATE_PLUGIN_DIRS.lock() {
+            dirs.push(dir.clone());
+        }
+        Ok(Self(dir))
+    }
+}
+
+#[cfg(feature = "native")]
+impl Drop for PrivatePluginDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+        if let Ok(mut dirs) = PRIVATE_PLUGIN_DIRS.lock() {
+            dirs.retain(|d| d != &self.0);
+        }
+    }
+}
+
+/// `atexit` hook: remove the private plugin dirs of servers still running at exit.
+/// Best-effort and must not panic (unwinding out of an `extern "C"` fn is undefined
+/// behavior); `try_lock`, as a thread stopped mid-drop may hold the lock.
+#[cfg(all(feature = "native", unix))]
+extern "C" fn remove_private_plugin_dirs() {
+    if let Ok(dirs) = PRIVATE_PLUGIN_DIRS.try_lock() {
+        for dir in dirs.iter() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
 /// Run the server over **separate** read/write halves. [`run`] (the public,
 /// single-stream entry every front end uses) splits its stream and delegates here;
 /// the two-half shape is kept so a transport whose directions are distinct objects
@@ -5353,6 +5426,26 @@ where
         host.source_specific_plugins(&dirs);
     }
 
+    // Keep the plugin manager off the user's directories unless this launch runs their
+    // config — BEFORE init.lua, so a config's own `setup_manager{...}` still wins.
+    let _plugin_dir_guard;
+    if !init.user_plugin_dirs && !init.disable_plugin_manager {
+        let guard = PrivatePluginDir::create()
+            .map_err(|e| anyhow::anyhow!("creating the plugin manager's private dir: {e}"))?;
+        let dir = guard.0.clone();
+        _plugin_dir_guard = guard;
+        let lua_str = |p: PathBuf| format!("{:?}", p.to_string_lossy());
+        let chunk = format!(
+            "btv.plugins.setup_manager({{ root = {}, config = {}, system = {} }})",
+            lua_str(dir.join("plugins")),
+            lua_str(dir.join("config")),
+            lua_str(dir.join("system")),
+        );
+        // Never carry on with the manager still on the user's dirs.
+        host.lua
+            .exec(&chunk)
+            .map_err(|e| anyhow::anyhow!("pointing the plugin manager at its private dir: {e}"))?;
+    }
     // Offer the built-in default recommended set on a fresh setup — BEFORE init.lua,
     // so a config's own `btv.plugins.recommend{...}` (or declaring any plugin) still
     // wins. The interactive binary opts in; tests leave this off and stay hermetic.

@@ -145,6 +145,71 @@ async fn setup_root(rpc: &Rpc, tag: &str) -> PathBuf {
     root
 }
 
+// ----- the manager stays off the user's dirs unless the launch opts in --------
+
+/// Lua that answers whether every manager dir sits outside the user's real data and
+/// config dirs. The install root is read the way a clone resolves it (a declared,
+/// disabled spec's `_dir`), so a lazily-defaulted root counts too; the config dir
+/// (where the lockfile and the first-run `lua/plugins.lua` go) and the system-plugin
+/// dir must have been set before `init.lua` ran.
+const MANAGER_DIRS_ARE_PRIVATE: &str = r#"
+    btv.plugins.add({ "owner/probe", enabled = false })
+    local data, config = vim.fn.stdpath("data"), vim.fn.stdpath("config")
+    local function inside(p, dir) return p:sub(1, #dir) == dir end
+    local o = btv.plugins._opts
+    local dirs = { btv.plugins._specs.probe._dir, o.config, o.system }
+    for i = 1, 3 do
+      local d = dirs[i]
+      if type(d) ~= "string" or inside(d, data) or inside(d, config) then
+        return false
+      end
+    end
+    return true
+"#;
+
+/// A server started from the default `ServerInit` — every test suite's — must never
+/// point the plugin manager at the user's directories. `cmdline_complete`'s catalog
+/// guard runs every command bare, `:PluginClean` among them; with the manager on the
+/// real `stdpath("data")/plugins`, each `cargo test --workspace` deleted the one real
+/// clone in a developer's install root (a plugin's friendly-snippets dependency) and
+/// ran `:PluginLock` against their config dir.
+#[tokio::test]
+async fn default_server_keeps_the_manager_off_the_user_dirs() {
+    let (rpc, _i) = start().await;
+    assert_eq!(
+        lua_bool(&rpc, MANAGER_DIRS_ARE_PRIVATE).await,
+        Some(true),
+        "a default ServerInit must give the plugin manager private dirs"
+    );
+}
+
+/// The interactive binaries opt in with `user_plugin_dirs`, and then the manager
+/// installs under `stdpath("data")/plugins` and keeps its lockfile in the config dir,
+/// as before.
+#[tokio::test]
+async fn user_plugin_dirs_puts_the_manager_on_the_stdpath_dirs() {
+    let (rpc, _i) = start_attached(
+        ServerInit {
+            user_plugin_dirs: true,
+            ..Default::default()
+        },
+        80,
+        24,
+    )
+    .await;
+    assert_eq!(lua_bool(&rpc, MANAGER_DIRS_ARE_PRIVATE).await, Some(false));
+    assert_eq!(
+        lua_bool(
+            &rpc,
+            r#"local want = btv.utils.local_path_join(vim.fn.stdpath("data"), "plugins", "probe")
+               return btv.plugins._specs.probe._dir == want"#,
+        )
+        .await,
+        Some(true),
+        "with user_plugin_dirs the install root is stdpath(\"data\")/plugins"
+    );
+}
+
 // ----- the prelude module loads ----------------------------------------------
 
 #[tokio::test]
@@ -940,9 +1005,24 @@ async fn vim_enter_triggers_the_first_run_prompt() {
 
 /// Wait for the first-run OFFER, then `c` into the customize checklist — the path to
 /// every per-plugin assertion now that the offer itself lists nothing.
+///
+/// `c` is sent ONCE, after the offer has rendered (its filetype set and content drawn
+/// means its setup ran, so its keymaps are bound). Resending it until the checklist
+/// shows up left a spare `c` in the checklist whenever the first one won the race
+/// with the check: unmapped there, it became the change operator, which ate the
+/// test's next motion (`5G` as `c5G`, refused in the read-only view).
 async fn open_customize(rpc: &Rpc) -> bool {
-    poll_true(rpc, "return vim.bo.filetype == 'btvpluginswelcome'").await
-        && feed_until(rpc, "c", "return vim.bo.filetype == 'btvpluginscustomize'").await
+    if !poll_true(
+        rpc,
+        "local ls = btv.buf.lines(0, 0, -1)
+         return vim.bo.filetype == 'btvpluginswelcome' and #ls > 1 and ls[1] ~= ''",
+    )
+    .await
+    {
+        return false;
+    }
+    feed(rpc, "c");
+    poll_true(rpc, "return vim.bo.filetype == 'btvpluginscustomize'").await
 }
 
 // The offer is ONE decision: it must NOT enumerate the set (that's what made it too
@@ -1059,6 +1139,22 @@ async fn welcome_untick_excludes_a_plugin() {
     assert!(
         rendered,
         "the checklist should render both items pre-ticked"
+    );
+    // The checklist lands its cursor on the first item a couple of ticks after it
+    // paints: once its window exists it sets `padding`, then places the cursor on a
+    // `btv.on_next_tick` (a 0 ms timer). A `5G` sent before that is moved back to row
+    // 4, and <Space> unticks the wrong item. So wait for the padding, then for a timer
+    // due strictly later than the placement's.
+    assert!(
+        poll_true(&rpc, "return vim.wo.padding == '1 2'").await,
+        "the checklist should set its padding once its window exists"
+    );
+    exec_lua(&rpc, "btv.timer(function() _G.placed = true end, 20)").await;
+    assert!(poll_true(&rpc, "return _G.placed == true").await);
+    assert_eq!(
+        cursor(&rpc).await.0,
+        4,
+        "the cursor starts on the first item"
     );
 
     // Jump to the second item (line 5 = 2 intro lines + a blank + item #2) with the

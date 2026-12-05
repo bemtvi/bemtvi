@@ -283,6 +283,9 @@ fn run_lua_oneshot(code: String, shada: &ShadaOpts, workspace_cwd: bool) -> Resu
             runtimepath,
             clipboard: bemtvi_server::ClipboardProvider::Disabled,
             offer_default_recommended: false,
+            // CODE runs against the user's config, so `btv.plugins.sync()` from a shell
+            // updates the user's plugins.
+            user_plugin_dirs: true,
             // The file-type offer is the GUI's (`bemtvi-gui` is the program Explorer opens).
             offer_file_associations: false,
             cmdline_complete_default: false,
@@ -801,6 +804,9 @@ fn main() -> Result<()> {
         // The interactive binary offers bemtvi's built-in default recommended set on a
         // fresh setup (the first-run welcome); a config's own recommend{} overrides it.
         offer_default_recommended: true,
+        // The user's config manages the user's plugins: stdpath("data")/plugins and the
+        // lockfile beside init.lua.
+        user_plugin_dirs: true,
         // The file-type offer is the GUI's (`bemtvi-gui` is the program Explorer opens).
         offer_file_associations: false,
         // Seed the client-owned system-plugin tier (`stdpath("data")/system/*`) into every
@@ -1252,6 +1258,9 @@ where
         // built-in default recommended set on first run, and enable
         // command-line completion by default (a config's setup{} still wins).
         offer_default_recommended: true,
+        // The user's config manages the user's plugins: stdpath("data")/plugins and the
+        // lockfile beside init.lua.
+        user_plugin_dirs: true,
         // The file-type offer is the GUI's (`bemtvi-gui` is the program Explorer opens).
         offer_file_associations: false,
         // Seed the client-owned system-plugin tier into the daemon session too:

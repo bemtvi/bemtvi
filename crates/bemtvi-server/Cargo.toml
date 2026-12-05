@@ -28,6 +28,7 @@ native = [
     "dep:wtransport",
     "dep:getrandom",
     "dep:redb",
+    "dep:tempfile",
     "dep:rmp-serde",
     "dep:serde",
     "dep:notify",
@@ -66,6 +67,8 @@ getrandom = { workspace = true, optional = true }
 # Persistence (shada): the per-instance redb store + its msgpack value encoding.
 # See `shada.rs` and docs/plans/2026-06-11-shada-persistence.md.
 redb = { workspace = true, optional = true }
+# The plugin manager's private dirs for a launch that doesn't run the user's config.
+tempfile = { workspace = true, optional = true }
 rmp-serde = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 # Native filesystem watching backing `vim.uv.fs_event` (driven from the event-loop

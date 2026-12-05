@@ -585,6 +585,7 @@ dependencies = [
  "rmpv",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tree-sitter-md",
  "tree-sitter-rust",

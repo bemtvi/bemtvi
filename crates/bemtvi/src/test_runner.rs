@@ -154,6 +154,9 @@ fn spawn_server(plugin_dir: PathBuf) -> (Rpc, UnboundedReceiver<Incoming>) {
             // Hermetic: never offer the built-in recommended set / first-run welcome,
             // and leave command-line completion off (a plugin's own setup{} can opt in).
             offer_default_recommended: false,
+            // Hermetic: private plugin-manager dirs (`btv._install_test` also moves them
+            // into the run's own temp dir).
+            user_plugin_dirs: false,
             // The file-type offer is the GUI's (`bemtvi-gui` is the program Explorer opens).
             offer_file_associations: false,
             cmdline_complete_default: false,

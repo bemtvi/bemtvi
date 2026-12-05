@@ -580,6 +580,9 @@ async fn server_init(
         // set on a fresh setup (a config's own recommend{} still overrides it), and
         // enable command-line completion by default (a config's setup{} still wins).
         offer_default_recommended: launch.config == Config::User,
+        // The user's plugin dirs for the user's config only: an app's own config (or
+        // none) gets private ones, so its `:PluginClean` never touches the user's clones.
+        user_plugin_dirs: launch.config == Config::User,
         // Seed the client-owned system-plugin tier into every session (local and daemon
         // alike) — loaded before init.lua, so a connector persists across a session swap.
         // (The user's tier: an app's own config, or none, gets none of it.)

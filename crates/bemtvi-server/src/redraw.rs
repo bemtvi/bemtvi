@@ -311,7 +311,8 @@ impl EditHost {
         // per-frame style ids, so tests assert on text). Only under `--test-plugin`
         // (`test_mode`), so a normal session pays nothing.
         if self.test_mode {
-            let clipboard = self.editor.clipboard_contents();
+            // Test mode installs the in-memory clipboard, which can't fail to read.
+            let clipboard = self.editor.clipboard_contents().ok().flatten();
             // The focused window's painted rows, scrubbed exactly as the wire's
             // `lines` array is, so `t:screen()` sees what a client would draw.
             let screen: Vec<String> = view

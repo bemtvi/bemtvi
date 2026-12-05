@@ -17,10 +17,15 @@
 /// whole lines, `false` for charwise — the same flag the rest of the public
 /// register surface ([`crate::Editor::register_mirror`]) crosses the crate
 /// boundary with. `Send`, because the server owns it on its own thread.
+///
+/// Both calls can fail, and say why: a host clipboard is often an external program
+/// that may be missing, exit with an error, or never answer (and be stopped). The
+/// `Err` is a complete message for the user, naming what failed; the editor shows
+/// it instead of treating the clipboard as empty.
 pub trait Clipboard: Send {
-    /// The clipboard's current contents as `(text, linewise)`, or `None` when it
-    /// is empty or unreadable (paste then does nothing).
-    fn get(&self) -> Option<(String, bool)>;
-    /// Replace the clipboard's contents.
-    fn set(&self, text: &str, linewise: bool);
+    /// The clipboard's current contents as `(text, linewise)`, `Ok(None)` when it
+    /// is empty, or why it couldn't be read.
+    fn get(&self) -> Result<Option<(String, bool)>, String>;
+    /// Replace the clipboard's contents, or say why it couldn't be.
+    fn set(&self, text: &str, linewise: bool) -> Result<(), String>;
 }

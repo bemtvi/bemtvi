@@ -13,7 +13,7 @@
 
 use bemtvi_rpc::{Incoming, Rpc};
 use bemtvi_server::ServerInit;
-use bemtvi_test_harness::{barrier, exec_lua, feed, start_attached};
+use bemtvi_test_harness::{barrier, exec_lua, feed, lines, start_attached, FakeClipboard};
 use rmpv::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -760,6 +760,62 @@ async fn register_pending_lists_readonly_specials() {
     assert!(
         frame.contains("./hello world/"),
         "last-insert register .: {frame}"
+    );
+}
+
+/// `"` lists the clipboard registers without reading the clipboard. A real
+/// clipboard read runs an external program (`wl-paste`, `xclip`, …), and the hint is
+/// rebuilt on every tick while `"` is pending. On GNOME each `wl-paste` opens a
+/// focus window, whose focus change is itself input, so pressing `"` once looped,
+/// opening and closing windows until one froze the editor. So `+` / `*` are listed by
+/// what they are, and the clipboard is read only by a paste.
+#[tokio::test]
+async fn register_pending_never_reads_the_system_clipboard() {
+    let clip = FakeClipboard::default();
+    clip.seed("copied elsewhere", false);
+    let (rpc, _incoming) = start_attached(
+        ServerInit {
+            clipboard: bemtvi_server::ClipboardProvider::Custom(Box::new(clip.clone())),
+            ..Default::default()
+        },
+        80,
+        24,
+    )
+    .await;
+    exec_lua(&rpc, RECORDER).await;
+    feed(&rpc, "\"");
+    let ev = events(&rpc).await;
+    let frame = ev.rsplit(";;").next().unwrap();
+    assert_eq!(clip.reads(), 0, "the `\"` hint read the clipboard: {frame}");
+    assert!(
+        frame.contains("+/system clipboard/"),
+        "`+` is still offered: {frame}"
+    );
+    assert!(
+        frame.contains("*/system clipboard/"),
+        "`*` is still offered: {frame}"
+    );
+    // Selecting the register doesn't read it either; the paste does.
+    feed(&rpc, "+");
+    barrier(&rpc).await;
+    assert_eq!(clip.reads(), 0, "selecting `\"+` read the clipboard");
+    feed(&rpc, "P");
+    assert_eq!(lines(&rpc).await, vec!["copied elsewhere"]);
+}
+
+/// With no clipboard provider, `"` doesn't offer `+` / `*`: selecting them would
+/// only error.
+#[tokio::test]
+async fn register_pending_omits_the_clipboard_without_a_provider() {
+    let (rpc, _incoming) = start().await;
+    exec_lua(&rpc, RECORDER).await;
+    feed(&rpc, "ihello<Esc>yy\"");
+    let ev = events(&rpc).await;
+    let frame = ev.rsplit(";;").next().unwrap();
+    assert!(frame.starts_with("n|\"|"), "register prefix: {frame}");
+    assert!(
+        !frame.contains("+/") && !frame.contains("*/"),
+        "no clipboard rows without a provider: {frame}"
     );
 }
 

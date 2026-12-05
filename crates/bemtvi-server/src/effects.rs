@@ -1320,7 +1320,9 @@ impl EditHost {
         // Clipboard seeds from `btv.test.clipboard.seed` (plugin-test seam): write the
         // editor's clipboard provider as if an external app set `"+` / `"*`.
         for (text, linewise) in self.lua.take_clipboard_seeds() {
-            self.editor.clipboard_seed(&text, linewise);
+            if let Err(e) = self.editor.clipboard_seed(&text, linewise) {
+                self.editor.echo_err(e);
+            }
         }
         // `vim.ui.input` prompts (Phase 8): open the editor's command line as a
         // labelled text prompt and remember which callback awaits the result. Only

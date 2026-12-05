@@ -734,7 +734,7 @@ impl Editor {
     /// (no auto-indent, unlike a typed `<CR>`). The insert session already holds
     /// the undo snapshot, so this groups into the surrounding insert.
     fn insert_register(&mut self, name: char) {
-        let Some((text, _kind)) = self.register_text(Some(name)) else {
+        let Ok(Some((text, _kind))) = self.register_text(Some(name)) else {
             return;
         };
         self.insert_text_session(&text);

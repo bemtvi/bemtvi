@@ -800,6 +800,11 @@ pub enum ClipboardProvider {
     Disabled,
     /// A caller-supplied provider; tests inject an in-memory fake here.
     Custom(Box<dyn bemtvi_core::Clipboard>),
+    /// An explicit clipboard command pair, run exactly as a detected tool would be:
+    /// `set` reads the new contents on stdin, `get` prints the current contents on
+    /// stdout (each `argv[0]` is the program). Lets a test drive the real tool
+    /// runner, its time limit and its error reporting with a fake script.
+    Tool { set: Vec<String>, get: Vec<String> },
 }
 
 /// Resolve bemtvi's config directory and runtimepath from the environment, the
@@ -5052,6 +5057,9 @@ where
         },
         ClipboardProvider::Osc52 => osc52 = Some(clipboard::Osc52Handle::default()),
         ClipboardProvider::Custom(cb) => editor.set_clipboard(cb),
+        ClipboardProvider::Tool { set, get } => {
+            editor.set_clipboard(clipboard::SystemClipboard::tool(set, get))
+        }
         ClipboardProvider::Disabled => {}
     }
     // System-plugin tier (§A): splice the client-seeded system-plugin dirs into the

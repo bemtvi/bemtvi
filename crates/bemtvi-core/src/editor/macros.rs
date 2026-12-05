@@ -148,10 +148,15 @@ impl Editor {
             self.echo("E748: No previously used register");
             return;
         };
-        let Some((text, _kind)) = self.register_text(Some(name)) else {
+        let text = match self.register_text(Some(name)) {
+            Ok(Some((text, _kind))) => text,
             // An empty register is an empty macro: nothing to run, nothing to say.
-            self.macro_last_played = Some(name);
-            return;
+            Ok(None) => {
+                self.macro_last_played = Some(name);
+                return;
+            }
+            // A clipboard that couldn't be read has already said why.
+            Err(_) => return,
         };
         let keys = if name == ':' {
             parse_keys(&format!(":{text}<CR>"))

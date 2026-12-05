@@ -19,11 +19,12 @@ use rmpv::Value;
 struct MemClipboard(std::cell::RefCell<Option<(String, bool)>>);
 
 impl bemtvi_core::Clipboard for MemClipboard {
-    fn get(&self) -> Option<(String, bool)> {
-        self.0.borrow().clone()
+    fn get(&self) -> Result<Option<(String, bool)>, String> {
+        Ok(self.0.borrow().clone())
     }
-    fn set(&self, text: &str, linewise: bool) {
+    fn set(&self, text: &str, linewise: bool) -> Result<(), String> {
         *self.0.borrow_mut() = Some((text.to_string(), linewise));
+        Ok(())
     }
 }
 

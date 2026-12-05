@@ -24,9 +24,10 @@
 //! convention: text is linewise iff it ends in a newline (a linewise yank keeps
 //! its trailing `\n`). Reading echoes that back; writing leaves the text as-is.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -45,11 +46,17 @@ struct Tool {
 /// Host clipboard driven by an external tool. Holds the resolved command pair so
 /// each call just spawns it.
 pub struct SystemClipboard {
-    set: &'static [&'static str],
-    get: &'static [&'static str],
+    set: Vec<String>,
+    get: Vec<String>,
 }
 
 impl SystemClipboard {
+    /// A clipboard driven by the given `(set, get)` command lines (see
+    /// [`ClipboardProvider::Tool`](crate::ClipboardProvider::Tool)).
+    pub fn tool(set: Vec<String>, get: Vec<String>) -> Box<dyn Clipboard> {
+        Box::new(SystemClipboard { set, get })
+    }
+
     /// The first *usable* clipboard on this host, or `None` when none is found —
     /// the editor then falls back to OSC 52 if the client can do it, and otherwise
     /// has no `"+` provider and errors loudly on use. Windows uses the Win32 API
@@ -108,46 +115,118 @@ impl SystemClipboard {
             .iter()
             .find(|t| t.needs_env.is_none_or(env_is_set) && tool_exists(t.set[0]))
             .map(|t| {
-                Box::new(SystemClipboard {
-                    set: t.set,
-                    get: t.get,
-                }) as Box<dyn Clipboard>
+                let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect();
+                SystemClipboard::tool(argv(t.set), argv(t.get))
             })
     }
 }
 
 impl Clipboard for SystemClipboard {
-    fn get(&self) -> Option<(String, bool)> {
-        let out = Command::new(self.get[0])
-            .args(&self.get[1..])
-            .stdin(Stdio::null())
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    fn get(&self) -> Result<Option<(String, bool)>, String> {
+        let out = run_tool(&self.get, None)?;
+        let text = String::from_utf8_lossy(&out).into_owned();
         let linewise = text.ends_with('\n');
-        Some((text, linewise))
+        Ok(Some((text, linewise)))
     }
 
-    fn set(&self, text: &str, _linewise: bool) {
+    fn set(&self, text: &str, _linewise: bool) -> Result<(), String> {
         // A linewise yank already carries its trailing `\n`, so the text is
         // written verbatim; reading it back re-derives linewise from that newline.
-        let Ok(mut child) = Command::new(self.set[0])
-            .args(&self.set[1..])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        else {
-            return;
-        };
-        if let Some(stdin) = child.stdin.take() {
-            let mut stdin = stdin;
+        run_tool(&self.set, Some(text)).map(|_| ())
+    }
+}
+
+/// How long a clipboard tool may take before it is stopped. The tool runs on the
+/// editor thread, so this is the longest a copy or paste can freeze the editor.
+/// Text goes through a working tool in milliseconds; one still running after this
+/// is waiting on something that may never come. On GNOME, `wl-paste` / `wl-copy`
+/// open a window to get keyboard focus, and the compositor refuses focus to one
+/// started from a multiplexer (whose server isn't a child of the focused
+/// terminal), showing an "is ready" notification instead, so the tool waits forever.
+const TOOL_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Run the clipboard tool `argv`, feeding it `input` on stdin for a write (stdin is
+/// closed for a read), and return its stdout. A tool that can't start, exits with an
+/// error, or is still running after [`TOOL_TIMEOUT`] (it is then killed) gives an
+/// `Err` naming it, with its own stderr when it wrote any.
+///
+/// A write discards stdout: `wl-copy` forks a server that keeps serving the
+/// selection after the tool itself exits, and that server would hold a captured
+/// stdout open long after the write is done. Its stderr is read only on failure,
+/// for the same reason (when it fails, no such server was left behind).
+fn run_tool(argv: &[String], input: Option<&str>) -> Result<Vec<u8>, String> {
+    let name = &argv[0];
+    let mut child = Command::new(name)
+        .args(&argv[1..])
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(if input.is_some() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("clipboard: can't run {name}: {e}"))?;
+    // Both pipe ends are worked off this thread, so neither a tool that doesn't
+    // read its input nor one that writes more than a pipe holds can stall the
+    // wait below past its deadline.
+    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+        let text = text.to_string();
+        std::thread::spawn(move || {
             let _ = stdin.write_all(text.as_bytes());
+        });
+    }
+    let stdout = child.stdout.take().map(|mut out| {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = out.read_to_end(&mut buf);
+            let _ = tx.send(buf);
+        });
+        rx
+    });
+    let deadline = Instant::now() + TOOL_TIMEOUT;
+    let timed_out = || {
+        format!(
+            "clipboard: {name} did not finish within {}s and was stopped",
+            TOOL_TIMEOUT.as_secs()
+        )
+    };
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(2)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(timed_out());
+            }
+            Err(e) => return Err(format!("clipboard: waiting for {name}: {e}")),
         }
-        let _ = child.wait();
+    };
+    if !status.success() {
+        let mut err = String::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            let _ = stderr.read_to_string(&mut err);
+        }
+        let err = err.trim();
+        return Err(if err.is_empty() {
+            format!("clipboard: {name} failed ({status})")
+        } else {
+            format!("clipboard: {name} failed: {err}")
+        });
+    }
+    match stdout {
+        // The tool has exited, so its output is all in; the remaining time covers
+        // a grandchild it left holding the pipe.
+        Some(rx) => rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| timed_out()),
+        None => Ok(Vec::new()),
     }
 }
 
@@ -188,9 +267,13 @@ impl WindowsClipboard {
     }
 }
 
+/// Another process kept the Windows clipboard open through every retry.
+#[cfg(windows)]
+const BUSY: &str = "clipboard: another program is holding the Windows clipboard";
+
 #[cfg(windows)]
 impl Clipboard for WindowsClipboard {
-    fn get(&self) -> Option<(String, bool)> {
+    fn get(&self) -> Result<Option<(String, bool)>, String> {
         use windows_sys::Win32::System::DataExchange::{
             CloseClipboard, GetClipboardData, IsClipboardFormatAvailable,
         };
@@ -200,8 +283,11 @@ impl Clipboard for WindowsClipboard {
         // SAFETY: the checks below guard every pointer; the handle is owned by the
         // clipboard and only read between `GlobalLock`/`GlobalUnlock` while open.
         unsafe {
-            if IsClipboardFormatAvailable(CF_UNICODETEXT.into()) == 0 || !Self::open() {
-                return None;
+            if IsClipboardFormatAvailable(CF_UNICODETEXT.into()) == 0 {
+                return Ok(None);
+            }
+            if !Self::open() {
+                return Err(BUSY.to_string());
             }
             let mut text = None;
             let handle = GetClipboardData(CF_UNICODETEXT.into());
@@ -218,14 +304,14 @@ impl Clipboard for WindowsClipboard {
                 }
             }
             CloseClipboard();
-            text.map(|t| {
+            Ok(text.map(|t| {
                 let linewise = t.ends_with('\n');
                 (t, linewise)
-            })
+            }))
         }
     }
 
-    fn set(&self, text: &str, _linewise: bool) {
+    fn set(&self, text: &str, _linewise: bool) -> Result<(), String> {
         use windows_sys::Win32::Foundation::GlobalFree;
         use windows_sys::Win32::System::DataExchange::{
             CloseClipboard, EmptyClipboard, SetClipboardData,
@@ -246,24 +332,30 @@ impl Clipboard for WindowsClipboard {
         unsafe {
             let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
             if mem.is_null() {
-                return;
+                return Err("clipboard: out of memory for the copy".to_string());
             }
             let ptr = GlobalLock(mem) as *mut u16;
             if ptr.is_null() {
                 GlobalFree(mem);
-                return;
+                return Err("clipboard: out of memory for the copy".to_string());
             }
             std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
             GlobalUnlock(mem);
             if !Self::open() {
                 GlobalFree(mem);
-                return;
+                return Err(BUSY.to_string());
             }
             EmptyClipboard();
-            if SetClipboardData(CF_UNICODETEXT.into(), mem).is_null() {
+            let set = !SetClipboardData(CF_UNICODETEXT.into(), mem).is_null();
+            if !set {
                 GlobalFree(mem);
             }
             CloseClipboard();
+            if set {
+                Ok(())
+            } else {
+                Err("clipboard: Windows refused the copy".to_string())
+            }
         }
     }
 }
@@ -322,14 +414,15 @@ impl Clipboard for Osc52Clipboard {
     /// answers from what we own, the same fast path neovim's provider takes for a
     /// selection it owns. Pasting text copied in *another* app is what the
     /// terminal's own paste (bracketed paste) is for.
-    fn get(&self) -> Option<(String, bool)> {
-        self.state.lock().unwrap().owned.clone()
+    fn get(&self) -> Result<Option<(String, bool)>, String> {
+        Ok(self.state.lock().unwrap().owned.clone())
     }
 
-    fn set(&self, text: &str, linewise: bool) {
+    fn set(&self, text: &str, linewise: bool) -> Result<(), String> {
         let mut state = self.state.lock().unwrap();
         state.owned = Some((text.to_string(), linewise));
         state.pending.push(osc52_sequence(text));
+        Ok(())
     }
 }
 

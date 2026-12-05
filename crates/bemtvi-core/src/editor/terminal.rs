@@ -420,7 +420,10 @@ impl Editor {
         let text = if key.ctrl && key.code == KeyCode::Char('w') {
             self.word_under_cursor()
         } else if let Some(name) = key.as_char() {
-            self.register_text(Some(name)).map(|(t, _)| t)
+            self.register_text(Some(name))
+                .ok()
+                .flatten()
+                .map(|(t, _)| t)
         } else {
             None
         };

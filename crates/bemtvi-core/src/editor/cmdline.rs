@@ -578,7 +578,7 @@ impl Editor {
     /// line is a single editable line, so embedded newlines (a linewise register's
     /// trailing break, or a multi-line yank) are dropped rather than splitting it.
     fn cmdline_insert_register(&mut self, name: char) {
-        let Some((text, _kind)) = self.register_text(Some(name)) else {
+        let Ok(Some((text, _kind))) = self.register_text(Some(name)) else {
             return;
         };
         self.cmdline_insert_str(&text);

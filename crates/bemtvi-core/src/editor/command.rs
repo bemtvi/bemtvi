@@ -2123,12 +2123,17 @@ impl Editor {
     /// hint falls back to its `Register` label.
     ///
     /// The stored writable cells come first, then the readable specials — `%`
-    /// (filename), `/` (last search), `:` (last command), `.` (last insert), and
-    /// the clipboard `+` / `*` — each surfaced only while it actually resolves to
-    /// non-empty text (the `+`/`*` probe asks the clipboard provider). These are
-    /// valid paste sources you can type at the `"` prompt, so the popup lists them
+    /// (filename), `/` (last search), `:` (last command), `.` (last insert) — each
+    /// surfaced only while it actually resolves to non-empty text. These are valid
+    /// paste sources you can type at the `"` prompt, so the popup lists them
     /// alongside the stored registers; the parallel `register_mirror` (the
     /// `getreg` projection) covers the same specials.
+    ///
+    /// The clipboard `+` / `*` are listed by name whenever a provider is installed,
+    /// and never read. A read is an external program on most hosts, and this runs on
+    /// every tick while `"` is pending: on GNOME each `wl-paste` opens a focus
+    /// window whose focus change is itself input, so previewing the clipboard here
+    /// looped, opening windows until one froze the editor.
     pub(crate) fn register_continuations(&self) -> Vec<CommandContinuation> {
         let mut out: Vec<CommandContinuation> = self
             .registers
@@ -2140,8 +2145,8 @@ impl Editor {
                 group: false,
             })
             .collect();
-        for name in ['%', '/', ':', '.', '+', '*'] {
-            if let Some((text, _kind)) = self.register_text(Some(name)) {
+        for name in ['%', '/', ':', '.'] {
+            if let Some((text, _kind)) = self.stored_register_text(Some(name)) {
                 if !text.is_empty() {
                     out.push(CommandContinuation {
                         key: name.to_string(),
@@ -2149,6 +2154,15 @@ impl Editor {
                         group: false,
                     });
                 }
+            }
+        }
+        if self.clipboard.is_some() {
+            for name in ['+', '*'] {
+                out.push(CommandContinuation {
+                    key: name.to_string(),
+                    desc: "system clipboard".to_string(),
+                    group: false,
+                });
             }
         }
         out

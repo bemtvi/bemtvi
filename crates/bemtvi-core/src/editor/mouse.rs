@@ -1582,7 +1582,7 @@ impl Editor {
         else {
             return;
         };
-        let Some((text, kind)) = self.register_text(Some('*')) else {
+        let Ok(Some((text, kind))) = self.register_text(Some('*')) else {
             return;
         };
         if text.is_empty() {

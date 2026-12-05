@@ -1113,10 +1113,14 @@ impl Editor {
             self.echo_err(CLIPBOARD_UNAVAILABLE);
             return;
         }
-        let Some((mut text, kind)) = self.register_text(Some('+')).filter(|(t, _)| !t.is_empty())
-        else {
-            self.echo_err("E353: Nothing in register +");
-            return;
+        let (mut text, kind) = match self.register_text(Some('+')) {
+            Ok(Some((text, kind))) if !text.is_empty() => (text, kind),
+            Ok(_) => {
+                self.echo_err("E353: Nothing in register +");
+                return;
+            }
+            // The clipboard couldn't be read, and said why.
+            Err(_) => return,
         };
         let sel = self.take_selection();
         if sel.anchor == sel.head && kind == RegKind::Line {

@@ -3173,7 +3173,7 @@ impl Editor {
             if !wanted(name) {
                 continue;
             }
-            if let Some((text, kind)) = self.register_text(Some(name)) {
+            if let Ok(Some((text, kind))) = self.register_text(Some(name)) {
                 if !text.is_empty() {
                     lines.push(format_register_line(name, &text, kind));
                 }

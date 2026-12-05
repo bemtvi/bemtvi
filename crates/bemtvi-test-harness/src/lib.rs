@@ -1689,15 +1689,23 @@ where
 /// An in-memory stand-in for the host clipboard, injected via
 /// [`bemtvi_server::ClipboardProvider::Custom`] so `"+` / `"*` round-trips are
 /// deterministic and inspectable instead of environment-dependent.
+///
+/// It also counts the editor's reads, so a test can prove a path never asks the
+/// clipboard: a real one is an external process, too costly to run on every tick.
 #[derive(Clone, Default)]
-pub struct FakeClipboard(std::sync::Arc<Mutex<Option<(String, bool)>>>);
+pub struct FakeClipboard(
+    std::sync::Arc<Mutex<Option<(String, bool)>>>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+);
 
 impl bemtvi_core::Clipboard for FakeClipboard {
-    fn get(&self) -> Option<(String, bool)> {
-        self.0.lock().unwrap().clone()
+    fn get(&self) -> Result<Option<(String, bool)>, String> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(self.0.lock().unwrap().clone())
     }
-    fn set(&self, text: &str, linewise: bool) {
+    fn set(&self, text: &str, linewise: bool) -> Result<(), String> {
         *self.0.lock().unwrap() = Some((text.to_string(), linewise));
+        Ok(())
     }
 }
 
@@ -1709,6 +1717,10 @@ impl FakeClipboard {
     /// Read what the editor last wrote (or the seeded value).
     pub fn peek(&self) -> Option<(String, bool)> {
         self.0.lock().unwrap().clone()
+    }
+    /// How many times the editor has read the clipboard (`seed` / `peek` don't count).
+    pub fn reads(&self) -> usize {
+        self.1.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 

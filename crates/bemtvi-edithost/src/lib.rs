@@ -451,16 +451,17 @@ struct WasmClipboard {
 unsafe impl Send for WasmClipboard {}
 
 impl Clipboard for WasmClipboard {
-    fn get(&self) -> Option<(String, bool)> {
-        self.sink.borrow().clipboard_get.clone()
+    fn get(&self) -> Result<Option<(String, bool)>, String> {
+        Ok(self.sink.borrow().clipboard_get.clone())
     }
 
-    fn set(&self, text: &str, linewise: bool) {
+    fn set(&self, text: &str, linewise: bool) -> Result<(), String> {
         // Store verbatim (a linewise yank already carries its `\n`); the UI hands the same
         // bytes to `navigator.clipboard`.
         let mut sink = self.sink.borrow_mut();
         sink.clipboard_get = Some((text.to_string(), linewise));
         sink.clipboard_writes.push(text.to_string());
+        Ok(())
     }
 }
 

@@ -17,6 +17,11 @@ use std::cmp::{max, min};
 pub(crate) const CLIPBOARD_UNAVAILABLE: &str =
     "clipboard: No provider available for register '+'/'*'";
 
+/// A clipboard read failed and the user was told why (see
+/// [`Editor::register_text`]). Carries nothing: the message is already on screen.
+#[derive(Debug)]
+pub(crate) struct ReadFailed;
+
 impl Editor {
     pub(crate) fn apply_operator(&mut self, op: char, m: MotionResult) {
         self.apply_operator_inner(op, m);
@@ -1333,7 +1338,7 @@ impl Editor {
     /// one receives the same register text (per-selection multi-yank pairing, as
     /// `p` does, is a future refinement); an empty register is a no-op.
     pub(crate) fn helix_replace_with_yanked(&mut self) {
-        let Some((text, _kind)) = self.register_text(self.pending.register) else {
+        let Ok(Some((text, _kind))) = self.register_text(self.pending.register) else {
             return;
         };
         if self.cursors_active() {
@@ -1535,17 +1540,21 @@ impl Editor {
     }
 
     /// Read the host clipboard backing `"+` / `"*` — a test seam (the plugin test
-    /// framework's `t`/`btv.test.clipboard.peek`) and introspection point. `None`
+    /// framework's `t`/`btv.test.clipboard.peek`) and introspection point. `Ok(None)`
     /// with no provider installed or an empty clipboard.
-    pub fn clipboard_contents(&self) -> Option<(String, bool)> {
-        self.clipboard.as_ref().and_then(|c| c.get())
+    pub fn clipboard_contents(&self) -> Result<Option<(String, bool)>, String> {
+        match self.clipboard.as_ref() {
+            Some(c) => c.get(),
+            None => Ok(None),
+        }
     }
 
     /// Write the host clipboard as if an external app set it — the test seam that
     /// seeds `"+` / `"*` before a plugin reads them. A no-op with no provider.
-    pub fn clipboard_seed(&self, text: &str, linewise: bool) {
-        if let Some(c) = self.clipboard.as_ref() {
-            c.set(text, linewise);
+    pub fn clipboard_seed(&self, text: &str, linewise: bool) -> Result<(), String> {
+        match self.clipboard.as_ref() {
+            Some(c) => c.set(text, linewise),
+            None => Ok(()),
         }
     }
 
@@ -1553,8 +1562,41 @@ impl Editor {
     /// project from live editor state — `"%` the file name, `"/` the last search
     /// pattern, `":` the last ex command — the clipboard registers `"+` / `"*`
     /// read the injected provider, and every other name reads the stored register
-    /// file. `None` for an empty / absent register (paste does nothing).
-    pub(crate) fn register_text(&self, reg: Option<char>) -> Option<(String, RegKind)> {
+    /// file. `Ok(None)` for an empty / absent register (paste does nothing).
+    ///
+    /// A clipboard that can't be read (its tool failed, or never answered) is
+    /// reported here, and [`ReadFailed`] tells the caller it was: the caller must not
+    /// then add its own "Nothing in register" over the real reason.
+    pub(crate) fn register_text(
+        &mut self,
+        reg: Option<char>,
+    ) -> Result<Option<(String, RegKind)>, ReadFailed> {
+        if matches!(reg, Some('+') | Some('*')) {
+            let Some(clipboard) = self.clipboard.as_ref() else {
+                return Ok(None);
+            };
+            return match clipboard.get() {
+                Ok(got) => Ok(got.map(|(text, linewise)| {
+                    let kind = if linewise {
+                        RegKind::Line
+                    } else {
+                        RegKind::Char
+                    };
+                    (text, kind)
+                })),
+                Err(e) => {
+                    self.echo_err(e);
+                    Err(ReadFailed)
+                }
+            };
+        }
+        Ok(self.stored_register_text(reg))
+    }
+
+    /// [`register_text`](Self::register_text) for every register but the clipboard
+    /// ones, which it never reads (`None` for them): resolving these touches only
+    /// editor state, so it is safe on any path, a per-tick one included.
+    pub(crate) fn stored_register_text(&self, reg: Option<char>) -> Option<(String, RegKind)> {
         match reg {
             Some('%') => {
                 let name = self.buffer_name(self.cur_buffer())?;
@@ -1571,14 +1613,7 @@ impl Editor {
             Some('.') => {
                 (!self.insert_text.is_empty()).then(|| (self.insert_text.clone(), RegKind::Char))
             }
-            Some('+') | Some('*') => self.clipboard.as_ref()?.get().map(|(text, linewise)| {
-                let kind = if linewise {
-                    RegKind::Line
-                } else {
-                    RegKind::Char
-                };
-                (text, kind)
-            }),
+            Some('+') | Some('*') => None,
             _ => self.registers.get(reg).map(|c| (c.text.clone(), c.kind)),
         }
     }
@@ -1592,8 +1627,11 @@ impl Editor {
             self.echo(CLIPBOARD_UNAVAILABLE);
             return;
         };
-        clipboard.set(&text, kind == RegKind::Line);
+        let result = clipboard.set(&text, kind == RegKind::Line);
         self.registers.set_api('"', text, kind, false);
+        if let Err(e) = result {
+            self.echo_err(e);
+        }
     }
 
     /// The clipboard's text for `btv.clipboard.read` (`""` when it's empty), or the
@@ -1602,7 +1640,7 @@ impl Editor {
         let Some(clipboard) = self.clipboard.as_ref() else {
             return Err(CLIPBOARD_UNAVAILABLE.to_string());
         };
-        Ok(clipboard.get().map(|(text, _)| text).unwrap_or_default())
+        Ok(clipboard.get()?.map(|(text, _)| text).unwrap_or_default())
     }
 
     /// Put `text` on the clipboard for `btv.clipboard.write`, or the
@@ -1613,8 +1651,7 @@ impl Editor {
         let Some(clipboard) = self.clipboard.as_ref() else {
             return Err(CLIPBOARD_UNAVAILABLE.to_string());
         };
-        clipboard.set(text, linewise);
-        Ok(())
+        clipboard.set(text, linewise)
     }
 
     /// Whether the active register targets the clipboard but no provider is
@@ -1675,7 +1712,7 @@ impl Editor {
     pub fn register_specials(&self) -> Vec<(char, String, bool)> {
         let mut out = Vec::new();
         for name in ['%', '/', ':', '.'] {
-            if let Some((text, kind)) = self.register_text(Some(name)) {
+            if let Some((text, kind)) = self.stored_register_text(Some(name)) {
                 if !text.is_empty() {
                     out.push((name, text, kind == RegKind::Line));
                 }
@@ -1733,7 +1770,9 @@ impl Editor {
             return;
         }
         let (text, linewise) = match self.register_text(reg) {
-            Some((text, kind)) if !text.is_empty() => (text, kind == RegKind::Line),
+            Ok(Some((text, kind))) if !text.is_empty() => (text, kind == RegKind::Line),
+            // The clipboard couldn't be read and has said why; an E353 would hide it.
+            Err(_) => return,
             // An explicitly-named but empty/unreadable register reports loudly (vim's
             // E353, as `:put` does) instead of a silent no-op — notably `"+p` when the
             // clipboard couldn't be read yet (e.g. a browser that hasn't granted
@@ -1777,15 +1816,16 @@ impl Editor {
         // Resolved *before* the delete — see the doc comment. An empty / unreadable
         // register leaves the selection alone (vim beeps); an explicitly named one
         // reports, as `paste` does.
-        let Some((text, kind)) = self
-            .register_text(self.pending.register)
-            .filter(|(t, _)| !t.is_empty())
-        else {
-            if let Some(name) = self.pending.register {
-                self.echo(format!("E353: Nothing in register {name}"));
+        let (text, kind) = match self.register_text(self.pending.register) {
+            Ok(Some((text, kind))) if !text.is_empty() => (text, kind),
+            read => {
+                // A failed clipboard read has already said why.
+                if let (Ok(_), Some(name)) = (read, self.pending.register) {
+                    self.echo(format!("E353: Nothing in register {name}"));
+                }
+                self.reset_pending();
+                return;
             }
-            self.reset_pending();
-            return;
         };
         if self.paste_too_long(&text, count) {
             self.reset_pending();

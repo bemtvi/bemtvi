@@ -2533,7 +2533,9 @@ impl Editor {
         let arg = args.trim();
         let reg = arg.chars().next();
         let text = match self.register_text(reg) {
-            Some((text, _)) if !text.is_empty() => text,
+            Ok(Some((text, _))) if !text.is_empty() => text,
+            // The clipboard couldn't be read and has said why; an E353 would hide it.
+            Err(_) => return,
             _ => {
                 self.echo(format!("E353: Nothing in register {}", reg.unwrap_or('"')));
                 return;

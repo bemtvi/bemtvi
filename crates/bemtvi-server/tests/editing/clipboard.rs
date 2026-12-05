@@ -499,3 +499,131 @@ async fn a_chained_read_then_write_settles_with_no_further_input() {
     }
     assert_eq!(got, Some(("ABC".to_string(), false)));
 }
+
+// ===== clipboard tools =======================================================
+// The host clipboard is an external program (`wl-copy`/`wl-paste`, `xclip`, …) run
+// on the editor thread. It must never hang the editor or fail without a word: on
+// GNOME, `wl-paste` started from a multiplexer waits forever for a keyboard focus
+// the compositor refuses it, and that froze bemtvi with it.
+
+/// A fake clipboard tool: an executable shell script named `name` in a fresh temp
+/// dir, running `body`. Returns its path.
+#[cfg(unix)]
+fn fake_tool(name: &str, body: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = temp_dir("cliptool").join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write fake tool");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path.to_string_lossy().into_owned()
+}
+
+/// A server whose `"+` / `"*` run the given `set` / `get` programs.
+#[cfg(unix)]
+async fn start_with_tools(set: &str, get: &str) -> (Rpc, UnboundedReceiver<Incoming>) {
+    start_with(ServerInit {
+        clipboard: bemtvi_server::ClipboardProvider::Tool {
+            set: vec![set.to_string()],
+            get: vec![get.to_string()],
+        },
+        ..Default::default()
+    })
+    .await
+}
+
+/// Well past the tool time limit, but far short of how long the hanging fakes sleep.
+#[cfg(unix)]
+const UNFROZEN: std::time::Duration = std::time::Duration::from_secs(3);
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_paste_tool_that_never_answers_is_stopped_and_reported() {
+    let get = fake_tool("hang-paste", "exec sleep 8");
+    let set = fake_tool("ok-copy", "cat >/dev/null");
+    let (rpc, mut incoming) = start_with_tools(&set, &get).await;
+    feed(&rpc, "ialpha<Esc>");
+    let _ = lines(&rpc).await;
+    let started = std::time::Instant::now();
+    let map = latest_after(&rpc, &mut incoming, "\"+p").await;
+    assert!(
+        started.elapsed() < UNFROZEN,
+        "the paste froze the editor for {:?}",
+        started.elapsed()
+    );
+    let msg = view_str(&map, "message");
+    assert!(
+        msg.contains("hang-paste") && msg.contains("did not finish"),
+        "the timeout names the tool: {msg:?}"
+    );
+    assert_eq!(lines(&rpc).await, vec!["alpha"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_copy_tool_that_never_finishes_is_stopped_and_reported() {
+    let set = fake_tool("hang-copy", "exec sleep 8");
+    let get = fake_tool("ok-paste", "printf x");
+    let (rpc, mut incoming) = start_with_tools(&set, &get).await;
+    feed(&rpc, "ialpha<Esc>");
+    let _ = lines(&rpc).await;
+    let started = std::time::Instant::now();
+    let map = latest_after(&rpc, &mut incoming, "\"+yy").await;
+    assert!(
+        started.elapsed() < UNFROZEN,
+        "the copy froze the editor for {:?}",
+        started.elapsed()
+    );
+    let msg = view_str(&map, "message");
+    assert!(
+        msg.contains("hang-copy") && msg.contains("did not finish"),
+        "the timeout names the tool: {msg:?}"
+    );
+    // The yank still reached the unnamed register, as any yank does.
+    feed(&rpc, "p");
+    assert_eq!(lines(&rpc).await, vec!["alpha", "alpha"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failing_paste_tool_reports_its_own_error() {
+    let get = fake_tool("bad-paste", "echo 'no seat available' >&2; exit 1");
+    let set = fake_tool("ok-copy", "cat >/dev/null");
+    let (rpc, mut incoming) = start_with_tools(&set, &get).await;
+    feed(&rpc, "ialpha<Esc>");
+    let map = latest_after(&rpc, &mut incoming, "\"+p").await;
+    let msg = view_str(&map, "message");
+    assert!(
+        msg.contains("bad-paste") && msg.contains("no seat available"),
+        "the tool's own error is shown, not an empty-register E353: {msg:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failing_copy_tool_reports_its_own_error() {
+    let set = fake_tool(
+        "bad-copy",
+        "cat >/dev/null; echo 'no seat available' >&2; exit 1",
+    );
+    let get = fake_tool("ok-paste", "printf x");
+    let (rpc, mut incoming) = start_with_tools(&set, &get).await;
+    feed(&rpc, "ialpha<Esc>");
+    let map = latest_after(&rpc, &mut incoming, "\"+yy").await;
+    let msg = view_str(&map, "message");
+    assert!(
+        msg.contains("bad-copy") && msg.contains("no seat available"),
+        "a failed copy is reported: {msg:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_working_tool_pair_round_trips() {
+    let dir = temp_dir("cliptool_store");
+    let store = dir.join("clip");
+    let set = fake_tool("store-copy", &format!("cat > '{}'", store.display()));
+    let get = fake_tool("store-paste", &format!("cat '{}'", store.display()));
+    let (rpc, _incoming) = start_with_tools(&set, &get).await;
+    feed(&rpc, "ihello<Esc>\"+yyo<Esc>\"+p");
+    assert_eq!(lines(&rpc).await, vec!["hello", "", "hello"]);
+    assert_eq!(std::fs::read_to_string(&store).unwrap(), "hello\n");
+}

@@ -1144,7 +1144,6 @@ impl EditHost {
         // The restore reminted window ids and swapped the current buffer, so refresh the
         // Rust→Lua mirrors before anything Lua-facing (the lifecycle events fired next,
         // and the persisted-view `on_restore` dispatch) reads them.
-        self.refresh_cur_buf_snapshot();
         self.push_buf_mirror();
     }
 

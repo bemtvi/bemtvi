@@ -322,13 +322,10 @@ impl EditHost {
                 // Refresh the buffer mirror before the eval: this is the one
                 // synchronous-getter entry that reads buffer state *before* its
                 // trailing `run_pending`, so a `nvim_buf_get_lines` in the chunk
-                // must see fresh lines (Phase 6).
+                // must see fresh lines (Phase 6), and the current-buffer snapshot a
+                // getter of the *current* buffer reads (`vim.fn.expand("%")`/`%:p`, the
+                // filetype), which the push refreshes too.
                 self.push_buf_mirror();
-                // Also refresh the current-buffer snapshot (`btv._cur_buf`), so a getter
-                // reading the *current* buffer — `vim.fn.expand("%")`/`%:p`, the filetype —
-                // sees the buffer current NOW, not whatever the last autocmd left (this
-                // runs before the trailing `run_pending`, so it can't rely on that).
-                self.refresh_cur_buf_snapshot();
                 let result = self.lua.eval_to_value_with(&code, args);
                 // Drain first, either way: a chunk that raised halfway may already have
                 // queued effects, and those are as real as the ones a chunk that finished

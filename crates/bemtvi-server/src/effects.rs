@@ -2918,6 +2918,11 @@ impl EditHost {
             self.editor.mode.short_code(),
             self.editor.cmdline_type(),
         );
+        // The current buffer's identity goes with the window it's in. Every push of the
+        // windows refreshes it, so `btv.buf.current()` never names the buffer a window
+        // showed before (one that may be gone) while `btv.win.buf` names the new one: a
+        // push mid-drain (`push_buf_mirror_if_behind`) once moved only the windows.
+        self.refresh_cur_buf_snapshot();
         // The live selection's fixed end (`getpos("v")`), beside the cursor it pairs
         // with, so a visual-mode mapping reads the whole selection rather than only
         // the cursor end. `None` outside a selection mode. The `'<`/`'>` marks of the
@@ -4955,10 +4960,10 @@ impl EditHost {
         // `set_text`) are queued and land *inside* the drain, so this entry push isn't
         // the last word: each round, and the decor dispatch, catch up on them through
         // `push_buf_mirror_if_behind`.
+        // The push carries the current-buffer snapshot too, so a command body reading
+        // `expand("%")` (a `:BtvDiffGit`-style command right after `:edit`) sees the
+        // current buffer's name.
         self.push_buf_mirror();
-        // …and the current-buffer snapshot, so a command body reading `expand("%")` (a
-        // `:BtvDiffGit`-style command right after `:edit`) sees the current buffer's name.
-        self.refresh_cur_buf_snapshot();
         // Whether any `:checktime` / watch reconcile reloaded a buffer this drain —
         // a reload re-stamps the disk snapshot (a new inode after an atomic replace),
         // so the per-buffer watch must re-arm against the new key once we settle.

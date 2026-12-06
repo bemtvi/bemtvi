@@ -433,3 +433,48 @@ async fn buf_offset_and_text_reject_out_of_range_rows() {
     .await;
     assert_eq!(got.as_str(), Some("6 false false false b|c false false"));
 }
+
+#[tokio::test]
+async fn the_current_buffer_follows_the_window_mid_drain() {
+    // A view mounted over the current window, filled, then read from a later round of the
+    // same drain: the window mirror is caught up there (its text landed), and the
+    // current-buffer snapshot has to be too, or `btv.buf.current()` names the buffer the
+    // window showed before — one that may be gone.
+    let (rpc, _incoming) = open("one\n").await;
+    exec_lua(
+        &rpc,
+        r#"_G.seen = {}
+        local function look(at)
+          table.insert(_G.seen, { at = at, cur = btv.buf.current(), win = btv.win.buf(btv.win.current()) })
+        end
+        btv.command("MountView", function()
+          local v = btv.view.create({ name = "v" })
+          v:mount({ here = true })
+          v:set_lines({ "two" })
+          btv.promise.resolve():next(function() look("next") end):next(function() look("next2") end)
+          btv.schedule(function() look("schedule") end)
+        end)"#,
+    )
+    .await;
+    feed(&rpc, ":MountView<CR>");
+    assert!(
+        bemtvi_test_harness::poll_true(&rpc, "return #_G.seen >= 3").await,
+        "the readers never ran"
+    );
+    let stale = exec_lua(
+        &rpc,
+        r#"local out = {}
+        for _, s in ipairs(_G.seen) do
+          if s.cur ~= s.win then
+            out[#out + 1] = ("%s: current %d, window's %d"):format(s.at, s.cur, s.win)
+          end
+        end
+        return table.concat(out, "; ")"#,
+    )
+    .await;
+    assert_eq!(
+        stale.as_str(),
+        Some(""),
+        "btv.buf.current() disagreed with the current window's buffer"
+    );
+}

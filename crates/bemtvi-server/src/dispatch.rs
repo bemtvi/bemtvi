@@ -135,14 +135,35 @@ impl EditHost {
                 // `osc52 = true` says the client's terminal accepts OSC 52 clipboard
                 // writes (it probed for them). That makes the terminal itself a usable
                 // `"+` / `"*` provider — the only one that can reach the user's own
-                // machine from an ssh session — so install it now that we know. Armed
-                // in `run` only when nothing better was found, so this never displaces
-                // a real host clipboard; a client that stays quiet gets no provider and
-                // the registers keep erroring loudly rather than copying into a void.
+                // machine from an ssh session — so install it now that we know, when
+                // `run` found no host tool. A client that stays quiet gets no provider
+                // and the registers keep erroring loudly rather than copying into a void.
+                //
+                // Beside a host tool, OSC 52 takes over only the copies, and only for a
+                // client behind zellij (`multiplexer = "zellij"`), which forwards an
+                // app's OSC 52 to the terminal: there the tool would run from zellij's
+                // daemon, which GNOME refuses the focus `wl-copy` needs. tmux drops an
+                // app's OSC 52 by default (`set-clipboard external`), so it keeps the tool.
                 if cap("osc52") {
                     if let Some(state) = self.osc52.clone() {
-                        self.editor
-                            .set_clipboard(Box::new(crate::clipboard::Osc52Clipboard::new(state)));
+                        let multiplexer = params.get(2).and_then(|v| match v {
+                            Value::Map(m) => m
+                                .iter()
+                                .find(|(k, _)| k.as_str() == Some("multiplexer"))
+                                .and_then(|(_, v)| v.as_str()),
+                            _ => None,
+                        });
+                        match &self.clipboard_tool {
+                            None => self.editor.set_clipboard(Box::new(
+                                crate::clipboard::Osc52Clipboard::new(state),
+                            )),
+                            Some(tool) if multiplexer == Some("zellij") => {
+                                self.editor.set_clipboard(Box::new(
+                                    crate::clipboard::OscCopyClipboard::new(state, tool.clone()),
+                                ))
+                            }
+                            Some(_) => {}
+                        }
                     }
                 }
                 // `key_labels` is the odd one out: a map, not a flag. A client that can

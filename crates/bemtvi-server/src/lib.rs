@@ -1351,8 +1351,17 @@ pub struct EditHost {
     /// only once a client attaches declaring `osc52`, since the escape is the
     /// client's to emit. `None` when a real host clipboard was found, or when the
     /// registers are meant to stay unavailable.
+    ///
+    /// Also armed beside a host clipboard *tool*: a client behind zellij then
+    /// takes over the copies (see [`clipboard_tool`](Self::clipboard_tool)).
     #[cfg(feature = "native")]
     osc52: Option<crate::clipboard::Osc52Handle>,
+    /// The host clipboard tool backing `"+` / `"*`, when one was found. Kept so a
+    /// client that attaches from behind zellij can split the clipboard: copies go
+    /// out as OSC 52, which zellij forwards to the terminal, and pastes still run
+    /// the tool (see [`crate::clipboard::OscCopyClipboard`]).
+    #[cfg(feature = "native")]
+    clipboard_tool: Option<crate::clipboard::SystemClipboard>,
     /// Attached UI dimensions `(width, height)`, once a client has attached.
     ui: Option<(usize, usize)>,
     /// Whether the attached client has the kitty keyboard protocol active (reported
@@ -2424,6 +2433,8 @@ impl EditHost {
             remote_shada: None,
             #[cfg(feature = "native")]
             osc52: None,
+            #[cfg(feature = "native")]
+            clipboard_tool: None,
             ui: None,
             keyboard_protocol: false,
             ui_focused: None,
@@ -5055,10 +5066,26 @@ where
     // installs nothing and lets `"+` error loudly. The OSC 52 provider is *armed*
     // rather than installed — it needs a client that can emit the escape, which is
     // only known once one attaches (`btv_ui_attach`).
+    //
+    // A host *tool* arms OSC 52 too, for a client behind zellij: the tool runs from
+    // the multiplexer's server, a daemon no terminal owns, and on GNOME `wl-copy`
+    // started from there is refused the keyboard focus it needs. That client's
+    // copies go out as OSC 52 instead (decided at attach, where the client says
+    // what it sits behind).
     let mut osc52: Option<clipboard::Osc52Handle> = None;
+    let mut clipboard_tool: Option<clipboard::SystemClipboard> = None;
+    let mut use_tool = |tool: clipboard::SystemClipboard,
+                        editor: &mut bemtvi_core::Editor,
+                        osc52: &mut Option<clipboard::Osc52Handle>| {
+        editor.set_clipboard(Box::new(tool.clone()));
+        *osc52 = Some(clipboard::Osc52Handle::default());
+        clipboard_tool = Some(tool);
+    };
     match init.clipboard {
         ClipboardProvider::System => match clipboard::SystemClipboard::detect() {
-            Some(cb) => editor.set_clipboard(cb),
+            Some(clipboard::HostClipboard::Tool(tool)) => use_tool(tool, &mut editor, &mut osc52),
+            #[cfg(windows)]
+            Some(clipboard::HostClipboard::Native(cb)) => editor.set_clipboard(cb),
             // Nothing on this host can reach a clipboard the user would see — a
             // bare server, or (the common case) an ssh session, where a tool would
             // only ever set the *remote* machine's clipboard. Fall back to asking
@@ -5067,9 +5094,11 @@ where
         },
         ClipboardProvider::Osc52 => osc52 = Some(clipboard::Osc52Handle::default()),
         ClipboardProvider::Custom(cb) => editor.set_clipboard(cb),
-        ClipboardProvider::Tool { set, get } => {
-            editor.set_clipboard(clipboard::SystemClipboard::tool(set, get))
-        }
+        ClipboardProvider::Tool { set, get } => use_tool(
+            clipboard::SystemClipboard::new(set, get),
+            &mut editor,
+            &mut osc52,
+        ),
         ClipboardProvider::Disabled => {}
     }
     // System-plugin tier (§A): splice the client-seeded system-plugin dirs into the
@@ -5331,6 +5360,7 @@ where
     // The terminal-backed clipboard, if this session resolved to one: held until a
     // client attaches and says it can emit the escape (`btv_ui_attach`).
     host.osc52 = osc52;
+    host.clipboard_tool = clipboard_tool;
     // The two capabilities `new` defaults but the native session injects: the
     // persistence store (loaded before the first frame) and the optional fake mouse
     // clock (multi-click timing in tests).

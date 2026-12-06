@@ -43,8 +43,18 @@ struct Tool {
     needs_env: Option<&'static str>,
 }
 
+/// What [`SystemClipboard::detect`] found on this host.
+pub enum HostClipboard {
+    /// A clipboard tool, run per copy / paste.
+    Tool(SystemClipboard),
+    /// The platform's own clipboard API (Windows).
+    #[cfg(windows)]
+    Native(Box<dyn Clipboard>),
+}
+
 /// Host clipboard driven by an external tool. Holds the resolved command pair so
 /// each call just spawns it.
+#[derive(Clone)]
 pub struct SystemClipboard {
     set: Vec<String>,
     get: Vec<String>,
@@ -53,15 +63,15 @@ pub struct SystemClipboard {
 impl SystemClipboard {
     /// A clipboard driven by the given `(set, get)` command lines (see
     /// [`ClipboardProvider::Tool`](crate::ClipboardProvider::Tool)).
-    pub fn tool(set: Vec<String>, get: Vec<String>) -> Box<dyn Clipboard> {
-        Box::new(SystemClipboard { set, get })
+    pub fn new(set: Vec<String>, get: Vec<String>) -> SystemClipboard {
+        SystemClipboard { set, get }
     }
 
     /// The first *usable* clipboard on this host, or `None` when none is found —
     /// the editor then falls back to OSC 52 if the client can do it, and otherwise
     /// has no `"+` provider and errors loudly on use. Windows uses the Win32 API
     /// ([`WindowsClipboard`]) rather than a tool.
-    pub fn detect() -> Option<Box<dyn Clipboard>> {
+    pub fn detect() -> Option<HostClipboard> {
         #[cfg(windows)]
         {
             // Over ssh the Win32 clipboard is the remote session's, which the user
@@ -70,7 +80,7 @@ impl SystemClipboard {
             if env_is_set("SSH_CONNECTION") {
                 return None;
             }
-            return Some(Box::new(WindowsClipboard));
+            return Some(HostClipboard::Native(Box::new(WindowsClipboard)));
         }
         #[allow(unreachable_code)]
         let candidates: &[Tool] = if cfg!(target_os = "macos") {
@@ -116,7 +126,7 @@ impl SystemClipboard {
             .find(|t| t.needs_env.is_none_or(env_is_set) && tool_exists(t.set[0]))
             .map(|t| {
                 let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect();
-                SystemClipboard::tool(argv(t.set), argv(t.get))
+                HostClipboard::Tool(SystemClipboard::new(argv(t.set), argv(t.get)))
             })
     }
 }
@@ -423,6 +433,40 @@ impl Clipboard for Osc52Clipboard {
         state.owned = Some((text.to_string(), linewise));
         state.pending.push(osc52_sequence(text));
         Ok(())
+    }
+}
+
+/// The clipboard for a client behind zellij: copies leave as OSC 52, which zellij
+/// forwards to the terminal it runs in, and pastes run the host tool.
+///
+/// The tool would run from the multiplexer's server, a daemon no terminal owns. On
+/// GNOME, `wl-copy` / `wl-paste` open a window to get keyboard focus, and the
+/// compositor refuses it to a window from such a process: windows flash in the
+/// task bar, and a copy can hang until stopped. OSC 52 keeps copies off Wayland
+/// altogether. Pastes keep the tool, because only it sees what other apps copied
+/// (terminals rarely answer an OSC 52 read), and wezterm & co. put an OSC 52 copy
+/// on the system clipboard, where the tool reads it back.
+pub(crate) struct OscCopyClipboard {
+    copy: Osc52Clipboard,
+    paste: SystemClipboard,
+}
+
+impl OscCopyClipboard {
+    pub(crate) fn new(state: Osc52Handle, paste: SystemClipboard) -> OscCopyClipboard {
+        OscCopyClipboard {
+            copy: Osc52Clipboard::new(state),
+            paste,
+        }
+    }
+}
+
+impl Clipboard for OscCopyClipboard {
+    fn get(&self) -> Result<Option<(String, bool)>, String> {
+        self.paste.get()
+    }
+
+    fn set(&self, text: &str, linewise: bool) -> Result<(), String> {
+        self.copy.set(text, linewise)
     }
 }
 

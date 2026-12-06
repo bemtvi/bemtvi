@@ -47,13 +47,36 @@ pub struct TermCaps {
     /// One cell's size in pixels, `(width, height)`, from `CSI 16 t`. Terminal
     /// graphics need it to convert an image's pixel size into cells.
     pub cell_size: Option<(u16, u16)>,
-    /// A terminal **multiplexer** is between us and the real terminal — tmux or
-    /// screen, which answer our queries themselves and can only speak for what
-    /// *they* implement, not for the emulator the user is actually looking at.
+    /// A terminal **multiplexer** is between us and the real terminal — tmux,
+    /// screen or zellij, which answer our queries themselves and can only speak for
+    /// what *they* implement, not for the emulator the user is actually looking at.
     ///
     /// It is not a capability but the reason a capability answer can be a floor
-    /// rather than the truth; [`crate::osc52_enabled`] is where that matters.
-    pub multiplexer: bool,
+    /// rather than the truth; [`crate::osc52_enabled`] is where that matters. Which
+    /// one also matters: the server sends copies as OSC 52 behind zellij, which
+    /// forwards an app's OSC 52 to the terminal, and not behind tmux, which drops it.
+    pub multiplexer: Option<Multiplexer>,
+}
+
+/// A terminal multiplexer between bemtvi and the terminal (see
+/// [`TermCaps::multiplexer`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Multiplexer {
+    Tmux,
+    Screen,
+    Zellij,
+}
+
+impl Multiplexer {
+    /// The name the client declares to the server as the `multiplexer` attach
+    /// capability.
+    pub fn name(self) -> &'static str {
+        match self {
+            Multiplexer::Tmux => "tmux",
+            Multiplexer::Screen => "screen",
+            Multiplexer::Zellij => "zellij",
+        }
+    }
 }
 
 /// How long to wait for the sentinel before giving up on the whole round. Only a
@@ -101,7 +124,19 @@ pub(crate) fn probe() -> TermCaps {
     };
     // `TERM` is the fallback for a multiplexer that doesn't answer XTVERSION (GNU
     // screen predates it), and it survives the ssh hop that `$TMUX` does not.
-    caps.multiplexer |= std::env::var("TERM").is_ok_and(|t| term_names_a_multiplexer(&t));
+    if caps.multiplexer.is_none() {
+        caps.multiplexer = std::env::var("TERM")
+            .ok()
+            .and_then(|t| term_multiplexer(&t));
+    }
+    // zellij keeps the outer terminal's `TERM`, so for one that doesn't answer
+    // XTVERSION the fallback is the variable it sets in every pane: `ZELLIJ`, or
+    // `UZELLIJ` from zellij-micro.
+    if caps.multiplexer.is_none()
+        && (std::env::var_os("ZELLIJ").is_some() || std::env::var_os("UZELLIJ").is_some())
+    {
+        caps.multiplexer = Some(Multiplexer::Zellij);
+    }
     caps
 }
 
@@ -261,24 +296,39 @@ pub fn parse_term_caps(reply: &[u8]) -> TermCaps {
 /// login script, or an ssh hop) can set to anything, while this is the thing
 /// answering our queries saying what it is. `TERM` stays as the fallback for a
 /// multiplexer too old to answer — see [`term_names_a_multiplexer`].
-fn reports_multiplexer(reply: &[u8]) -> bool {
-    let Some(at) = find(reply, b"\x1bP>|") else {
-        return false;
-    };
+fn reports_multiplexer(reply: &[u8]) -> Option<Multiplexer> {
+    let at = find(reply, b"\x1bP>|")?;
     let body = &reply[at + 4..];
     let end = body.iter().position(|&b| b == 0x1b).unwrap_or(body.len());
     let name = String::from_utf8_lossy(&body[..end]).to_ascii_lowercase();
-    name.starts_with("tmux") || name.starts_with("screen")
+    if name.starts_with("tmux") {
+        Some(Multiplexer::Tmux)
+    } else if name.starts_with("screen") {
+        Some(Multiplexer::Screen)
+    } else if name.starts_with("zellij") || name.starts_with("uzellij") {
+        // `zellij(<version>)`, or zellij-micro's `uzellij(<version>)`.
+        Some(Multiplexer::Zellij)
+    } else {
+        None
+    }
 }
 
 /// Whether a `TERM` value names a multiplexer's terminfo entry (`tmux`,
 /// `tmux-256color`, `screen`, `screen.xterm-256color`, …). The fallback for a
 /// multiplexer that answers no XTVERSION; see [`reports_multiplexer`].
 pub fn term_names_a_multiplexer(term: &str) -> bool {
+    term_multiplexer(term).is_some()
+}
+
+/// Which multiplexer a `TERM` value names, if any (see [`term_names_a_multiplexer`]).
+fn term_multiplexer(term: &str) -> Option<Multiplexer> {
     let term = term.to_ascii_lowercase();
-    ["tmux", "screen"].iter().any(|m| {
-        term == *m || term.starts_with(&format!("{m}-")) || term.starts_with(&format!("{m}."))
-    })
+    [("tmux", Multiplexer::Tmux), ("screen", Multiplexer::Screen)]
+        .into_iter()
+        .find(|(m, _)| {
+            term == *m || term.starts_with(&format!("{m}-")) || term.starts_with(&format!("{m}."))
+        })
+        .map(|(_, mux)| mux)
 }
 
 /// Whether the terminal answered the progressive-enhancement flags query at all —

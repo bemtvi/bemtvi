@@ -7,7 +7,7 @@
 //! protocol image previews use — so the reply parsing is worth pinning down
 //! directly. Black-box over the public parsers, so no terminal is involved.
 
-use bemtvi_tui::{has_status_report, parse_term_caps, term_names_a_multiplexer};
+use bemtvi_tui::{has_status_report, parse_term_caps, term_names_a_multiplexer, Multiplexer};
 
 /// A tmux pane's answers: it replies to the device attributes and the status
 /// report itself, ignores `XTGETTCAP` and the kitty queries entirely, and reports
@@ -101,7 +101,10 @@ fn tmux_names_itself_in_its_version_reply() {
     // What answered the queries decides how much its silence is worth: tmux can
     // only speak for tmux, so "did not mention the clipboard" is not "the terminal
     // can't do it" (see `osc52_enabled`).
-    assert!(parse_term_caps(TMUX_REPLY).multiplexer);
+    assert_eq!(
+        parse_term_caps(TMUX_REPLY).multiplexer,
+        Some(Multiplexer::Tmux)
+    );
 }
 
 #[test]
@@ -116,7 +119,7 @@ fn a_real_terminal_is_not_mistaken_for_a_multiplexer() {
         // No XTVERSION answer at all.
         &b"\x1b[?62;4c\x1b[0n"[..],
     ] {
-        assert!(!parse_term_caps(reply).multiplexer, "reply: {reply:?}");
+        assert_eq!(parse_term_caps(reply).multiplexer, None, "reply: {reply:?}");
     }
 }
 
@@ -137,5 +140,22 @@ fn term_is_the_fallback_for_a_multiplexer_that_answers_nothing() {
         "dumb",
     ] {
         assert!(!term_names_a_multiplexer(term), "{term}");
+    }
+}
+
+#[test]
+fn zellij_names_itself_in_its_version_reply() {
+    // Which multiplexer matters for the clipboard: zellij forwards an app's OSC 52
+    // to the terminal, tmux (by default) drops it. zellij-micro answers XTVERSION
+    // with `uzellij(<version>)`, upstream with `zellij(<version>)`.
+    for reply in [
+        &b"\x1bP>|uzellij(0.43.1)\x1b\\\x1b[?62;4;52c\x1b[0n"[..],
+        &b"\x1bP>|zellij(0.43.1)\x1b\\\x1b[?62;4;52c\x1b[0n"[..],
+    ] {
+        assert_eq!(
+            parse_term_caps(reply).multiplexer,
+            Some(Multiplexer::Zellij),
+            "reply: {reply:?}"
+        );
     }
 }

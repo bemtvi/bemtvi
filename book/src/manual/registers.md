@@ -142,6 +142,13 @@ Which clipboard bemtvi reaches depends on where it runs:
   terminal to set its own clipboard with an OSC 52 escape, when the terminal
   client supports it. That reaches the clipboard of the machine you are sitting
   at.
+- **Inside zellij**, a copy goes to the terminal as an OSC 52 escape, which
+  zellij passes on to the terminal it runs in, even when a tool is found. The
+  tool would run from zellij's background server, and under GNOME `wl-copy`
+  started from there can't get the window focus it needs: windows flash in the
+  task bar, and a copy can hang. A paste still uses the tool, so it sees what
+  other programs copied. tmux doesn't pass a program's OSC 52 on by default, so
+  inside tmux copies keep using the tool. `BEMTVI_OSC52=0` turns OSC 52 off.
 - **The browser client** uses the browser's clipboard, which the browser may ask
   you to allow.
 

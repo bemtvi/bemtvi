@@ -93,7 +93,9 @@ The terminal client asks the terminal what it supports when it starts.
 - **Clipboard.** `"+` and `"*` use `pbcopy`/`pbpaste`, `wl-copy`/`wl-paste`,
   `xclip` or tmux, whichever works here. With none of them (an ssh session, for
   one) and a terminal that accepts OSC 52, a yank goes to the clipboard of the
-  machine you're sitting at. With neither, the registers fail with an error.
+  machine you're sitting at. Inside zellij a yank goes out as OSC 52 even when
+  a tool is found, and a paste still uses the tool. With neither, the registers
+  fail with an error.
 - **Images.** Image files render with the terminal's graphics protocol. See
   [Image previews](image-previews.md).
 - **Mouse.** [`'mouse'`](../reference/options.md#mouse) is `nvi` by default, so

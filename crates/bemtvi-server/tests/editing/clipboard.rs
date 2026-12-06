@@ -627,3 +627,89 @@ async fn a_working_tool_pair_round_trips() {
     assert_eq!(lines(&rpc).await, vec!["hello", "", "hello"]);
     assert_eq!(std::fs::read_to_string(&store).unwrap(), "hello\n");
 }
+
+// ===== clipboard behind a multiplexer =========================================
+// Behind zellij, a copy goes to the terminal as OSC 52 (zellij forwards an app's
+// OSC 52 to the terminal it runs in) instead of through the host tool. The tool
+// runs from the multiplexer's server, a daemon no terminal owns, and on GNOME
+// `wl-copy` started from there is refused the keyboard focus it needs: windows
+// flash, and a copy can hang. Reads still use the tool, so a paste still sees
+// what other apps copied. tmux drops an app's OSC 52 by default, so it keeps the
+// tool.
+
+/// A server whose clipboard runs the given tools, attached by a client that
+/// declares `caps` (`osc52`, `multiplexer`, …).
+#[cfg(unix)]
+async fn start_tools_with_caps(
+    set: &str,
+    get: &str,
+    caps: Vec<(Value, Value)>,
+) -> (Rpc, UnboundedReceiver<Incoming>) {
+    let (rpc, incoming) = spawn(ServerInit {
+        clipboard: bemtvi_server::ClipboardProvider::Tool {
+            set: vec![set.to_string()],
+            get: vec![get.to_string()],
+        },
+        ..Default::default()
+    });
+    attach_with_caps(&rpc, 80, 25, caps).await;
+    (rpc, incoming)
+}
+
+/// A store-backed fake tool pair: `(set, get, store)`.
+#[cfg(unix)]
+fn store_tools() -> (String, String, PathBuf) {
+    let store = temp_dir("cliptool_store").join("clip");
+    let set = fake_tool("store-copy", &format!("cat > '{}'", store.display()));
+    let get = fake_tool("store-paste", &format!("cat '{}'", store.display()));
+    (set, get, store)
+}
+
+#[cfg(unix)]
+fn osc52_behind(mux: Option<&str>) -> Vec<(Value, Value)> {
+    let mut caps = vec![(Value::from("osc52"), Value::Boolean(true))];
+    if let Some(mux) = mux {
+        caps.push((Value::from("multiplexer"), Value::from(mux)));
+    }
+    caps
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn behind_zellij_a_copy_goes_to_the_terminal_not_the_tool() {
+    let (set, get, store) = store_tools();
+    let (rpc, mut incoming) = start_tools_with_caps(&set, &get, osc52_behind(Some("zellij"))).await;
+    feed(&rpc, "ihello world<Esc>");
+    feed(&rpc, "\"+yy");
+    let params = wait_notification(&mut incoming, "btv_ui_send").await;
+    assert_eq!(
+        params.first().and_then(|v| v.as_str()),
+        Some("\x1b]52;c;aGVsbG8gd29ybGQK\x1b\\"),
+        "the copy leaves as OSC 52: {params:?}"
+    );
+    assert!(!store.exists(), "the copy tool must not run behind zellij");
+    // A paste still asks the tool, so it sees what another app copied.
+    std::fs::write(&store, "from another app\n").unwrap();
+    feed(&rpc, "\"+p");
+    assert_eq!(lines(&rpc).await, vec!["hello world", "from another app"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn behind_tmux_a_copy_keeps_the_tool() {
+    let (set, get, store) = store_tools();
+    let (rpc, _incoming) = start_tools_with_caps(&set, &get, osc52_behind(Some("tmux"))).await;
+    feed(&rpc, "ihello<Esc>\"+yy");
+    let _ = lines(&rpc).await;
+    assert_eq!(std::fs::read_to_string(&store).unwrap(), "hello\n");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn with_no_multiplexer_osc52_never_displaces_a_working_tool() {
+    let (set, get, store) = store_tools();
+    let (rpc, _incoming) = start_tools_with_caps(&set, &get, osc52_behind(None)).await;
+    feed(&rpc, "ihello<Esc>\"+yy");
+    let _ = lines(&rpc).await;
+    assert_eq!(std::fs::read_to_string(&store).unwrap(), "hello\n");
+}

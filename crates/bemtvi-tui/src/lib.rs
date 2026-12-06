@@ -31,7 +31,9 @@ mod termquery;
 pub use keys::{encode_key, encode_key_with};
 pub use render::{cursor_style, paint, paint_frames, paint_with_cursor, ScrollHarness};
 pub use signals::{exit_as_signal_if_killed, install as install_signal_restore, ShutdownSignal};
-pub use termquery::{has_status_report, parse_term_caps, term_names_a_multiplexer, TermCaps};
+pub use termquery::{
+    has_status_report, parse_term_caps, term_names_a_multiplexer, Multiplexer, TermCaps,
+};
 
 use anyhow::Result;
 use bemtvi_rpc::{connect, Incoming, Rpc};
@@ -335,7 +337,7 @@ fn osc52_enabled(caps: &TermCaps) -> bool {
             v.trim().to_ascii_lowercase().as_str(),
             "" | "0" | "false" | "off" | "no"
         ),
-        None => caps.osc52 || caps.multiplexer,
+        None => caps.osc52 || caps.multiplexer.is_some(),
     }
 }
 
@@ -622,6 +624,28 @@ where
     // here — `Ok(stream)` to swap onto, or `Err` to report and keep the current session.
     let (built_tx, mut built_rx) = tokio::sync::mpsc::unbounded_channel::<Result<S>>();
 
+    let mut attach_caps = vec![
+        (
+            Value::from("keyboard_protocol"),
+            Value::from(caps.keyboard_protocol),
+        ),
+        // 24-bit color support: lets the server default in the bundled
+        // `bemtvi` colorscheme on a rich terminal (see `truecolor_enabled`).
+        (Value::from("truecolor"), Value::from(caps.truecolor)),
+        // OSC 52 clipboard writes: lets the server back `"+` / `"*` with
+        // this terminal when its own host has no clipboard tool that could
+        // reach the user — the ssh case (see `osc52_enabled`).
+        (Value::from("osc52"), Value::from(caps.osc52)),
+        // Which client this is: the server refuses `'modeless'` (a GUI and
+        // web editing model) while a terminal is attached.
+        (Value::from("client"), Value::from("tui")),
+    ];
+    // The multiplexer this terminal sits behind, by name: behind zellij the server
+    // sends copies as OSC 52 rather than running a host clipboard tool from
+    // zellij's daemon (see `TermCaps::multiplexer`).
+    if let Some(mux) = caps.term.multiplexer {
+        attach_caps.push((Value::from("multiplexer"), Value::from(mux.name())));
+    }
     // Fail loud if the attach itself fails (a broken transport / a server-side
     // error): swallowing it would leave the client running unattached — it would
     // then exit "successfully" without ever having painted a frame.
@@ -633,22 +657,7 @@ where
             // Capabilities map: tell the server the kitty keyboard protocol is on so
             // it parses distinct `<C-i>`/`<C-m>`/`<C-[>`/`<C-h>` instead of folding
             // them onto their named twins.
-            Value::Map(vec![
-                (
-                    Value::from("keyboard_protocol"),
-                    Value::from(caps.keyboard_protocol),
-                ),
-                // 24-bit color support: lets the server default in the bundled
-                // `bemtvi` colorscheme on a rich terminal (see `truecolor_enabled`).
-                (Value::from("truecolor"), Value::from(caps.truecolor)),
-                // OSC 52 clipboard writes: lets the server back `"+` / `"*` with
-                // this terminal when its own host has no clipboard tool that could
-                // reach the user — the ssh case (see `osc52_enabled`).
-                (Value::from("osc52"), Value::from(caps.osc52)),
-                // Which client this is: the server refuses `'modeless'` (a GUI and
-                // web editing model) while a terminal is attached.
-                (Value::from("client"), Value::from("tui")),
-            ]),
+            Value::Map(attach_caps),
         ],
     )
     .await

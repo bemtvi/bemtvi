@@ -834,6 +834,52 @@ async fn j_k_move_by_buffer_line_unless_displaymotion_is_set() {
 }
 
 #[tokio::test]
+async fn displaymotion_keeps_the_screen_column_past_the_showbreak_marker() {
+    // A continuation row opens with the `'showbreak'` marker, so its text starts that
+    // many cells in. `j`/`k` keep the cursor's SCREEN column: from screen column 5 on
+    // the first row, the second row's screen column 5 is its text offset 3. Rows of
+    // the 200-cell line: 80, then `> ` + 78, then `> ` + 42 (text cols 0/80/158).
+    let body = format!("{}\nsecond\n", "a".repeat(200));
+    let (rpc, _incoming) = wrapped("dmosbr", &body).await;
+    feed(&rpc, ":set displaymotion<CR>:set showbreak=>\\ <CR>gg05l");
+    feed(&rpc, "j");
+    assert_eq!(cursor(&rpc).await, (1, 83), "j → row 2, screen col 5");
+    feed(&rpc, "j");
+    assert_eq!(cursor(&rpc).await, (1, 161), "j → row 3, screen col 5");
+    feed(&rpc, "k");
+    assert_eq!(cursor(&rpc).await, (1, 83), "k → row 2, screen col 5");
+    feed(&rpc, "k");
+    assert_eq!(cursor(&rpc).await, (1, 5), "k → row 1, screen col 5");
+
+    // Screen column 0 sits on the marker of a continuation row: the cursor lands on
+    // the row's first text cell, but the column it wants is still 0, so climbing
+    // back to the first row returns it to column 0.
+    feed(&rpc, "0j");
+    assert_eq!(
+        cursor(&rpc).await,
+        (1, 80),
+        "j from col 0 → row 2's first text"
+    );
+    feed(&rpc, "j");
+    assert_eq!(cursor(&rpc).await, (1, 158), "j → row 3's first text");
+    feed(&rpc, "kk");
+    assert_eq!(cursor(&rpc).await, (1, 0), "back on row 1 at screen col 0");
+
+    // From a continuation row onto the next buffer line's first row: screen col 7
+    // on row 3 (text offset 5) is column 7 there.
+    feed(&rpc, "gg0jj5l");
+    assert_eq!(cursor(&rpc).await, (1, 163));
+    feed(&rpc, "j");
+    assert_eq!(
+        cursor(&rpc).await,
+        (2, 5),
+        "`second` is 6 wide: col 7 clamps to 5"
+    );
+    feed(&rpc, "k");
+    assert_eq!(cursor(&rpc).await, (1, 163), "k → row 3, screen col 7");
+}
+
+#[tokio::test]
 async fn displaymotion_keeps_counts_and_operators_on_buffer_lines() {
     // A count stays a buffer-line count (so a `relativenumber` jump lands where the
     // gutter says), and an operator keeps `j`/`k` linewise.

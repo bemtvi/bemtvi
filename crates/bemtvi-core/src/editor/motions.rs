@@ -851,10 +851,12 @@ impl Editor {
         self.buffer().line_wrap_rows(line, tab, width, wo)
     }
 
-    /// The display column a display-row move wants within the row it lands on: the
+    /// The screen column a display-row move wants within the row it lands on: the
     /// remembered `curswant` (`desired_col`, kept across vertical moves so a short
-    /// row doesn't lose it) less the start column of the cursor's wrap row. A
-    /// `$`-sticky cursor wants its row's end.
+    /// row doesn't lose it) less the start column of the cursor's wrap row, plus the
+    /// `'breakindent'`/`'showbreak'` prefix that row draws before its text — so the
+    /// cursor keeps its column on screen, not within the row's text. A `$`-sticky
+    /// cursor wants its row's end.
     pub(crate) fn display_want(&self) -> usize {
         let segs = self.display_segs(self.cursor.line);
         let seg = segs
@@ -879,13 +881,30 @@ impl Editor {
         } else {
             self.desired_col
         };
-        col.saturating_sub(start)
+        // `desired_col` may sit up to the prefix width left of `start` (see
+        // `display_landing_in`), so the prefix is added before `start` comes off.
+        (col + self.row_prefix(self.cursor.line, seg)).saturating_sub(start)
     }
 
-    /// Where a display-row move lands on wrap row `seg` of `line`, wanting display
-    /// column `want` ([`display_want`](Self::display_want)): that row's start column
-    /// plus `want`, clamped to the row's own extent so it doesn't spill into the next
-    /// row's content, remembering the unclamped column for the next move.
+    /// The cells wrap row `seg` of `line` draws before its text: none on a line's
+    /// first row, the `'breakindent'`/`'showbreak'` continuation prefix on the rest.
+    fn row_prefix(&self, line: usize, seg: usize) -> usize {
+        if seg == 0 {
+            return 0;
+        }
+        let wo = self.windows.cur().options.wrap_opts();
+        self.buffer()
+            .line_cont_indent(line, self.tabstop(), self.text_width(), wo)
+    }
+
+    /// Where a display-row move lands on wrap row `seg` of `line`, wanting screen
+    /// column `want` ([`display_want`](Self::display_want)) within the row: past the
+    /// row's continuation prefix, that row's start column plus what is left of
+    /// `want`, clamped to the row's own extent so it doesn't spill into the next
+    /// row's content. A `want` inside the prefix (the marker's cells) lands on the
+    /// row's first text cell. The unclamped column is remembered for the next move
+    /// as `start + want - prefix`, which for a `want` inside the prefix lies left of
+    /// the row's start, so the next move still wants the same screen column.
     pub(crate) fn display_landing(&self, line: usize, seg: usize, want: usize) -> MotionResult {
         self.display_landing_in(line, &self.display_segs(line), seg, want)
     }
@@ -902,8 +921,11 @@ impl Editor {
         let text = buf.line_cow(line);
         let start_col = segs.get(seg).map_or(0, |s| s.start_col);
         let next_start = segs.get(seg + 1).map_or(usize::MAX, |s| s.start_col);
-        let screen_col =
-            (start_col.saturating_add(want)).min(next_start.saturating_sub(1).max(start_col));
+        let prefix = self.row_prefix(line, seg);
+        let desired = start_col.saturating_add(want).saturating_sub(prefix);
+        let screen_col = desired
+            .max(start_col)
+            .min(next_start.saturating_sub(1).max(start_col));
         // Walked from the row's own start (its start byte sits at its text column).
         let seg_start = segs.get(seg).map_or(0, |s| s.start_byte);
         let byte = unicode::floor_grapheme(
@@ -913,9 +935,7 @@ impl Editor {
         MotionResult {
             target: buf.line_start(line) + byte,
             kind: MotionKind::Inclusive,
-            axis: MoveAxis::DisplayKeep {
-                desired: start_col.saturating_add(want),
-            },
+            axis: MoveAxis::DisplayKeep { desired },
         }
     }
 

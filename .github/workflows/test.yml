@@ -97,8 +97,12 @@ jobs:
       - name: Install pandoc
         run: |
           url="https://github.com/jgm/pandoc/releases/download/${PANDOC_VERSION}/pandoc-${PANDOC_VERSION}-linux-amd64.tar.gz"
-          curl -sSL "$url" | tar -xz --strip-components=1 --directory=/usr/local
-          pandoc --version | head -1
+          # The runner user can't write /usr/local: unpack under the job's temp dir.
+          dir="$RUNNER_TEMP/pandoc"
+          mkdir -p "$dir"
+          curl -sSL "$url" | tar -xz --strip-components=1 --directory="$dir"
+          echo "$dir/bin" >> "$GITHUB_PATH"
+          "$dir/bin/pandoc" --version | head -1
 
       # crates/bemtvi-lua/runtime/doc/ is generated from the book and committed (the
       # binary embeds it). Regenerate it; any difference means a book page changed

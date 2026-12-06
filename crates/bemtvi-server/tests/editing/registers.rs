@@ -390,6 +390,49 @@ async fn ctrl_r_ctrl_w_inserts_word_under_cursor_in_command_line() {
 }
 
 #[tokio::test]
+async fn ctrl_r_ctrl_w_lands_without_waiting_for_another_key() {
+    // The word is in the line as soon as `<C-w>` is typed. It used to be held for a
+    // possible `<C-w><C-w>` dock chord, so it showed only once another key came, and a
+    // mapped key like `<CR>` ran before it and was lost.
+    let (rpc, mut incoming) = start(None).await;
+    feed(&rpc, "ifoo bar<Esc>0");
+    let map = redraw_after(&rpc, &mut incoming, ":<C-r><C-w>").await;
+    assert_eq!(field(&map, "cmdline").and_then(Value::as_str), Some("foo"));
+    feed(&rpc, "<Esc>");
+    // The same in Insert mode.
+    feed(&rpc, "0i<C-r><C-w>");
+    assert_eq!(lines(&rpc).await, vec!["foofoo bar"]);
+}
+
+#[tokio::test]
+async fn ctrl_r_dot_inserts_the_previous_insert() {
+    // `".` is the last *finished* insert: `<C-r>.` in a new insert repeats it rather
+    // than the text being typed now. `".p` reads the same register.
+    let (rpc, _i) = start(None).await;
+    feed(&rpc, "ihi<Esc>A <C-r>.<Esc>");
+    assert_eq!(lines(&rpc).await, vec!["hi hi"]);
+    feed(&rpc, "o<Esc>\".p");
+    assert_eq!(
+        lines(&rpc).await,
+        vec!["hi hi", " hi"],
+        "\".p puts the last insert"
+    );
+}
+
+#[tokio::test]
+async fn ctrl_r_ctrl_r_inserts_the_register() {
+    // vim's `<C-r><C-r>{reg}` (and `<C-o>`/`<C-p>`) insert the register too.
+    let (rpc, mut incoming) = start(None).await;
+    feed(&rpc, "ifoo<Esc>\"ayiw");
+    feed(&rpc, "A <C-r><C-r>a<Esc>");
+    assert_eq!(lines(&rpc).await, vec!["foo foo"]);
+    feed(&rpc, "A <C-r><C-o>a<Esc>");
+    assert_eq!(lines(&rpc).await, vec!["foo foo foo"]);
+    let map = redraw_after(&rpc, &mut incoming, ":<C-r><C-r>a").await;
+    assert_eq!(field(&map, "cmdline").and_then(Value::as_str), Some("foo"));
+}
+
+#[tokio::test]
 async fn ctrl_r_ctrl_w_in_search_finds_word_under_cursor() {
     let (rpc, _incoming) = start(None).await;
     feed(&rpc, "ifoo bar foo<Esc>");

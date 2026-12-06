@@ -19,6 +19,43 @@ async fn ex_delete_bare_removes_the_current_line() {
 }
 
 #[tokio::test]
+async fn ex_delete_fills_the_unnamed_register() {
+    // Like `dd`: the deleted lines can be put back.
+    let (rpc, _i) = start(None).await;
+    feed(&rpc, "iaaa<CR>bbb<CR>ccc<Esc>gg");
+    feed(&rpc, ":1d<CR>p");
+    assert_eq!(lines(&rpc).await, vec!["bbb", "aaa", "ccc"]);
+}
+
+#[tokio::test]
+async fn ex_delete_into_a_named_register() {
+    let (rpc, _i) = start(None).await;
+    feed(&rpc, "iaaa<CR>bbb<CR>ccc<Esc>");
+    feed(&rpc, ":2d x<CR>G\"xp");
+    assert_eq!(lines(&rpc).await, vec!["aaa", "ccc", "bbb"]);
+}
+
+#[tokio::test]
+async fn ex_delete_count_takes_lines_from_the_last_line_of_the_range() {
+    // `:[range]d {count}` deletes {count} lines starting at the range's last line.
+    let (rpc, _i) = start(None).await;
+    feed(&rpc, "i1<CR>2<CR>3<CR>4<CR>5<Esc>");
+    feed(&rpc, ":2d 2<CR>");
+    assert_eq!(lines(&rpc).await, vec!["1", "4", "5"]);
+    feed(&rpc, ":1d a 2<CR>G\"ap");
+    assert_eq!(lines(&rpc).await, vec!["5", "1", "4"]);
+}
+
+#[tokio::test]
+async fn ex_delete_rejects_trailing_junk() {
+    let (rpc, mut incoming) = start(None).await;
+    feed(&rpc, "iaaa<CR>bbb<Esc>");
+    let map = redraw_after(&rpc, &mut incoming, ":1d x y<CR>").await;
+    assert!(message(&map).contains("E488"), "got {:?}", message(&map));
+    assert_eq!(lines(&rpc).await, vec!["aaa", "bbb"]);
+}
+
+#[tokio::test]
 async fn global_deletes_every_matching_line() {
     let (rpc, _i) = start(None).await;
     feed(&rpc, "ikeep<CR>drop me<CR>keep<CR>drop<CR>keep<Esc>");

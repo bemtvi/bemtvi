@@ -188,7 +188,7 @@ file-picker previewers, root detection, and VCS-status providers see the *projec
 (the divergence from VS Code's remote-extension-host model). A session opts into the
 daemon's config + plugins (and shada) with `--remote-config` — then the runtimepath is
 fetched over the wire and materialized into a local per-process cache; the browser, which
-has no local disk, is always remote-config. See [the edit-host split](edit-host-split.md).
+has no local disk, is always remote-config. See [the edit-host split](../book/src/manual/edit-host-split.md).
 
 Because the editor is local, a **dropped connection must not tear the session down** — the
 buffers, undo, cursor, windows, and Lua state all live on the local side and would be lost
@@ -526,7 +526,7 @@ The *steps* are not vim's: an insert session commits a node at each word end, li
 break, typing/deleting switch, pause, or cursor move (`Editor::before_typed_edit` in
 `editor/undo.rs`), while a paste, a mapping's output and a replay stay one node. The
 server brackets mapping output with `begin_undo_atomic`/`end_undo_atomic`, since only
-it knows which keys a mapping produced. See [Undo steps](features/undo.md).
+it knows which keys a mapping produced. See [Undo steps](../book/src/manual/undo.md).
 
 A modeless session (`'modeless'`, GUI and web only) adds no `Mode`. Every buffer
 *rests* in Insert instead of Normal (a live terminal in Terminal), and one settle
@@ -541,7 +541,7 @@ there rather than taught about the setting. The selection is Select mode with a 
 anchor and head of its own (`CaretSel`), and the key layout is a keymap layer the
 server matches in tries built as the Insert (or Select) maps with the `modeless` maps
 laid over them. The option is gated on `btv_ui_attach`'s `client` capability, so a
-terminal can't turn it on. See [Modeless editing](features/modeless.md).
+terminal can't turn it on. See [Modeless editing](../book/src/manual/modeless.md).
 
 ---
 
@@ -989,7 +989,8 @@ and their `highlights.scm` queries, parsed **in-process**:
   (a per-parse wall-clock budget; on expiry the last good tree is kept, costing
   one frame of stale highlights rather than a hang). It also drives treesitter
   *indentation* and *injections*, both of which need a synchronously-queryable tree.
-- **Installable grammars.** Grammars are not bundled; they load dynamically by
+- **Installable grammars.** Native builds bundle no grammars (the browser build ships a
+  few prebuilt ones, see the browser editor guide); they load dynamically by
   filetype from a data directory using tree-sitter's standard on-disk layout
   (`<data>/parser/<lang>.so`, `<data>/queries/<lang>/highlights.scm`), so any
   standard tree-sitter grammar + query set is drop-in usable.
@@ -1038,7 +1039,7 @@ state**, not a verb API:
   runtimepath `queries/` + `after/queries/` overlay, where a file carrying
   `;; extends` is added and one without it replaces. The two remaining deviations
   — extension ordering and the parenthesized `; inherits: (lang)` form — are in
-  [*Known approximations*](known-approximations.md).
+  [*Known approximations*](../book/src/reference/differences.md#approximations-and-missing-features).
 
 Injections are engine-native: the engine runs the resolved `injections` query
 over the live tree and parses each region with its child grammar, per-edit and
@@ -1271,7 +1272,7 @@ screen," and that is exactly the shape of these tests.
 
 **Not yet implemented (roadmap).** The big-ticket items below; the granular
 `vim.*` gaps and the silent approximations live in
-[*Known approximations & missing features*](known-approximations.md).
+[*Known approximations & missing features*](../book/src/reference/differences.md#approximations-and-missing-features).
 
 - **The native plugin system (`btv.*`)** — the headline extensibility item:
   server-owned UI surfaces (completion engine, fuzzy picker, statusline
@@ -1318,9 +1319,9 @@ screen," and that is exactly the shape of these tests.
   commits only `grammar.js` is generated in-process (an embedded QuickJS evaluates
   it and `tree-sitter-generate` writes the parser; `bemtvi_ts::generate`), and
   `:TSInstall lang@ref` builds a catalog grammar at a ref that `:TSUpdate` follows
-  (see [Installing treesitter grammars](features/treesitter-install.md)). The
+  (see [Installing treesitter grammars](../book/src/manual/treesitter-install.md)). The
   `:set`-driven highlight toggle has landed too. (The remaining `:TSInstall` edges
-  are tracked in [*Known approximations*](known-approximations.md).) Treesitter **injections**
+  are tracked in [*Known approximations*](../book/src/reference/differences.md#approximations-and-missing-features).) Treesitter **injections**
   have landed (engine-native, see
   [*Syntax highlighting*](#syntax-highlighting-treesitter)). Treesitter is the
   **native engine**; control is declarative buffer state (see
@@ -1332,7 +1333,7 @@ screen," and that is exactly the shape of these tests.
   Lua-driven indent has landed too, through the bounded compute sandbox rather
   than a parser API: `btv.indent.expr` sits below the tree-sitter verdict and
   above `smartindent`, and is one of the six
-  [*expression* surfaces](features/expressions.md).
+  [*expression* surfaces](../book/src/manual/expressions.md).
 - **Window-local options.** Multiple **windows** (splits, the layout tree,
   per-window view state, the `<C-w>` family, and the `nvim_win_*` RPC + Lua-read surface),
   **floating windows** (`nvim_open_win` with `relative`, the z-ordered overlay
@@ -1366,7 +1367,7 @@ screen," and that is exactly the shape of these tests.
   approximations* (a feature that looks whole but isn't) and the *loud gaps*
   (functions that raise `not implemented` rather than fake a value, per the
   no-silent-stubs rule) — in
-  [**Known approximations & missing features**](known-approximations.md). That
+  [**Known approximations & missing features**](../book/src/reference/differences.md#approximations-and-missing-features). That
   doc explains how to enumerate them straight from the code (`grep -rn
   'INCOMPLETE:'` for approximations, the `btv._notimpl` raises / runtime
   `btv._notimpl_hits` scoreboard for loud gaps) and lists the absent subsystems
@@ -1397,7 +1398,7 @@ screen," and that is exactly the shape of these tests.
   system clipboard `"+`/`"*`) and **marks** (buffer-local `a`–`z`, global file
   marks `A`–`Z`, the automatic special marks, `:marks`, and `'{mark}` ex-ranges)
   are both done, as are **keyboard macros** — on `<F2>`/`<F3>` rather than
-  vim's `q`/`@` (see `docs/features/macros.md`), recorded as key notation into an
+  vim's `q`/`@` (see [Keyboard macros](../book/src/manual/macros.md)), recorded as key notation into an
   ordinary register and replayed *through the keymap matcher*, so a macro over a
   Lua keymap re-fires it. What remains here is the `:map`-family ex-commands
   (intentionally postponed — keymaps are set via `vim.keymap.set` /

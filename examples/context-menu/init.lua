@@ -8,7 +8,7 @@
 -- The menu is built from groups: each buffer has an ordered list of group names
 -- (`btv.contextmenu.list(buf)`), each name refers to a group in
 -- `btv.contextmenu.groups`, and each group gives rows. See
--- docs/features/context-menu.md.
+-- book/src/manual/context-menu.md.
 
 -- 1. The menu. Right-click `banana` on line 1: the cursor moves there and a menu
 --    opens at the pointer. Click `Copy`: line 1 is on the clipboard. Select `quick`

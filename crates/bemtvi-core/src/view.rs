@@ -1070,7 +1070,10 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
     // every line shows. The scroll band (below) is rendered fold-unaware for now —
     // its geometry helpers don't yet skip folds — so only the settled frame folds.
     let collapsed = if w.options.foldenable {
-        w.folds.collapsed_regions(line_count)
+        // In Insert mode the folds around the cursor line show open (vim), so a `{{{`
+        // being typed doesn't fold away the text it's typed into.
+        let open_line = (w.focused && ed.mode.is_insert()).then_some(drawn_cursor.0);
+        w.folds.collapsed_regions_except(line_count, open_line)
     } else {
         Vec::new()
     };

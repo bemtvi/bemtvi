@@ -83,3 +83,36 @@ jobs:
             printf '::error::example spec failed: %s\n' "${failed[@]}"
             exit 1
           fi
+
+  help-docs:
+    name: the built-in help matches the book
+    runs-on: ubuntu-latest
+    env:
+      # The same pandoc the committed help was generated with: its output differs
+      # between versions, so a different one would fail the diff below.
+      PANDOC_VERSION: "3.14"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install pandoc
+        run: |
+          url="https://github.com/jgm/pandoc/releases/download/${PANDOC_VERSION}/pandoc-${PANDOC_VERSION}-linux-amd64.tar.gz"
+          curl -sSL "$url" | tar -xz --strip-components=1 --directory=/usr/local
+          pandoc --version | head -1
+
+      # crates/bemtvi-lua/runtime/doc/ is generated from the book and committed (the
+      # binary embeds it). Regenerate it; any difference means a book page changed
+      # without `python3 book/gen/vimdoc.py` being run and its output committed.
+      - name: Regenerate the help files
+        run: |
+          python3 book/gen/generate.py
+          python3 book/gen/vimdoc.py
+
+      - name: Check they are committed
+        run: |
+          if [ -n "$(git status --porcelain -- crates/bemtvi-lua/runtime/doc)" ]; then
+            git status --short -- crates/bemtvi-lua/runtime/doc
+            git diff --stat -- crates/bemtvi-lua/runtime/doc
+            echo "::error::the help files are out of date: run python3 book/gen/generate.py && python3 book/gen/vimdoc.py and commit crates/bemtvi-lua/runtime/doc"
+            exit 1
+          fi

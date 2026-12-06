@@ -380,6 +380,20 @@ impl Editor {
         self.snap_cursor();
     }
 
+    /// `<C-d>` / `<C-u>` with an optional count: a count sets how many lines this
+    /// window's half-page scrolls move from now on (vim's 'scroll'), and without one the
+    /// window's remembered amount, or half the window, is used.
+    pub(crate) fn scroll_half_count(&mut self, down: bool, count: Option<usize>) {
+        let win = self.windows.current;
+        if let Some(n) = count {
+            self.scroll_amounts.insert(win, n.max(1));
+        }
+        match self.scroll_amounts.get(&win).copied() {
+            Some(n) => self.scroll_by(if down { n as i64 } else { -(n as i64) }),
+            None => self.scroll_half(down),
+        }
+    }
+
     pub(crate) fn scroll_half(&mut self, down: bool) {
         let half = (self.text_height() / 2).max(1) as i64;
         self.scroll_by(if down { half } else { -half });

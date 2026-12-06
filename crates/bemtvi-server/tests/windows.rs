@@ -476,3 +476,69 @@ async fn window_and_buffer_setters_reject_unknown_handles() {
     req(&rpc, "nvim_set_current_win", vec![win]).await;
     req(&rpc, "nvim_set_current_tabpage", vec![Value::from(0u64)]).await;
 }
+
+/// `:new {file}` and `:vnew {file}` split and edit the file (vim's form; the GUI's
+/// `:newo` / `:vnewo` dialogs run them with the picked file). `:enew` takes no
+/// argument: one fails loud (E488) rather than being dropped.
+#[tokio::test]
+async fn new_and_vnew_take_a_file() {
+    let path = bemtvi_test_harness::write_temp("newfile", "txt", "inside\n");
+    let (rpc, mut incoming) = start().await;
+    feed(&rpc, &format!(":new {path}<CR>"));
+    assert_eq!(win_handles(&rpc).await.len(), 2, ":new split the window");
+    let name = exec_lua(&rpc, "return vim.api.nvim_buf_get_name(0)").await;
+    assert_eq!(name.as_str(), Some(path.as_str()), ":new edits the file");
+    let text = exec_lua(
+        &rpc,
+        "return vim.api.nvim_buf_get_lines(0, 0, -1, false)[1]",
+    )
+    .await;
+    assert_eq!(text.as_str(), Some("inside"));
+    feed(&rpc, ":only<CR>:vnew<CR>");
+    let name = exec_lua(&rpc, "return vim.api.nvim_buf_get_name(0)").await;
+    assert_eq!(
+        name.as_str(),
+        Some(""),
+        "a bare :vnew still opens an empty buffer"
+    );
+    feed(&rpc, &format!(":vnew {path}<CR>"));
+    let name = exec_lua(&rpc, "return vim.api.nvim_buf_get_name(0)").await;
+    assert_eq!(name.as_str(), Some(path.as_str()), ":vnew edits the file");
+    let map = bemtvi_test_harness::redraw_after(&rpc, &mut incoming, ":enew foo<CR>").await;
+    let msg = bemtvi_test_harness::message(&map);
+    assert!(msg.contains("E488"), "got {msg:?}");
+}
+
+/// `{N}<C-w>w` focuses window N (counting in layout order); `{N}<C-^>` edits buffer N.
+#[tokio::test]
+async fn counts_on_ctrl_w_w_and_ctrl_caret() {
+    let (rpc, _incoming) = start().await;
+    feed(&rpc, ":split<CR>:split<CR>");
+    let wins = win_handles(&rpc).await;
+    assert_eq!(wins.len(), 3);
+    feed(&rpc, "3<C-w>w");
+    let cur = exec_lua(&rpc, "return vim.api.nvim_get_current_win()")
+        .await
+        .as_u64()
+        .unwrap();
+    assert_eq!(cur, wins[2], "3<C-w>w focuses the third window");
+    feed(&rpc, "1<C-w>w");
+    let cur = exec_lua(&rpc, "return vim.api.nvim_get_current_win()")
+        .await
+        .as_u64()
+        .unwrap();
+    assert_eq!(cur, wins[0], "1<C-w>w focuses the first");
+
+    feed(&rpc, ":only<CR>ione<Esc>");
+    let first = exec_lua(&rpc, "return vim.api.nvim_get_current_buf()")
+        .await
+        .as_u64()
+        .unwrap();
+    feed(&rpc, ":enew<CR>itwo<Esc>:enew<CR>");
+    feed(&rpc, &format!("{first}<C-^>"));
+    let cur = exec_lua(&rpc, "return vim.api.nvim_get_current_buf()")
+        .await
+        .as_u64()
+        .unwrap();
+    assert_eq!(cur, first, "{first}<C-^> edits buffer {first}");
+}

@@ -148,3 +148,133 @@ btv.picker.source {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// bemtvi's own help is compiled into the binary, so a daemon session needs nothing
+/// from the remote disk for it: `:help 'scrolloff'` opens the built-in options page on
+/// its tag, and the `help` picker previews a built-in file (its `bemtvi://doc/` path is
+/// served from the binary, never fetched over the wire, where it would not exist).
+#[tokio::test]
+async fn builtin_help_and_its_preview_work_over_the_daemon() {
+    let dir = bemtvi_test_harness::temp_dir("daemon_help");
+    let fake = DaemonFs::default();
+    fake.set("/virtual/start.txt", "start\n");
+    let (rpc, mut incoming) = spawn_with_daemon(fake, "/virtual/start.txt", &dir, "", None).await;
+
+    exec_lua(&rpc, "btv.cmd(\"help 'scrolloff'\")").await;
+    let mut opened = false;
+    for _ in 0..200 {
+        let line = exec_lua(&rpc, "return btv.bo.filetype .. '|' .. btv.current_line()").await;
+        if line
+            .as_str()
+            .is_some_and(|s| s.starts_with("help|") && s.contains("*'scrolloff'*"))
+        {
+            opened = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        opened,
+        "`:help 'scrolloff'` must open the built-in options page on its tag"
+    );
+
+    exec_lua(&rpc, "btv.picker.open('help', { query = \"'scrolloff'\" })").await;
+    let lines = poll_preview_lines(&rpc, &mut incoming, |l| {
+        l.iter().any(|s| s.contains("*'scrolloff'*"))
+    })
+    .await;
+    assert!(
+        lines.iter().any(|s| s.contains("*'scrolloff'*")),
+        "the help picker must preview the built-in file, got {lines:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The latest preview pane in a menu redraw that satisfies `until`, as `(lines,
+/// highlights)`: each line's `[start, end, group, style_id]` spans.
+async fn poll_preview(
+    rpc: &Rpc,
+    incoming: &mut UnboundedReceiver<Incoming>,
+    until: impl Fn(&[String], &[Vec<Value>]) -> bool,
+) -> (Vec<String>, Vec<Vec<Value>>) {
+    let mut last = (Vec::new(), Vec::new());
+    for _ in 0..100 {
+        barrier(rpc).await;
+        if let Some(map) = drain_to_latest_redraw(incoming, |m| {
+            matches!(map_get(m, "menu"), Some(Value::Map(_)))
+        }) {
+            if let Some(Value::Map(menu)) = map_get(&map, "menu") {
+                if let Some(Value::Map(preview)) = map_get(menu, "preview") {
+                    let lines: Vec<String> = match map_get(preview, "lines") {
+                        Some(Value::Array(a)) => a
+                            .iter()
+                            .map(|v| v.as_str().unwrap_or("").to_string())
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    let hl: Vec<Vec<Value>> = match map_get(preview, "highlights") {
+                        Some(Value::Array(rows)) => rows
+                            .iter()
+                            .map(|r| r.as_array().cloned().unwrap_or_default())
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    if until(&lines, &hl) {
+                        return (lines, hl);
+                    }
+                    last = (lines, hl);
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    last
+}
+
+/// The built-in help marks inline code as ‹code› (`bemtvi_core::helpdoc`). The
+/// picker preview shows it as the help window does: the marks hidden, and a
+/// `markup.raw` span over the code, with no grammar needed for it.
+#[tokio::test]
+async fn the_help_preview_hides_inline_marks_and_styles_the_code() {
+    let dir = bemtvi_test_harness::temp_dir("daemon_help_marks");
+    let fake = DaemonFs::default();
+    fake.set("/virtual/start.txt", "start\n");
+    let (rpc, mut incoming) = spawn_with_daemon(fake, "/virtual/start.txt", &dir, "", None).await;
+
+    exec_lua(
+        &rpc,
+        "btv.picker.open('help', { query = 'linewise-and-charwise' })",
+    )
+    .await;
+    // The spans land a beat after the text (the preview's highlight is debounced).
+    let (lines, hl) = poll_preview(&rpc, &mut incoming, |l, hl| {
+        l.iter()
+            .position(|s| s.contains("`a are charwise"))
+            .is_some_and(|row| hl.get(row).is_some_and(|spans| !spans.is_empty()))
+    })
+    .await;
+    assert!(
+        lines.iter().all(|s| !s.contains('‹') && !s.contains('›')),
+        "no inline marks in the preview: {lines:?}"
+    );
+    let row = lines
+        .iter()
+        .position(|s| s.contains("`a are charwise"))
+        .unwrap_or_else(|| panic!("`a shown bare: {lines:?}"));
+    let col = lines[row][..lines[row].find("`a are").unwrap()]
+        .chars()
+        .count() as u64;
+    let covered = hl.get(row).into_iter().flatten().any(|span| {
+        let s = span.as_array().cloned().unwrap_or_default();
+        s.len() >= 3
+            && s[0].as_u64() == Some(col)
+            && s[1].as_u64() == Some(col + 2)
+            && s[2].as_str().is_some_and(|g| g.contains("markup.raw"))
+    });
+    assert!(
+        covered,
+        "a markup.raw span over `a at column {col}: {:?}",
+        hl.get(row)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

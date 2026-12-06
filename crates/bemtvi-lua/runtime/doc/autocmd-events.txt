@@ -1,0 +1,726 @@
+*autocmd-events.txt*                                        Autocommand events
+                        *autocmd-events* *autocmd.txt* *autocmd* *autocommand*
+
+==============================================================================
+Contents                                             *autocmd-events-contents*
+
+1. Hot-path events are synchronous           |hot-path-events-are-synchronous|
+2. What happens when a handler is async |what-happens-when-a-handler-is-async|
+3. Buffer lifecycle                                         |buffer-lifecycle|
+  - Plugins and the startup file                |plugins-and-the-startup-file|
+4. Writing                                            |autocmd-events-writing|
+5. Window & tab                                                   |window-tab|
+6. Mode                                                                 |mode|
+7. Editing & cursor                                           |editing-cursor|
+8. Mouse                                                |autocmd-events-mouse|
+9. LSP                                                                   |lsp|
+10. Treesitter                                                    |treesitter|
+11. Files & environment                                    |files-environment|
+12. Startup                                                          |startup|
+13. Quitting & exit                                            |quitting-exit|
+14. Plugins                                           |autocmd-events-plugins|
+15. User                                                                |user|
+16. Event aliases                                              |event-aliases|
+
+These are the events the bemtvi editor currently «emits». Register a handler for
+one with ‹btv.autocmd.create› (or ‹vim.api.nvim_create_autocmd›). The event name
+is matched exactly, and a handler's ‹callback› receives the event table ‹{ id,›
+‹event, match, buf, file, data }›.
+
+
+  «The list is the emitted set, not all of vim's events.» bemtvi fires events as
+  features come to need them. A handler registered for an event that isn't
+  emitted yet (e.g. ‹OptionSet›) is accepted but simply never fires — it does not
+  error. If you need one that's missing, it's a feature gap, not a config
+  mistake.
+Patterns support shell globs: a ‹pattern› such as ‹"*.rs"› (no ‹/›) matches a file
+event by the path tail, one containing a ‹/› matches the whole path, and ‹"*"› (or
+an omitted pattern) matches everything. A pattern with no glob metacharacter
+is an exact compare — so a ‹FileType rust› autocmd never glob-matches a path.
+
+
+==============================================================================
+1. Hot-path events are synchronous           *hot-path-events-are-synchronous*
+
+Events fall into two classes, and it decides whether your handler may be
+async.
+
+«Hot-path» events fire while the editor converges a single input tick — that is,
+on nearly every keypress:
+
+>
+    CursorMoved   CursorMovedI   TextChanged   TextChangedI   ModeChanged
+    InsertEnter   InsertLeave    BufEnter      BufLeave
+    WinEnter      WinLeave       WinScrolled   WinResized
+<
+
+Their handlers «must be synchronous». Returning a promise from one raises,
+naming the event and the file:line you registered it at. The editor will never
+wait for it, so returning one means expecting an ordering that cannot happen.
+
+This is not a ban on async ⟨work⟩ — only on handing back the promise. Start it
+and return nothing:
+
+>lua
+    -- WRONG: raises. Nothing awaits this.
+    btv.autocmd.create("CursorMoved", { callback = function()
+      return btv.lsp.buf.hover()
+    end })
+
+    -- Right: fire-and-forget, or defer with btv.schedule / btv.on_next_tick.
+    btv.autocmd.create("CursorMoved", { callback = function()
+      btv.lsp.buf.hover()
+    end })
+<
+
+Every «other» event is async-capable: a ‹callback› may return a promise
+(‹btv.promise›, or the result of an ‹btv.*› async call). A returned promise is
+never dropped — a rejection surfaces like any unhandled ‹btv.promise› rejection,
+named for the event that raised it.
+
+The split exists so the machinery below never touches the per-keypress path.
+
+
+==============================================================================
+2. What happens when a handler is async *what-happens-when-a-handler-is-async*
+
+Two guarantees, both reproducing for async what vim gets for free by being
+synchronous.
+
+«Late subscribers still get the event.» If a handler registers ⟨another⟩ handler
+for the same event while the first is still running, the newcomer receives
+that event too. This is what makes a lazily-loaded plugin work: ‹FileType› wakes
+the plugin, the plugin's ‹config› runs (possibly ‹btv.await›-ing), it registers
+its own ‹FileType› handler — and that handler still fires for the buffer that
+woke it. Nothing fires twice: delivery is filtered by registration order, not
+replayed wholesale.
+
+«Plugins loading late still get the startup file's events.» This is the same
+guarantee widened to the plugin-load boundary — see Plugins and the startup
+file |plugins-and-the-startup-file|.
+
+«The read sequence is ordered.» ‹BufReadPost› → ‹FileType› → ‹BufEnter› → ‹BufWinEnter›
+advances one stage at a time, each waiting for the previous stage's async
+handlers to finish. So a ‹BufReadPost› handler that detects the filetype
+asynchronously is reflected in the ‹FileType› that follows — you get one correct
+‹FileType›, not a wrong one followed by a correction. This is vim's order, and
+an async handler does not reorder it: ‹BufEnter› and ‹BufWinEnter› stay behind the
+read, however long it takes. ‹BufWritePre› (the write waits — see Writing
+|autocmd-events-writing|) and ‹QuitPre› / ‹ExitPre› / ‹VimLeavePre› (the exit waits
+— see Quitting & exit |quitting-exit|) are awaited the same way.
+
+«Handlers have a time budget: 500 ms by default.» It bounds how long the editor
+⟨waits⟩, never whether anything gets delivered — when it expires, the sequence
+advances and late subscribers are still served, so one slow handler cannot
+wedge a buffer half-initialised. Blowing it warns, naming the handler's
+file:line; finishing late warns again with the elapsed time. Raise it for a
+handler you know is slow:
+
+>lua
+    btv.autocmd.create("FileType", { timeout = 5000, callback = function() … end })
+<
+
+A handler that never settles at all never reports completion, so it stays
+listed in ‹btv.autocmd.pending()› — inspect with ‹:lua›
+‹print(vim.inspect(btv.autocmd.pending()))›. Warnings go to ‹:messages›.
+
+
+==============================================================================
+3. Buffer lifecycle                                         *buffer-lifecycle*
+
+  ---------------------------------------------------------------------------
+  Event       When it fires       Notes
+  ----------- ------------------- -------------------------------------------
+                                                                      *BufAdd*
+  ‹BufAdd›      A buffer is added   Fires with the ⟨added⟩ buffer as ‹<afile>› (‹buf›
+              to the buffer list  / ‹file›), so a ‹:badd› that never enters the
+              — before its        buffer still carries it. The startup buffer
+                                                                 *BufReadPost*
+              ‹BufReadPost› (a file never fires it (it is the baseline, like
+              open into a fresh   ‹WinNew›/‹TabNew› skip the initial window/tab);
+              buffer adds it,     only buffers created «after» startup do.
+              then reads it).     ‹BufCreate› is an accepted alias (see Event
+                                  aliases |event-aliases|).
+
+  ‹BufReadPost› A file-backed       Fires «once» per buffer (gated by the
+              buffer is first     "announced" set). Fires for «every» buffer
+              shown after reading that lands in a window, not only the
+              an existing file    focused one — so a session/workspace
+              from disk.          restore announces each restored file rather
+                                  than leaving background splits
+                                  uninitialised until you focus them. ‹buf› /
+                                  ‹file› set. ‹BufRead› is an accepted alias (see
+                                  Event aliases |event-aliases|). A handler
+                                  registered while the plugins were still
+                                  loading is «replayed» the reads that happened
+                                  before it — see Plugins and the startup
+                                  file |plugins-and-the-startup-file|.
+
+                                                                  *BufNewFile*
+  ‹BufNewFile›  A buffer is opened  ‹buf› / ‹file› set.
+              for a path with «no»
+              «file on disk» —
+              fires instead of
+              ‹BufReadPost›.
+
+                                                                    *FileType*
+  ‹FileType›    A buffer is first   ‹match› is the filetype (e.g. ‹"rust"›); ‹file›
+              announced «and»       is the path. Where ftplugins and
+              whenever its        ‹vim.lsp.enable› attach. On the first
+              filetype changes.   announce it is ordered behind ‹BufReadPost›'s
+                                  handlers, including async ones — see What
+                                  happens when a handler is async
+                                  |what-happens-when-a-handler-is-async|.
+
+                                                         *BufEnter* *BufLeave*
+  ‹BufEnter› /  A buffer becomes /  ‹buf› / ‹file› set. Hot-path, so handlers must
+  ‹BufLeave›    stops being the     be synchronous. ‹BufLeave› fires «before» the
+              current one         incoming buffer is read, ‹BufEnter› after: a
+              (including plain    switch is ‹BufLeave› → ‹BufReadPost› → ‹FileType›
+              switches with no    → ‹BufEnter›, so the outgoing buffer's
+              read), and ‹BufEnter› teardown always precedes the incoming one's
+              again on a «re-read»  setup. On a buffer's first announce
+              «of the buffer that»  ‹BufEnter› is ordered last, after ‹BufReadPost›
+              «is already current»  and ‹FileType› have settled. A reload fires
+              (‹:e!›) — a reload    no ‹BufLeave› — nothing was left. Restoring a
+              re-enters what it   session does «not» fire either for background
+              re-read.            windows — nothing became current there.
+
+                                                                 *BufWinEnter*
+  ‹BufWinEnter› A window ⟨displays⟩ a ‹buf› / ‹file› set. «Gated on a registered»
+              buffer it wasn't    «handler.» Fires «last» on a buffer's first
+              displaying — a      announce — after ‹BufReadPost›, ‹FileType› and
+              switch (‹:b›, ‹:e›), a  ‹BufEnter› have settled, async handlers
+              split onto a file,  included. The handler runs «with the window»
+              a window a          «that displayed as the current one» —
+              session/workspace   ‹btv.win.current()›, ‹btv.wo›, and the cursor
+              restore fills       reads all address it, including for a
+              (including          session/workspace restore filling
+              non-current ones    background windows. That context is the
+              the current-buffer  mirror one, not a focus change: the editor
+              events never        never moves your cursor to run a handler.
+              visit), and a       So a mutation that binds to "current" only
+              re-read of a        when it drains (‹btv.cmd›, feedkeys) «raises»
+              displayed buffer    while the two differ, naming the fire — run
+              (‹:e!›). Fires «per»    it outside, or use an explicit-handle API
+              «window», so opening  (‹btv.wo[win]›, ‹btv.bo[buf]›,
+              a buffer in a       ‹btv.win.set_cursor›). When the displaying
+              second window fires window ⟨is⟩ the focused one — everything you
+              again even though   type — nothing is locked. The window
+              it was already on   context covers the handler's «synchronous»
+              screen, and again   run: past an ‹await›, an async handler is
+              each time you       back in the ordinary context, so capture
+              switch back and     ‹local win = btv.win.current()› before the
+              forth. «Navigation»   first await and write through ‹btv.wo[win]›.
+              «never fires it»: a   Every window that displayed the buffer gets
+              tab switch, ‹<C-w>w›, its own fire, including ones that displayed
+              and a no-arg ‹:split› it while an async ‹BufReadPost› was still
+              (which inherits the settling; a window closed before that read
+              buffer it was split completes fires nothing.
+              off) display
+              nothing new.
+
+                                                                  *BufReadCmd*
+  ‹BufReadCmd›  A deferred open is  ‹match› / ‹file› is the path; ‹args.isdir› says
+              about to perform    whether it's a directory. «Gated on a»
+              its default read —  «registered handler.»
+              vim's "replace the
+              default read" hook.
+              A handler that
+              returns ‹true› «claims»
+              the read: it owns
+              filling the buffer
+              (e.g. the file
+              explorer listing a
+              directory) and the
+              default load is
+              skipped.
+
+                                                                   *BufDelete*
+  ‹BufDelete›   Just before a       ‹buf› / ‹file› set.
+              buffer is deleted
+              (‹:bdelete›), while
+              its state still
+              exists.
+  ---------------------------------------------------------------------------
+
+Ordering on opening a file is ‹BufAdd› → ‹BufReadPost› (or ‹BufNewFile› for a new
+path) → ‹FileType› → ‹BufEnter› → ‹BufWinEnter›, with ‹BufLeave› for the buffer being
+left ahead of the whole sequence; an async handler does not reorder it — see
+What happens when a handler is async |what-happens-when-a-handler-is-async|.
+Re-reading the current buffer (‹:e!›) fires the same sequence minus the ‹BufLeave›
+and the ‹BufAdd› (the bufnr is neither left nor new).
+
+
+Plugins and the startup file                    *plugins-and-the-startup-file*
+
+Plugins load «asynchronously». ‹btv.plugins› awaits a spec's directory before
+sourcing it, and a spec's ‹config› may ‹btv.await› on its own — so a plugin's
+‹config›, and every autocmd that config registers, lands several ticks into
+startup. The file you named on the command line has already been read by then.
+Painting before the plugins are up is deliberate: it is what makes ‹bemtvi›
+‹file.txt› open instantly.
+
+You do not have to work around it. Every first-announce event fired before the
+plugins were ready is «replayed» to the handlers that registered while they were
+loading, when ‹PluginsLoaded› fires:
+
+>
+    BufReadPost   -> the handlers that exist now (your init.lua's, the built-in
+    FileType         treesitter / LSP attach) — so the file colours immediately
+    BufEnter
+    VimEnter
+      <plugin configs run, registering their own BufReadPost / FileType handlers>
+    PluginsLoaded -> BufReadPost / FileType replayed to exactly those handlers
+<
+
+So a plugin registers a plain ‹BufReadPost› handler and sees the startup file,
+with the buffer and the match it was read with. There is no separate event to
+hook and no sweep of ‹btv.buf.list()› to write. Restored session windows are
+covered the same way.
+
+Three things worth knowing:
+
+- «Nothing fires twice.» Delivery is filtered by registration order, the same
+    watermark the async replay above uses. A handler registered ⟨before⟩ the
+    read — one from your ‹init.lua› — receives it on the read and is never
+    replayed to.
+- «Only ‹BufReadPost›, ‹BufNewFile› and ‹FileType› are replayed.» They fire once per
+    read and carry no pairing semantics, so re-delivering one is unambiguous.
+    ‹BufEnter› and ‹BufWinEnter› are not: they mean "became current" / "a window
+    displayed it", which may no longer be true by the time the plugins land,
+    and a ‹BufEnter› replayed without its ‹BufLeave› twin would misreport editor
+    state.
+- «The window is a startup one.» It closes at ‹PluginsLoaded› and never reopens,
+    so a handler registered later — by a lazy plugin, or by you at the ‹:›
+    prompt — gets the reads that follow it and nothing from before.
+
+
+==============================================================================
+4. Writing                                            *autocmd-events-writing*
+
+  ---------------------------------------------------------------------------
+  Event        When it fires                Notes
+  ------------ ---------------------------- ---------------------------------
+                                                                 *BufWritePre*
+  ‹BufWritePre›  «Before» the buffer is         ‹match› / ‹file› is the path;
+               serialized to disk, on ‹:w› /  glob-matchable (‹*.rs›). The buffer
+               ‹:wq› / ‹:x› / ‹:wall› / ‹:wqa›. A   is still ‹modified› here (it is
+               handler may mutate the       clean by ‹BufWritePost›). Firing
+               buffer (format-on-save, trim order is ‹Pre› → ⟨await handlers⟩ →
+               trailing whitespace) and the ⟨write⟩ → ‹Post›, locally and over
+               mutation is what gets        the daemon/web wire. For
+               written — vim's pre-write    ‹:wall›/‹:wqa› each buffer is made
+               contract. A handler may also current for its own ‹BufWritePre›
+               be «async»: return a promise   (vim's ‹aucmd_prepbuf›), so a
+               (e.g. an async LSP format)   mutating handler targets the
+               and the write «waits» for      right buffer; ‹:wqa› quits only
+               every handler to settle      once every write has committed. A
+               before serializing.          handler whose promise ⟨rejects⟩
+                                            does not block the write (a
+                                            failing formatter still saves).
+
+                                                                    *BufWrite*
+  ‹BufWrite›     Same point as ‹BufWritePre› —  An alias for ‹BufWritePre› (see
+               the bare-name spelling.      Event aliases |event-aliases|);
+                                            handlers on both spellings fire
+                                            once.
+
+                                                                *BufWritePost*
+  ‹BufWritePost› After a successful write.    The hook "reload affected tools"
+                                            plugins use.
+  ---------------------------------------------------------------------------
+
+
+==============================================================================
+5. Window & tab                                                   *window-tab*
+
+  ---------------------------------------------------------------------------
+  Event        When it fires
+  ------------ --------------------------------------------------------------
+                                                                      *WinNew*
+  ‹WinNew›       A new window is created.
+
+                                                         *WinEnter* *WinLeave*
+  ‹WinEnter› /   Focus moves to / away from a window.
+  ‹WinLeave›
+
+                                                                   *WinClosed*
+  ‹WinClosed›    A window is closed.
+
+                                                                  *WinResized*
+  ‹WinResized›   A window's rectangle changes (split/resize/layout change).
+
+                                                                 *WinScrolled*
+  ‹WinScrolled›  A window's viewport scrolls — ‹topline› (vertical) or ‹leftcol›
+               (horizontal) changes. ‹match› is the scrolled window's id; fires
+               per-window. «Gated on a registered handler» (high-frequency), so
+               it costs nothing when nothing listens.
+
+                                                                      *TabNew*
+  ‹TabNew›       A new tab page is created.
+
+                                                         *TabEnter* *TabLeave*
+  ‹TabEnter› /   The active tab changes.
+  ‹TabLeave›
+
+                                                                   *TabClosed*
+  ‹TabClosed›    A tab page is closed.
+  ---------------------------------------------------------------------------
+
+
+==============================================================================
+6. Mode                                                                 *mode*
+
+  ---------------------------------------------------------------------------
+  Event         When it fires
+  ------------- -------------------------------------------------------------
+                                                   *InsertEnter* *InsertLeave*
+  ‹InsertEnter› / The editor enters / leaves Insert (or Replace) mode.
+  ‹InsertLeave›
+
+                                                                 *ModeChanged*
+  ‹ModeChanged›   The reported ‹mode()› code changes. ‹match› is the transition
+                ‹old:new› (e.g. ‹"n:i"›, ‹"v:n"›); a handler's ‹pattern› glob-matches
+                it (‹"*:i"›, ‹"n:*"›, ‹"*:*"›). A Normal↔MultiCursor swap fires
+                ‹"n:m"› / ‹"m:n"› (MultiCursor reports its own ‹"m"›). «Gated on a»
+                «registered handler.»
+  ---------------------------------------------------------------------------
+
+
+==============================================================================
+7. Editing & cursor                                           *editing-cursor*
+
+These fire at high frequency, so they are «gated on a registered handler» — when
+no autocmd listens for them they cost nothing.
+
+  ----------------------------------------------------------------------------
+  Event          When it fires
+  -------------- -------------------------------------------------------------
+                                                                 *TextChanged*
+  ‹TextChanged›    The buffer's text changes in Normal mode (edit, paste, …).
+
+                                                                *TextChangedI*
+  ‹TextChangedI›   The buffer's text changes in Insert mode (per keystroke).
+
+                                                              *BufModifiedSet*
+  ‹BufModifiedSet› A buffer's ‹'modified'› flag flips: the first edit to a clean
+                 buffer, a write, an undo back to the saved text, ‹:set›
+                 ‹nomodified›. Fires for that buffer (‹buf› / ‹file›), current or
+                 not. «Gated on a registered handler.» This is the signal for a
+                 ‹[+]› indicator: unlike ‹TextChanged›, it fires the same way in a
+                 session that never leaves Insert (‹'modeless'›).
+
+                                                                 *CursorMoved*
+  ‹CursorMoved›    The cursor moves in Normal mode.
+
+                                                                *CursorMovedI*
+  ‹CursorMovedI›   The cursor moves in Insert mode.
+  ----------------------------------------------------------------------------
+
+
+==============================================================================
+8. Mouse                                                *autocmd-events-mouse*
+
+  ---------------------------------------------------------------------------
+  Event     When it fires              Notes
+  --------- -------------------------- --------------------------------------
+                                                                   *MenuPopup*
+  ‹MenuPopup› A right-click asks for the ‹buf› / ‹file› are the current buffer.
+            context menu: with         Read the click with ‹btv.getmousepos()›.
+            ‹'mousemodel'› set to        A mapped ‹<RightMouse>› replaces the
+            ‹popup_setpos› (the default) default, so it fires no ‹MenuPopup›, and
+            or ‹popup›, after the click  neither does ‹mousemodel=extend›. The
+            has done its default.      prelude's own handler opens the
+            Under ‹popup_setpos› that    context menu, in every session (see
+            means the caret has moved  The context menu |context-menu|). Add
+            to the click, unless the   rows with a group there, not by
+            click landed inside the    opening a menu from a handler of your
+            selection, which is kept.  own: only one menu shows at a time.
+  ---------------------------------------------------------------------------
+
+
+==============================================================================
+9. LSP                                                                   *lsp*
+
+  ---------------------------------------------------------------------------
+  Event       When it fires      Notes
+  ----------- ------------------ --------------------------------------------
+                                                                   *LspAttach*
+  ‹LspAttach›   A language server  ‹data = { client_id = … }›.
+              attaches to a
+              buffer.
+
+                                                                   *LspDetach*
+  ‹LspDetach›   A language server  ‹data = { client_id = … }›.
+              detaches from a
+              buffer.
+
+                                                                 *LspProgress*
+  ‹LspProgress› A server reports   The «pattern is the kind» (‹begin› / ‹report› /
+              on long-running    ‹end›), so ‹pattern = "end"› narrows to
+              work (‹$/progress›)  completions. ‹data = { client_id, token,›
+              — indexing,        ‹kind, title, message, percentage,›
+              loading a          ‹cancellable }›, with ‹nil› for a field the
+              workspace.         server didn't send. Read the settled state
+                                 with ‹btv.lsp.progress()› rather than
+                                 accumulating updates yourself.
+  ---------------------------------------------------------------------------
+
+
+==============================================================================
+10. Treesitter                                                    *treesitter*
+
+  ----------------------------------------------------------------------------
+  Event       When it fires   Notes
+  ----------- --------------- ------------------------------------------------
+                                                                 *TSInstalled*
+  ‹TSInstalled› A ‹:TSInstall› or The «pattern is the language». ‹data = { lang, ok,›
+              ‹:TSUpdate› of    ‹error }›, ‹error› being why when ‹ok› is false.
+              one language    Buffers repaint by themselves; this is for what
+              ended, built or a plugin paints from ‹btv.treesitter.highlight›.
+              failed.         Fires only in the editor that ran the install;
+                              ‹btv.treesitter.reload› has another look again.
+  ----------------------------------------------------------------------------
+
+
+==============================================================================
+11. Files & environment                                    *files-environment*
+
+  ---------------------------------------------------------------------------
+  Event                When it fires           Notes
+  -------------------- ----------------------- ------------------------------
+                                                            *FileChangedShell*
+  ‹FileChangedShell›     A loaded file changed   A handler may set
+                       on disk (the            ‹vim.v.fcs_choice› to ‹"reload"› /
+                       watch/‹checktime›         ‹"edit"› / ‹"ask"›.
+                       reconcile).
+
+                                                        *FileChangedShellPost*
+  ‹FileChangedShellPost› After the file-change
+                       reconcile completes.
+
+                                                                  *DirChanged*
+  ‹DirChanged›           The working directory   ‹file› is the new cwd; ‹match› is
+                       changes (‹:cd› / ‹:lcd› /   the scope.
+                       ‹:tcd›).
+
+                                                             *EncodingChanged*
+  ‹EncodingChanged›      The current buffer's    ‹match› is the new encoding
+                       ‹'fileencoding'› is       label (e.g. ‹"latin1"›); ‹buf› /
+                       changed in place (‹:set›  ‹file› set. «Reading» a file
+                       ‹fileencoding=…›).        (opening it, or an ‹:e ++enc=…›
+                                               reload) only (re)seeds the
+                                               baseline from the detected
+                                               encoding — that is not a
+                                               ⟨change⟩, so it fires nothing
+                                               (neovim, whose global ‹encoding›
+                                               is fixed, likewise fires
+                                               nothing on read). ‹FileEncoding›
+                                               is an accepted alias (see
+                                               Event aliases
+                                               |event-aliases|).
+
+                                                                 *ColorScheme*
+  ‹ColorScheme›          A colorscheme finishes  ‹match› is the colorscheme name.
+                       loading.                This is what colorscheme
+                                               plugins hook.
+
+                                                                 *FocusGained*
+  ‹FocusGained›          The client's window     Fires on a change only: a
+                       gains the focus.        client that repeats a report
+                                               runs no handler twice. A
+                                               terminal reports focus when it
+                                               supports focus reporting (most
+                                               do; the client turns it on), a
+                                               GUI or browser window as it is
+                                               activated. Hook it to pick up
+                                               what changed while the editor
+                                               was in the background: a
+                                               commit made in another
+                                               terminal, a file edited
+                                               elsewhere.
+
+                                                                   *FocusLost*
+  ‹FocusLost›            The client's window     Fires on a change only, like
+                       loses the focus.        ‹FocusGained›.
+
+                                                                   *OptionSet*
+  ‹OptionSet›            An option's value       ‹match› (the pattern) is the
+                       changed, however it was option's full name:
+                       set: ‹:set› / ‹:setlocal› / ‹btv.on("OptionSet", { pattern›
+                       ‹:setglobal›, a Lua write ‹= "fileformat" }, fn)›.
+                       (‹btv.o›, ‹btv.bo›, ‹btv.wo›, ‹args.data› is ‹{ name, old, new,›
+                       ‹btv.opt*›,               ‹scope, buf, win }›: ‹scope› is
+                       ‹btv.option.set›), a      ‹"global"› for a global option
+                       workspace override, or  or the global tier of a local
+                       the editor itself;      one, ‹"local"› for one buffer's
+                       plugin options          or window's value, which ‹buf› /
+                       (‹btv.option.define›)     ‹win› name. Fires on the next
+                       too.                    loop turn after the change,
+                                               only when the value really
+                                               moved (writing the value an
+                                               option already has fires
+                                               nothing), and not for options
+                                               set during startup, as in
+                                               neovim.
+  ---------------------------------------------------------------------------
+
+
+==============================================================================
+12. Startup                                                          *startup*
+
+  ---------------------------------------------------------------------------
+  Event    When it fires    Notes
+  -------- ---------------- -------------------------------------------------
+                                                                    *VimEnter*
+  ‹VimEnter› Once, after the  ‹vim.v.vim_did_enter› is ‹1› from this point on. The
+           editor has       built-in plugin manager's first-run prompt hooks
+           finished         it.
+           starting (config
+           sourced, first
+           frame imminent).
+
+                                                                     *UIEnter*
+  ‹UIEnter›  Each time a      ‹btv.ui.caps()› describes the client that just
+           client attaches  attached (‹keyboard_protocol› / ‹truecolor› / ‹osc52›)
+           its UI — after   and is refreshed immediately before this fires.
+           ‹VimEnter›, since  Hook it for setup that depends on what the
+           startup          terminal can do — notably a ‹<C-h>› / ‹<C-i>› / ‹<C-m>›
+           completes before / ‹<C-[>› mapping, which is only distinguishable
+           any client       from ‹<BS>› / ‹<Tab>› / ‹<CR>› / ‹<Esc>› under the kitty
+           connects.        keyboard protocol. Fires again on a daemon
+                            re-dial (a second attach), so a handler must be
+                            idempotent.
+  ---------------------------------------------------------------------------
+
+
+==============================================================================
+13. Quitting & exit                                            *quitting-exit*
+
+Fired when the editor is really leaving — a committed ‹:qa› / last-window ‹:q› /
+‹:wq› / ‹:x› / ‹:wqa› (‹!› skips only the modified-buffer ‹E37› guard, not these
+events). The three ‹*Pre› events are «awaited»: a handler may return a promise and
+the exit waits for every handler to settle before advancing, so an async
+flush/cleanup runs before the process leaves. They fire in order.
+
+  ---------------------------------------------------------------------------
+  Event       When it fires         Notes
+  ----------- --------------------- -----------------------------------------
+                                                                     *QuitPre*
+  ‹QuitPre›     First, once the quit  «Awaited.» A handler's returned promise
+              is committed (the ‹E37› holds the exit until it settles. Unlike
+              guard has passed or ‹!› neovim, ‹QuitPre› does not fire when ‹:q›
+              bypassed it).         merely closes one of several windows (the
+                                    editor keeps running) — only on the real
+                                    editor exit.
+
+                                                                     *ExitPre*
+  ‹ExitPre›     After ‹QuitPre› settles «Awaited.» The natural place for an async
+              — "the editor is      flush before quitting.
+              really leaving".
+
+                                                                 *VimLeavePre*
+  ‹VimLeavePre› After ‹ExitPre› settles «Awaited.» Modify anything you want
+              — the last hook       persisted from here.
+              before session state
+              (shada) is written.
+
+                                                                    *VimLeave*
+  ‹VimLeave›    After ‹VimLeavePre›     «Not» awaited (nothing remains to wait for)
+              settles, immediately  — a returned promise is tracked but the
+              before the editor     exit does not block on it. Post-cleanup
+              exits.                only.
+  ---------------------------------------------------------------------------
+
+A handler cannot ⟨cancel⟩ the quit (these events are advisory, as in neovim),
+and a handler whose promise ⟨rejects⟩ does not block the exit — a failing
+cleanup still lets the editor leave.
+
+
+==============================================================================
+14. Plugins                                           *autocmd-events-plugins*
+
+Fired by the built-in plugin manager (‹btv.plugins›). See Writing bemtvi plugins
+<https://bemtvi.github.io/bemtvi/plugins/authoring.html>.
+
+  ---------------------------------------------------------------------------
+  Event         When it fires          Notes
+  ------------- ---------------------- --------------------------------------
+                                                               *PluginsLoaded*
+  ‹PluginsLoaded› Once, after «every»      The "all my plugins are ready" hook —
+                «eager (non-lazy)»       run setup that depends on several
+                «plugin declared by»     eager plugins here. Fires once; a
+                «your config has fully»  plugin a later ‹:PluginSync› installs
+                «loaded and settled» —   still emits its own ‹PluginLoaded› but
+                its ‹plugin/› scripts    does not re-fire this. Lazy plugins
+                sourced and its ‹config› are «not» waited for. It is also the
+                run, an async ‹config›   point the startup announce window
+                awaited to completion. closes — see Plugins and the startup
+                Gated on ‹VimEnter›, so  file |plugins-and-the-startup-file|.
+                it never fires before
+                startup finishes.
+
+                                                                *PluginLoaded*
+  ‹PluginLoaded›  Each time «any one»      ‹match› (and ‹data.name›) is the plugin
+                «plugin» finishes        name, so ‹btv.on("PluginLoaded", {›
+                loading — eager at     ‹pattern = "my-plugin" }, …)› hooks just
+                startup, or lazy the   that plugin's load.
+                moment its
+                ‹cmd›/‹event›/‹ft›/‹keys›
+                trigger loads it.
+  ---------------------------------------------------------------------------
+
+To hook one named plugin, prefer «‹btv.plugins.on_loaded(name, fn)›» over
+subscribing to ‹PluginLoaded› yourself. The event only reports a load that
+happens ⟨later⟩, so the raw subscription silently never runs if that plugin
+turns out to be eager and already loaded; ‹on_loaded› runs ‹fn› immediately in
+that case and waits otherwise, so it fires exactly once either way:
+
+>lua
+    btv.plugins.on_loaded("bemtvi-lspconfig", function()
+      require("bemtvi-lspconfig").setup()
+    end)
+<
+
+
+==============================================================================
+15. User                                                                *user*
+
+‹User› is the freeform event namespace: any plugin (or bemtvi itself) fires one
+with ‹btv.autocmd.exec("User", { pattern = "MyEvent", data = … })›, and a
+handler subscribes by ‹pattern›. bemtvi fires ‹User DaemonStatusChanged› whenever
+a daemon session's connection phase changes (read the phase with
+‹btv.daemon.status()›).
+
+
+==============================================================================
+16. Event aliases                                              *event-aliases*
+
+A handful of neovim event names are aliases for another event. bemtvi honors
+these by «canonicalizing the alias to its real event at registration» — so a
+config that does ‹btv.autocmd.create("BufRead", …)› (muscle memory from neovim)
+behaves exactly as if it had used ‹"BufReadPost"›, and the callback's ‹event›
+field reports the canonical name. Aliases are accepted anywhere an event name
+is (‹create›, ‹exec›, ‹get›, ‹clear›).
+
+  ----------------------------
+  Alias        Canonical event
+  ------------ ---------------
+                                                                     *BufRead*
+  ‹BufRead›      ‹BufReadPost›
+  ‹BufWrite›     ‹BufWritePre›
+                                                                   *BufCreate*
+  ‹BufCreate›    ‹BufAdd›
+                                                                *FileEncoding*
+  ‹FileEncoding› ‹EncodingChanged›
+  ----------------------------
+
+Every alias's target event is one bemtvi actually emits — registering on an
+alias whose target never fired would be a silent no-op, so we don't add one
+until the target exists.
+
+Generated by panvimdoc <https://github.com/kdheepak/panvimdoc>
+
+bemtvi: inline-code=‹› bold=«» italic=⟨⟩
+vim:tw=78:ts=8:noet:ft=help:norl:

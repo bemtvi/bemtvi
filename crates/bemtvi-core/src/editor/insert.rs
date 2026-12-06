@@ -232,6 +232,12 @@ impl Editor {
         // (and before the soft-tab take below) — a non-register key cancels and
         // inserts nothing, matching vim.
         if self.awaiting_register {
+            // `<C-r><C-r>`, `<C-r><C-o>`, `<C-r><C-p>`: vim's ways of inserting the
+            // register more literally. bemtvi inserts register text as text either
+            // way, so the read just stays armed for the name that follows.
+            if is_literal_register_key(key) {
+                return;
+            }
             self.awaiting_register = false;
             if key.ctrl && key.code == KeyCode::Char('w') {
                 // `<C-r><C-w>`: the word under the cursor, not a named register.
@@ -408,6 +414,13 @@ impl Editor {
                 self.insert_repeat = 1;
                 self.insert_start = (self.cursor.line, self.cursor.col);
             }
+            // `i_<PageDown>` / `i_<PageUp>`: a page, like `<C-f>` / `<C-b>`, staying in
+            // Insert. Like the cursor keys above, a new insert starts where it lands.
+            KeyCode::PageDown | KeyCode::PageUp => {
+                self.scroll_page(key.code == KeyCode::PageDown);
+                self.insert_repeat = 1;
+                self.insert_start = (self.cursor.line, self.cursor.col);
+            }
             KeyCode::Delete => {
                 let len = self.line_len();
                 if self.cursor.col < len {
@@ -432,6 +445,13 @@ impl Editor {
             // top of this fn) names the register to pull in.
             KeyCode::Char('r') if key.ctrl => self.awaiting_register = true,
             KeyCode::Char('g') if key.ctrl && !key.alt => self.awaiting_ctrl_g = true,
+            // `i_CTRL-T` / `i_CTRL-D`: one 'shiftwidth' more / less indent on this line.
+            KeyCode::Char('t') if key.ctrl && !key.alt => {
+                self.for_each_cursor(|ed| ed.insert_shift(true));
+            }
+            KeyCode::Char('d') if key.ctrl && !key.alt => {
+                self.for_each_cursor(|ed| ed.insert_shift(false));
+            }
             // `i_CTRL-O`: drop to Normal for exactly one command, then resume Insert
             // here. Remember the insert flavour (Insert / Replace) to return to; the
             // resume happens in [`Editor::input`] once the one-shot command settles.
@@ -1176,4 +1196,41 @@ impl Editor {
 /// by a soft-tab unit and `<Tab>` fills with.
 fn is_blank(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b == b' ' || b == b'\t')
+}
+
+impl Editor {
+    /// `i_CTRL-T` (`right`) / `i_CTRL-D`: move the cursor line's indent to the next /
+    /// previous multiple of 'shiftwidth' (vim rounds in Insert mode), keeping the
+    /// cursor on the same text. Works on a blank line too, which `>>` leaves alone.
+    fn insert_shift(&mut self, right: bool) {
+        let line = self.cursor.line;
+        let opts = self.buffer().options;
+        let sw = opts.effective_shiftwidth().max(1);
+        let text = self.buffer().line(line);
+        let old_ws = text.len() - text.trim_start_matches([' ', '\t']).len();
+        let cur = indent_width(&text, opts.effective_tabstop());
+        let new = if right {
+            (cur / sw + 1) * sw
+        } else if cur.is_multiple_of(sw) {
+            cur.saturating_sub(sw)
+        } else {
+            cur / sw * sw
+        };
+        if new == cur {
+            return;
+        }
+        let new_ws = self.set_line_indent(line, new);
+        self.buffer_mut().modified = true;
+        self.cursor.col = if self.cursor.col >= old_ws {
+            self.cursor.col - old_ws + new_ws
+        } else {
+            new_ws
+        };
+    }
+}
+
+/// The second key of vim's `<C-r><C-r>`, `<C-r><C-o>` and `<C-r><C-p>`: a register
+/// read that sees one keeps waiting for the register name.
+pub(crate) fn is_literal_register_key(key: Key) -> bool {
+    key.ctrl && !key.alt && matches!(key.code, KeyCode::Char('r' | 'o' | 'p'))
 }

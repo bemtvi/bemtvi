@@ -1304,3 +1304,28 @@ async fn nvim_set_current_tabpage_switches_tabs() {
         "an invalid tab is refused by name, got {err:?}"
     );
 }
+
+/// `:tabnext {arg}` takes vim's targets: `N` is tab N, `+N` / `-N` are relative, `$` is
+/// the last. `:tabprevious N` steps back N; junk after either fails loud (E474).
+#[tokio::test]
+async fn tabnext_takes_relative_and_absolute_targets() {
+    let (rpc, mut incoming) = start().await;
+    feed(&rpc, ":tabnew<CR>:tabnew<CR>:tabnew<CR>:tabfirst<CR>");
+    let num = |rpc: &Rpc| {
+        let rpc = rpc.clone();
+        async move { handle(&req(&rpc, "nvim_tabpage_get_number", vec![Value::from(0u64)]).await) }
+    };
+    assert_eq!(num(&rpc).await, 1);
+    feed_sync(&rpc, ":tabnext +2<CR>").await;
+    assert_eq!(num(&rpc).await, 3, ":tabnext +2 moves two tabs on");
+    feed_sync(&rpc, ":tabnext -1<CR>").await;
+    assert_eq!(num(&rpc).await, 2, ":tabnext -1 moves one back");
+    feed_sync(&rpc, ":tabnext $<CR>").await;
+    assert_eq!(num(&rpc).await, 4, ":tabnext $ is the last tab");
+    feed_sync(&rpc, ":tabnext 1<CR>").await;
+    assert_eq!(num(&rpc).await, 1, ":tabnext 1 is the first tab");
+    let msg = message_after(&rpc, &mut incoming, ":tabnext x<CR>").await;
+    assert!(msg.contains("E474"), "got {msg:?}");
+    let msg = message_after(&rpc, &mut incoming, ":tabprevious y<CR>").await;
+    assert!(msg.contains("E474"), "got {msg:?}");
+}

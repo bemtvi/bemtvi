@@ -82,6 +82,13 @@ pub(crate) enum FoldCmd {
     Enable(Option<bool>), // zN(Some true) / zn(Some false) / zi(None: toggle)
     Next,                 // zj — move to the next fold's start
     Prev,                 // zk — move to the previous fold's end
+    OpenStart,            // [z — move to the start of the current open fold
+    OpenEnd,              // ]z — move to the end of the current open fold
+    ToggleRecursive,      // zA
+    Reduce,               // zr — 'foldlevel' + count
+    More,                 // zm — 'foldlevel' - count
+    Reapply(bool),        // zx (true: then reveal the cursor) / zX
+    DeleteRecursive,      // zD
 }
 
 /// A `<C-w>` window command: the second key after the `<C-w>` prefix, resolved by
@@ -292,6 +299,12 @@ fn fold_command(key: Key, pending: &PendingCommand, mode: Mode) -> Option<ParseS
         'o' => fold(Open),
         'c' => fold(Close),
         'a' => fold(Toggle),
+        'A' => fold(ToggleRecursive),
+        'r' => fold(Reduce),
+        'm' => fold(More),
+        'x' => fold(Reapply(true)),
+        'X' => fold(Reapply(false)),
+        'D' => fold(DeleteRecursive),
         'O' => fold(OpenRecursive),
         'C' => fold(CloseRecursive),
         'R' => fold(OpenAll),
@@ -608,6 +621,10 @@ pub(crate) enum Stage {
     /// Saw a lone `z`; the next key completes a viewport command (`zz`/`zt`/`zb`,
     /// `z.`/`z<CR>`/`z-`).
     ZPending,
+    /// Saw `[` (`false`) or `]` (`true`); the next key completes a bracket command
+    /// (`[z` / `]z`). The prelude's Lua maps (`[d`, `]e`, …) are matched before the
+    /// keys reach here.
+    BracketPending(bool),
     /// Saw `"`; the next key names the register for the coming yank/delete/paste.
     RegisterPending,
     /// Saw `<F2>` at a clean boundary with nothing recording; the next key names
@@ -719,6 +736,9 @@ enum ResolvedCommand {
     DoubledOperator(char),
     /// An operator awaiting a search motion (`d/`, `c?`): open the search prompt.
     OperatorSearch { op: char, dir: SearchDir },
+    /// `gn` (`true`) / `gN`: the next / previous match of the last search, as a
+    /// selection (Normal), an extension (Visual) or an operator's range.
+    SearchMatch(bool),
     /// A text object in operator-pending or visual mode (`diw`, `va(`, `dif`).
     /// Carries the raw object *key* (the char after `i`/`a`), not a resolved
     /// [`ObjectKind`]: the object is resolved at execution time by
@@ -796,7 +816,7 @@ fn is_macro_play_key(key: Key) -> bool {
     key.code == KeyCode::Function(3) && !key.ctrl && !key.alt && !key.shift
 }
 
-fn is_register_name(c: char) -> bool {
+pub(crate) fn is_register_name(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '"' | '%' | '/' | ':' | '.' | '+' | '*')
 }
 
@@ -1018,6 +1038,8 @@ fn g_continuations() -> Vec<CommandContinuation> {
         (",", "Newer change position"),
         ("*", "Search word forward (partial)"),
         ("#", "Search word backward (partial)"),
+        ("n", "Select next search match"),
+        ("N", "Select previous search match"),
     ]);
     out.push(CommandContinuation {
         key: "`".to_string(),
@@ -1209,6 +1231,11 @@ fn parse_step(mode: Mode, pending: &PendingCommand, key: Key) -> ParseStep {
     if let Stage::ReplacePending = pending.stage {
         return match key.as_char() {
             Some(c) => Complete(ResolvedCommand::Replace(c)),
+            // `r<CR>`: replace with a line break (Normal mode; Visual `r<CR>` is not
+            // supported and stays a no-op).
+            None if key.code == KeyCode::Enter && !key.ctrl && !mode.is_visual() => {
+                Complete(ResolvedCommand::Replace('\n'))
+            }
             None => Reset,
         };
     }
@@ -1274,6 +1301,16 @@ fn parse_step(mode: Mode, pending: &PendingCommand, key: Key) -> ParseStep {
                     }))
                 }
                 None => Reset,
+            };
+        }
+        Stage::BracketPending(forward) => {
+            return match key.as_char() {
+                Some('z') => Complete(ResolvedCommand::Normal(NormalCmd::Fold(if forward {
+                    FoldCmd::OpenEnd
+                } else {
+                    FoldCmd::OpenStart
+                }))),
+                _ => Reset,
             };
         }
         Stage::RegisterPending => {
@@ -1421,11 +1458,24 @@ fn parse_step(mode: Mode, pending: &PendingCommand, key: Key) -> ParseStep {
         return Prefix(next);
     }
 
+    // `[` / `]` prefix: `[z` / `]z` move to the start / end of the open fold around
+    // the cursor. Armed at a command boundary, like `z`.
+    if !gpending && pending.operator.is_none() {
+        if let Some(c @ ('[' | ']')) = key.as_char() {
+            let mut next = pending.clone();
+            next.stage = Stage::BracketPending(c == ']');
+            return Prefix(next);
+        }
+    }
+
     // `g` prefix: a lone `g` arms it; a second `g` is `gg`; `gt`/`gT` cycle tabs;
     // `` g` ``/`g'` jump to a mark *without* setting the jumplist.
     if gpending {
         match key.as_char() {
             Some('g') => return Complete(ResolvedCommand::Motion(Motion::GotoTop)),
+            // `gn` / `gN`: the next / previous match of the last search.
+            Some('n') => return Complete(ResolvedCommand::SearchMatch(true)),
+            Some('N') => return Complete(ResolvedCommand::SearchMatch(false)),
             // `gc` is the comment operator. In visual mode it toggles the selection
             // immediately; in normal mode it arms the operator (a motion / text
             // object follows, or a second `c` doubles it to the current line(s)).
@@ -1680,10 +1730,10 @@ fn parse_command(mode: Mode, pending: &PendingCommand, key: Key, gpending: bool)
         };
     }
 
-    // PageDown / PageUp default to a half-page scroll, like <C-d> / <C-u>.
+    // PageDown / PageUp scroll a full page, like <C-f> / <C-b> (vim's own aliases).
     match key.code {
-        KeyCode::PageDown => return Complete(RC::Normal(N::ScrollHalf(true))),
-        KeyCode::PageUp => return Complete(RC::Normal(N::ScrollHalf(false))),
+        KeyCode::PageDown => return Complete(RC::Normal(N::ScrollPage(true))),
+        KeyCode::PageUp => return Complete(RC::Normal(N::ScrollPage(false))),
         // `<Tab>` is `<C-i>` in a terminal: jump forward in the list (normal mode).
         KeyCode::Tab if mode == Mode::Normal && !key.shift => {
             return Complete(RC::Normal(N::JumpForward))
@@ -1929,6 +1979,8 @@ fn pending_hint(p: &PendingCommand) -> Option<CommandPending> {
         Stage::TextObjectPending(_) => ("Text object", text_object_continuations()),
         Stage::GPending => ("Go", g_continuations()),
         Stage::ZPending => ("Scroll / fold", z_continuations()),
+        Stage::BracketPending(false) => ("Back", conts(&[("z", "Start of the open fold")])),
+        Stage::BracketPending(true) => ("Forward", conts(&[("z", "End of the open fold")])),
         Stage::RegisterPending => ("Register", Vec::new()),
         Stage::MarkSetPending => ("Set mark", Vec::new()),
         Stage::RecordPending => ("Record macro", Vec::new()),
@@ -1983,6 +2035,8 @@ fn stage_trigger(stage: Stage) -> String {
         Stage::TextObjectPending(c) => c.to_string(),
         Stage::GPending => "g".to_string(),
         Stage::ZPending => "z".to_string(),
+        Stage::BracketPending(false) => "[".to_string(),
+        Stage::BracketPending(true) => "]".to_string(),
         Stage::RegisterPending => "\"".to_string(),
         Stage::MarkSetPending => "m".to_string(),
         Stage::RecordPending => "<F2>".to_string(),
@@ -2243,15 +2297,7 @@ impl Editor {
                 } else {
                     self.reset_pending();
                     if self.mode.is_visual() {
-                        // Leaving Visual mode stamps the `` `< `` / `` `> `` selection
-                        // marks (what `gv` and the angle-mark jumps read) before we
-                        // drop back to Normal. A placed multi-cursor set survives —
-                        // only the per-cursor selections collapse (a *second* `<Esc>`
-                        // in Normal then drops the cursors).
-                        self.record_visual_marks();
-                        self.clear_anchor_marks();
-                        self.mode = Mode::Normal;
-                        self.clamp_cursor();
+                        self.leave_visual();
                     } else {
                         // `<Esc>` in Normal collapses any placed multi-cursor set
                         // back to the primary.
@@ -2422,6 +2468,34 @@ impl Editor {
                 self.search_operator = Some(op);
                 self.enter_search(dir, count);
             }
+            ResolvedCommand::SearchMatch(forward) => match self.search_match_range(forward) {
+                Ok((lo, hi)) => {
+                    if self.pending.operator.is_some() {
+                        self.apply_text_object(lo, hi, false);
+                    } else if self.mode.is_visual() {
+                        // Extend the selection to the match's far end.
+                        let end = if forward {
+                            self.prev_grapheme_idx(hi.max(lo + 1))
+                        } else {
+                            lo
+                        };
+                        self.set_cursor_char(end);
+                        self.pending.stage = Stage::Start;
+                    } else {
+                        self.mode = Mode::Visual;
+                        self.set_visual_span(lo, hi);
+                        if !forward {
+                            // `gN` leaves the cursor at the match's start.
+                            std::mem::swap(&mut self.cursor, &mut self.visual_anchor);
+                        }
+                        self.reset_pending();
+                    }
+                }
+                Err(e) => {
+                    self.echo(e);
+                    self.reset_pending();
+                }
+            },
             ResolvedCommand::TextObject { ia, key } => {
                 let count = self.effective_count();
                 // Multi-cursor (Normal mode only): operate over the object at every
@@ -2509,7 +2583,13 @@ impl Editor {
         // The resize family honors a leading count (`3<C-w>+`); read it before
         // the pending state is cleared.
         let count = self.effective_count() as isize;
+        let raw = self.pending.count;
         self.reset_pending();
+        // `{N}<C-w>w` / `{N}<C-w>W`: focus window N rather than cycling.
+        if let (WindowCmd::FocusCycle(_), Some(n)) = (cmd, raw) {
+            self.focus_window_number(n);
+            return;
+        }
         self.run_window_cmd(cmd, count);
     }
 
@@ -2529,11 +2609,12 @@ impl Editor {
         match self.dock_chord {
             DockChord::Idle => {
                 // A key read as an argument is not a chord: the `<C-w>` of
-                // `<C-r><C-w>` (insert or command line) names what to insert, and a
-                // confirm dialog answers on one key. Holding it would leave the read
-                // armed for the *next* key, which then lands as its argument instead
-                // (`/<C-r><C-w><CR>` never submitted the search).
-                if grammar_owns_cw || !cw || self.awaiting_register || self.cmdline_reads_raw() {
+                // `<C-r><C-w>` (insert, terminal or command line) names what to insert,
+                // and a confirm dialog answers on one key. Holding it would leave the
+                // read armed for the *next* key, which then lands as its argument
+                // instead (`/<C-r><C-w><CR>` never submitted the search).
+                let register_read = self.awaiting_register || self.terminal_awaiting_register;
+                if grammar_owns_cw || !cw || register_read || self.cmdline_reads_raw() {
                     return false;
                 }
                 // First `<C-w>` in a non-grammar mode: hold it for the second.
@@ -2822,6 +2903,17 @@ impl Editor {
     /// Apply a terminal single-key command. Each arm is the old `handle_normal_
     /// command` body verbatim; the dispatch is now on the typed [`NormalCmd`]
     /// rather than a re-matched raw key.
+    /// Leave Visual mode for Normal, as `<Esc>` and a second `v`/`V` do: stamp the
+    /// `` `< `` / `` `> `` selection marks (what `gv` and the angle-mark jumps read)
+    /// first. A placed multi-cursor set survives; only the per-cursor selections
+    /// collapse (a *second* `<Esc>` in Normal then drops the cursors).
+    pub(crate) fn leave_visual(&mut self) {
+        self.record_visual_marks();
+        self.clear_anchor_marks();
+        self.mode = Mode::Normal;
+        self.clamp_cursor();
+    }
+
     fn execute_normal(&mut self, cmd: NormalCmd) {
         let count = self.effective_count();
         // The delete/change family writes a register; a read-only target aborts
@@ -2920,13 +3012,18 @@ impl Editor {
             // Undo/redo edit the buffer (bumping `changedtick`) but are not the
             // dot-repeat target: mark the command non-repeatable so the recorder
             // discards it and `.` keeps replaying the change that preceded it.
+            // `{count}u` / `{count}<C-r>` step that many changes.
             NormalCmd::Undo => {
                 self.change_not_repeatable = true;
-                self.undo();
+                for _ in 0..count {
+                    self.undo();
+                }
             }
             NormalCmd::Redo => {
                 self.change_not_repeatable = true;
-                self.redo();
+                for _ in 0..count {
+                    self.redo();
+                }
             }
             // Like undo/redo, time travel edits the buffer but is not the dot-repeat
             // target — the recorder must discard it so `.` keeps replaying the change
@@ -2975,7 +3072,10 @@ impl Editor {
                 self.mode = Mode::Replace;
             }
             // From normal mode entering visual anchors the selection; from visual
-            // mode `v`/`V` only switch the selection's shape, leaving the anchor.
+            // mode the other key switches the selection's shape, leaving the anchor,
+            // and the same key leaves Visual as `<Esc>` does (vim's `v_v`).
+            NormalCmd::EnterVisual if self.mode == Mode::Visual => self.leave_visual(),
+            NormalCmd::EnterVisualLine if self.mode == Mode::VisualLine => self.leave_visual(),
             NormalCmd::EnterVisual => {
                 if !self.mode.is_visual() {
                     self.visual_anchor = self.cursor;
@@ -3023,8 +3123,12 @@ impl Editor {
             NormalCmd::SearchWord { dir, whole_word } => {
                 self.search_word_under_cursor(dir, whole_word, count)
             }
-            NormalCmd::ScrollHalf(down) => self.scroll_half(down),
-            NormalCmd::ScrollPage(down) => self.scroll_page(down),
+            NormalCmd::ScrollHalf(down) => self.scroll_half_count(down, self.pending.count),
+            NormalCmd::ScrollPage(down) => {
+                for _ in 0..count {
+                    self.scroll_page(down);
+                }
+            }
             NormalCmd::ScrollLine(down) => self.scroll_line(down, count),
             NormalCmd::ViewScroll {
                 place,
@@ -3034,7 +3138,11 @@ impl Editor {
             NormalCmd::Fold(fc) => self.execute_fold(fc, count),
             NormalCmd::JumpBack => self.jump_back(count),
             NormalCmd::JumpForward => self.jump_forward(count),
-            NormalCmd::AltBuffer => self.goto_alternate(),
+            // `{N}<C-^>` edits buffer N; plain `<C-^>` the alternate.
+            NormalCmd::AltBuffer => match self.pending.count {
+                Some(n) => self.goto_buffer_number(n),
+                None => self.goto_alternate(),
+            },
             NormalCmd::TabNext(n) => self.goto_tab_next(n),
             NormalCmd::TabPrev(n) => self.goto_tab_prev(n),
             NormalCmd::ChangeOlder => self.change_older(count),

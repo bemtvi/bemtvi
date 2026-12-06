@@ -4096,6 +4096,67 @@ pub(crate) fn install_runtime_api(
             Ok(())
         })?,
     )?;
+    // `btv._builtin_doc(name)` -> the text of the built-in help file `name`
+    // (`"options.txt"`, or `"tags"` for their tag index), or nil. The book's
+    // pages as vim help, compiled into the binary (`crate::builtin_docs`); `btv.help`
+    // merges them into its index under the virtual `bemtvi://doc/` directory.
+    btv.set(
+        "_builtin_doc",
+        lua.create_function(|lua, name: String| {
+            crate::builtin_docs::get(&name)
+                .map(|text| lua.create_string(text))
+                .transpose()
+        })?,
+    )?;
+    // `btv._help_inline_marks(lines, code)` -> `lines, spans` for a help file that
+    // declares inline-style marks (`bemtvi: inline-code=‹› …`), or nil for one that
+    // doesn't. `lines` is the file's displayed lines, `code` the set of 0-based rows
+    // inside a code example (left alone). The returned lines have the marks hidden
+    // and the declaration blanked; `spans` maps a 0-based row to its
+    // `{ s, e, style }` list (1-based inclusive byte columns, style `"code"` /
+    // `"bold"` / `"italic"`). The rules are `bemtvi_core::helpdoc`'s, shared with
+    // the picker's preview pane, so the two show a help file alike.
+    btv.set(
+        "_help_inline_marks",
+        lua.create_function(|lua, (lines, code): (Vec<String>, Option<mlua::Table>)| {
+            let mut lines = lines;
+            let mut code_rows = vec![false; lines.len()];
+            if let Some(code) = code {
+                for pair in code.pairs::<i64, bool>() {
+                    let (row, on) = pair?;
+                    if let Some(slot) = usize::try_from(row).ok().and_then(|r| code_rows.get_mut(r))
+                    {
+                        *slot = on;
+                    }
+                }
+            }
+            let Some(spans) = bemtvi_core::helpdoc::strip_inline_marks(&mut lines, &code_rows)
+            else {
+                return Ok((mlua::Value::Nil, mlua::Value::Nil));
+            };
+            let by_row = lua.create_table()?;
+            for sp in spans {
+                let row: mlua::Table = match by_row.get::<Option<mlua::Table>>(sp.line)? {
+                    Some(t) => t,
+                    None => {
+                        let t = lua.create_table()?;
+                        by_row.set(sp.line, t.clone())?;
+                        t
+                    }
+                };
+                let entry = lua.create_sequence_from([
+                    mlua::Value::Integer((sp.start_byte + 1) as mlua::Integer),
+                    mlua::Value::Integer(sp.end_byte as mlua::Integer),
+                    mlua::Value::String(lua.create_string(sp.style.name())?),
+                ])?;
+                row.raw_push(entry)?;
+            }
+            Ok((
+                mlua::Value::Table(lua.create_sequence_from(lines)?),
+                mlua::Value::Table(by_row),
+            ))
+        })?,
+    )?;
     // `btv._options_catalog`: the documented option catalog (an array of
     // `{ name, abbrev, kind, scope, doc }` tables). Populated by the server at
     // startup from core's single source of truth

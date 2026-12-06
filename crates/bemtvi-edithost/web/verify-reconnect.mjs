@@ -159,6 +159,32 @@ try {
   }
   check("write: a :w after the reconnect crosses the new wire to the daemon's disk", onDisk.includes("saved after reconnect"), `disk=${JSON.stringify(onDisk)}`);
 
+  // ── 5. `:disconnect` drops the link on purpose and it STAYS down (no auto-retry) ─────────
+  await page.evaluate(() => window.__bemtvi.feed(":disconnect"));
+  await page.evaluate(() => window.__bemtvi.feed("<CR>"));
+  const down = await untilStatus(page, "disconnected");
+  check(":disconnect: the link parks disconnected", down === "disconnected", `status=${down}`);
+  await sleep(1500); // past the supervisor's first backoff (500 ms): it must not re-dial
+  const stillDown = await status(page);
+  check(":disconnect: the supervisor does not re-dial on its own", stillDown === "disconnected", `status=${stillDown}`);
+  const kept = await page.evaluate(() => window.__bemtvi.lines());
+  check(":disconnect: the local buffer is kept", kept.includes("saved after reconnect"), `lines=${JSON.stringify(kept)}`);
+
+  // ── 6. `:reconnect` brings it back, and the wire works again ───────────────────────────
+  await page.evaluate(() => window.__bemtvi.feed(":reconnect"));
+  await page.evaluate(() => window.__bemtvi.feed("<CR>"));
+  const up = await untilStatus(page, "connected");
+  check(":reconnect: the link comes back connected", up === "connected", `status=${up}`);
+  await page.evaluate(() => window.__bemtvi.feed("Goafter :reconnect<Esc>"));
+  await page.evaluate(() => window.__bemtvi.feed(":w"));
+  await page.evaluate(() => window.__bemtvi.feed("<CR>"));
+  for (let i = 0; i < 80; i++) {
+    onDisk = (await import("node:fs")).readFileSync(file, "utf8");
+    if (onDisk.includes("after :reconnect")) break;
+    await sleep(40);
+  }
+  check(":reconnect: a :w after it lands on the daemon's disk", onDisk.includes("after :reconnect"), `disk=${JSON.stringify(onDisk)}`);
+
   await browser.close();
 } catch (e) {
   console.error("verify-reconnect error:", e);
@@ -169,6 +195,6 @@ try {
 }
 
 console.log(failures === 0
-  ? "\nALL PASS — the browser edit-host auto-reconnects a dropped daemon link and re-syncs its seams"
+  ? "\nALL PASS — the browser edit-host auto-reconnects a dropped daemon link, re-syncs its seams, and obeys :disconnect / :reconnect"
   : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

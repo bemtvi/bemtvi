@@ -13,19 +13,25 @@ behavior. There are a few `vim.*` aliases over the native `btv.*` API for conven
 
 ## How to read this book
 
-- **[Getting started](guide/getting-started.md)** — install or build bemtvi and
+- **[Getting started](guide/getting-started.md)**: install or build bemtvi and
   run it.
-- **[Configuration](guide/configuration.md)** — point bemtvi at your `init.lua`
+- **[Configuration](guide/configuration.md)**: point bemtvi at your `init.lua`
   and set options through `btv.*`.
-- **[Plugin Development](plugins/overview.md)** — the anatomy of an bemtvi plugin
+- **The user manual**: everything the editor does, by topic, from modes and
+  motions to the picker, LSP, docks and the browser editor.
+- **[Differences from vim and neovim](reference/differences.md)**: what works
+  differently on purpose, what bemtvi adds, and what is still missing. Read
+  this first if you come from vim.
+- **[Plugin Development](plugins/overview.md)**: the anatomy of a bemtvi plugin
   and a worked example.
-- **[btv.* API Reference](api/index.md)** — the public Lua API, **generated
-  directly from the prelude source** so it always matches the running editor.
-- **[Architecture](architecture/overview.md)** — the crate layout, client-server
+- **[btv.* API Reference](api/index.md)**: the public Lua API, generated
+  directly from the prelude source so it always matches the running editor.
+- **[Architecture](architecture/overview.md)**: the crate layout, client-server
   model, RPC and `View` protocols, the rope text model, and the Lua bridge.
 
-This book is itself generated from the repository: the narrative chapters and
-the long-form architecture and plugin-authoring docs come from
+The manual and the reference are written in
+[`book/src/`](https://github.com/bemtvi/bemtvi/tree/main/book/src). The plugin
+and architecture chapters come from
 [`docs/`](https://github.com/bemtvi/bemtvi/tree/main/docs), and the API
 reference is extracted from
 [`crates/bemtvi-lua/src/prelude/`](https://github.com/bemtvi/bemtvi/tree/main/crates/bemtvi-lua/src/prelude).

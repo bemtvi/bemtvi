@@ -57,6 +57,7 @@ btv.test.describe("examples/telescope-parity", function()
       ["\\fi"] = "Pickers (builtin)",
       ["\\fk"] = "Keymaps",
       ["\\fm"] = "Marks",
+      ["\\fh"] = "Help tags",
       ["<C-/>"] = "Fuzzy find in current buffer",
       ["\\cx"] = "Diagnostics",
       ["\\cs"] = "LSP document symbols",
@@ -184,10 +185,14 @@ btv.test.describe("examples/telescope-parity", function()
     btv.test.expect(btv.picker._sources["files"].preview).to_be("file")
   end)
 
-  -- "Not ported — no native equivalent (documented so nothing fails silently):
-  --  <leader>fh help_tags"
-  btv.test.it("the un-ported help_tags map is genuinely absent", function(t)
+  -- `<leader>fh` is telescope's help_tags: bemtvi's own `help` source.
+  btv.test.it("\\fh lists the help topics", function(t)
     open(t)
-    btv.test.expect(nmaps(t)["\\fh"]).to_be(nil)
+    t:feed("\\fh")
+    local p = t:wait_for(function()
+      return btv._picker
+    end, { message = "\\fh opened no picker" })
+    btv.test.expect(p.source.name).to_be("help")
+    t:feed("<Esc>")
   end)
 end)

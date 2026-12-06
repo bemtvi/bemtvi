@@ -530,8 +530,8 @@ impl Editor {
             }
         }
 
-        // Viewport scrolling — exactly like vim: `<C-d>`/`<C-u>` half-page,
-        // `<C-f>`/`<C-b>` full-page, and PageDown/PageUp half-page. Matched on the
+        // Viewport scrolling — exactly like vim (and Helix): `<C-d>`/`<C-u>` half-page,
+        // `<C-f>`/`<C-b>` and PageDown/PageUp full-page. Matched on the
         // raw `code` (a ctrl key has no `as_char` past the filter below).
         if key.ctrl && !key.alt {
             match key.code {
@@ -543,8 +543,8 @@ impl Editor {
             }
         }
         match key.code {
-            KeyCode::PageDown => return self.helix_scroll(true, true),
-            KeyCode::PageUp => return self.helix_scroll(true, false),
+            KeyCode::PageDown => return self.helix_scroll(false, true),
+            KeyCode::PageUp => return self.helix_scroll(false, false),
             _ => {}
         }
 

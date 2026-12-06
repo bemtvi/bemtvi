@@ -1472,6 +1472,23 @@ impl Buffer {
     /// pushes the bytes elsewhere (the daemon save path snapshots them at command time
     /// and sends them over the wire; the browser writes via the File System Access API),
     /// paired with [`Buffer::mark_written`] once the write lands.
+    /// The on-disk bytes of lines `lo..=hi` alone (0-based), each line terminated,
+    /// in the buffer's `'fileformat'` and `'fileencoding'` — what `:[range]w` writes.
+    pub fn lines_save_bytes(&self, lo: usize, hi: usize) -> Result<Vec<u8>> {
+        use crate::options::FileFormat;
+        let hi = hi.min(self.line_count().saturating_sub(1));
+        let raw = self
+            .text
+            .slice(self.line_start(lo)..self.line_start(hi + 1))
+            .to_string();
+        let text = match self.options.fileformat {
+            FileFormat::Unix => raw,
+            FileFormat::Dos => raw.replace('\n', "\r\n"),
+            FileFormat::Mac => raw.replace('\n', "\r"),
+        };
+        crate::encoding::encode_from_str(&text, self.options.fileencoding, self.options.bomb)
+    }
+
     pub fn to_save_bytes(&self) -> Result<Vec<u8>> {
         use crate::options::FileFormat;
         let raw = self.save_text();
@@ -1490,6 +1507,14 @@ impl Buffer {
     /// false-positive on our own write, clear `[+]`, and bump `save_tick`. The daemon
     /// save path calls this on the ack — never optimistically at send time — so the
     /// saved-state reflects bytes that are actually on the remote.
+    /// Take `stat` as the new [`disk_changed`](Buffer::disk_changed) baseline without
+    /// touching the saved state: a partial `:[range]w` over the buffer's own file put
+    /// bytes there that the next `:w` must not mistake for an outside change.
+    pub fn restamp_disk(&mut self, stat: Option<FileStat>) {
+        self.disk = stat;
+        self.disk_drift = false;
+    }
+
     pub fn mark_written(&mut self, path: PathBuf, stat: Option<FileStat>) {
         self.disk = stat;
         self.disk_drift = false;

@@ -242,6 +242,39 @@ impl Editor {
         self.run_search(&pattern, dir, offset, count.max(1), op);
     }
 
+    /// The match of the last search pattern that `gn` (`forward`) / `gN` act on: the
+    /// one the cursor is in, else the next (previous) one, wrapping under
+    /// `'wrapscan'`. `E35` with no previous pattern, `E486` when nothing matches.
+    pub(crate) fn search_match_range(&self, forward: bool) -> Result<MatchRange, String> {
+        let Some((pattern, _, _)) = self.last_search.clone() else {
+            return Err("E35: No previous regular expression".to_string());
+        };
+        let re = self.compile_search_cached(&pattern)?;
+        let cur = self.cursor_char();
+        let line = self.cursor.line;
+        let base = self.buffer().line_start(line);
+        let text = self.buffer().line(line);
+        if let Some((s, e)) = re
+            .find_all(&text)
+            .into_iter()
+            .find(|&(s, e)| base + s <= cur && cur < (base + e).max(base + s + 1))
+        {
+            return Ok((base + s, base + e));
+        }
+        let wrapscan = self.options.wrapscan;
+        let found = if forward {
+            self.match_forward_from(&re, cur)
+                .or_else(|| wrapscan.then(|| self.match_forward_from(&re, 0)).flatten())
+        } else {
+            self.match_backward_before(&re, cur).or_else(|| {
+                wrapscan
+                    .then(|| self.match_backward_before(&re, self.buffer().len_bytes()))
+                    .flatten()
+            })
+        };
+        found.ok_or_else(|| format!("E486: Pattern not found: {pattern}"))
+    }
+
     /// `*`/`#` (and `g*`/`g#`): search for the word under the cursor — forward for
     /// `*`, backward for `#`. `bounded` wraps it in `\b…\b` (the plain `*`/`#`,
     /// whole-word) versus a bare substring (`g*`/`g#`). `E348` with no word under

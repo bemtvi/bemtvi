@@ -1,0 +1,161 @@
+*bemtvi.txt*                                                 The bemtvi manual
+                                                      *bemtvi* *bemtvi-manual*
+
+bemtvi's documentation: the same text as the book at
+<https://bemtvi.github.io/bemtvi/>. On a link, CTRL-] or <CR> follows it
+and CTRL-T comes back. ‹:help› with no topic searches every topic.
+
+==============================================================================
+Getting started                                                        *guide*
+
+Getting started                                              |getting-started|
+Configuration                                                  |configuration|
+Recommended plugins                                      |recommended-plugins|
+
+==============================================================================
+The user manual                                                  *user-manual*
+
+Getting help                                                            |help|
+Modes and editing models                                               |modes|
+Visual and Select mode                                                |visual|
+Helix mode (selection-first)                                      |helix-mode|
+Multi-cursor mode                                                |multicursor|
+Modeless editing                                                    |modeless|
+Moving around                                                         |moving|
+Text objects                                                    |text-objects|
+Marks and jumps                                                        |marks|
+Changing text                                                       |changing|
+Insert mode                                                           |insert|
+Undo and repeat                                                  |undo-repeat|
+Undo steps                                                              |undo|
+Keyboard macros                                                       |macros|
+Registers and the clipboard                                        |registers|
+Searching and patterns                                              |patterns|
+Folding                                                              |folding|
+Indentation                                                      |indentation|
+Indent detection                                            |indent-detection|
+Files and buffers                                                      |files|
+Image previews                                                |image-previews|
+Windows, tabs and docks                                              |windows|
+Permanent docks                                                        |docks|
+Smooth scrolling                                            |smooth-scrolling|
+Quickfix and location lists                                            |lists|
+Quickfix & named-list dock tabs                          |quickfix-dock-lists|
+The picker                                                            |picker|
+Completion and snippets                                           |completion|
+Language features                                                   |language|
+Installing treesitter grammars                            |treesitter-install|
+The terminal                                                        |terminal|
+Git                                                                      |git|
+The interface                                                      |interface|
+The context menu                                                |context-menu|
+Clients                                                              |clients|
+Fonts                                                                  |fonts|
+Browser editor                                                |browser-editor|
+Sessions and workspaces                                             |sessions|
+Workspaces                                                        |workspaces|
+Remote editing and embedding                                          |remote|
+The edit-host split                                          |edit-host-split|
+Embedding bemtvi in an app                                         |embedding|
+Expressions                                                      |expressions|
+
+==============================================================================
+Reference                                                          *reference*
+
+Options                                                              |options|
+Ex commands                                                      |ex-commands|
+Default keys                                                            |keys|
+Autocommand events                                            |autocmd-events|
+Differences from vim and neovim                                  |differences|
+
+==============================================================================
+The btv.* API
+
+Overview                                                                 |api|
+btv                                                                      |btv|
+btv.align                                                          |btv.align|
+btv.augroup                                                      |btv.augroup|
+btv.autocmd                                                      |btv.autocmd|
+btv.buf                                                              |btv.buf|
+btv.buffers                                                      |btv.buffers|
+btv.bufinfo                                                      |btv.bufinfo|
+btv.clipboard                                                  |btv.clipboard|
+btv.cmdline                                                      |btv.cmdline|
+btv.cmdline_complete                                    |btv.cmdline_complete|
+btv.cmdtype                                                      |btv.cmdtype|
+btv.complete                                                    |btv.complete|
+btv.connect                                                      |btv.connect|
+btv.contextmenu                                              |btv.contextmenu|
+btv.cursor                                                        |btv.cursor|
+btv.daemon                                                        |btv.daemon|
+btv.decor                                                          |btv.decor|
+btv.diagnostic                                                |btv.diagnostic|
+btv.dock                                                            |btv.dock|
+btv.env                                                              |btv.env|
+btv.explorer                                                    |btv.explorer|
+btv.file_associations                                  |btv.file_associations|
+btv.filetype                                                    |btv.filetype|
+btv.fname                                                          |btv.fname|
+btv.fold                                                            |btv.fold|
+btv.fs                                                                |btv.fs|
+btv.fs_local                                                    |btv.fs_local|
+btv.git                                                              |btv.git|
+btv.git_local                                                  |btv.git_local|
+btv.glob                                                            |btv.glob|
+btv.hash                                                            |btv.hash|
+btv.helix                                                          |btv.helix|
+btv.help                                                            |btv.help|
+btv.hl                                                                |btv.hl|
+btv.host                                                            |btv.host|
+btv.http                                                            |btv.http|
+btv.indent                                                        |btv.indent|
+btv.intro                                                          |btv.intro|
+btv.json                                                            |btv.json|
+btv.jumplist                                                    |btv.jumplist|
+btv.keymap                                                        |btv.keymap|
+btv.layer                                                          |btv.layer|
+btv.list                                                            |btv.list|
+btv.lsp                                                              |btv.lsp|
+btv.macro                                                          |btv.macro|
+btv.mark                                                            |btv.mark|
+btv.markdown                                                    |btv.markdown|
+btv.match                                                          |btv.match|
+btv.messages                                                    |btv.messages|
+btv.modeless                                                    |btv.modeless|
+btv.ns                                                                |btv.ns|
+btv.opt                                                              |btv.opt|
+btv.option                                                        |btv.option|
+btv.panel                                                          |btv.panel|
+btv.panels                                                        |btv.panels|
+btv.picker                                                        |btv.picker|
+btv.plugins                                                      |btv.plugins|
+btv.pos                                                              |btv.pos|
+btv.process                                                      |btv.process|
+btv.pum                                                              |btv.pum|
+btv.qf                                                                |btv.qf|
+btv.reg                                                              |btv.reg|
+btv.rst                                                              |btv.rst|
+btv.screen                                                        |btv.screen|
+btv.session                                                      |btv.session|
+btv.shada                                                          |btv.shada|
+btv.snippet                                                      |btv.snippet|
+btv.socket                                                        |btv.socket|
+btv.statusline                                                |btv.statusline|
+btv.str                                                              |btv.str|
+btv.tabpage                                                      |btv.tabpage|
+btv.tbl                                                              |btv.tbl|
+btv.terminal                                                    |btv.terminal|
+btv.test                                                            |btv.test|
+btv.textobject                                                |btv.textobject|
+btv.treesitter                                                |btv.treesitter|
+btv.ui                                                                |btv.ui|
+btv.undotree                                                    |btv.undotree|
+btv.user_command                                            |btv.user_command|
+btv.utils                                                          |btv.utils|
+btv.view                                                            |btv.view|
+btv.win                                                              |btv.win|
+btv.wininfo                                                      |btv.wininfo|
+btv.workspace                                                  |btv.workspace|
+
+bemtvi: inline-code=‹› bold=«» italic=⟨⟩
+ vim:tw=78:ts=8:noet:ft=help:norl:

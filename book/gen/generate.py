@@ -68,28 +68,6 @@ def write(path, text):
 # ---------------------------------------------------------------------------
 # (source doc relative to repo root) -> (book page relative to SRC_DIR)
 IMPORTS = [
-    ("docs/features.md", "features/index.md"),
-    ("docs/features/helix-mode.md", "features/helix-mode.md"),
-    ("docs/features/multicursor.md", "features/multicursor.md"),
-    ("docs/features/macros.md", "features/macros.md"),
-    ("docs/features/fonts.md", "features/fonts.md"),
-    ("docs/features/modeless.md", "features/modeless.md"),
-    ("docs/features/context-menu.md", "features/context-menu.md"),
-    ("docs/features/undo.md", "features/undo.md"),
-    ("docs/features/expressions.md", "features/expressions.md"),
-    ("docs/features/smooth-scrolling.md", "features/smooth-scrolling.md"),
-    ("docs/features/indent-detection.md", "features/indent-detection.md"),
-    ("docs/features/treesitter-install.md", "features/treesitter-install.md"),
-    ("docs/features/image-previews.md", "features/image-previews.md"),
-    ("docs/features/workspaces.md", "features/workspaces.md"),
-    ("docs/features/ui-primitives.md", "features/ui-primitives.md"),
-    ("docs/features/docks.md", "features/docks.md"),
-    ("docs/features/picker.md", "features/picker.md"),
-    ("docs/features/quickfix-dock-lists.md", "features/quickfix-dock-lists.md"),
-    ("docs/features/gutter-text.md", "features/gutter-text.md"),
-    ("docs/browser-editor.md", "features/browser-editor.md"),
-    ("docs/edit-host-split.md", "features/edit-host-split.md"),
-    ("docs/features/embedding.md", "features/embedding.md"),
     ("docs/architecture.md", "architecture/overview.md"),
     ("docs/recommended-plugins.md", "guide/recommended-plugins.md"),
     ("docs/btv-model.md", "plugins/btv-model.md"),
@@ -97,14 +75,16 @@ IMPORTS = [
     ("docs/plugin-authoring.md", "plugins/authoring.md"),
     ("docs/async.md", "plugins/async.md"),
     ("docs/plugin-testing.md", "plugins/testing.md"),
-    ("docs/autocmd-events.md", "plugins/autocmd-events.md"),
-    ("docs/known-approximations.md", "appendix/known-approximations.md"),
+    ("docs/autocmd-events.md", "reference/autocmd-events.md"),
     ("docs/verifying-downloads.md", "appendix/verifying-downloads.md"),
 ]
 
 # (repo-relative source doc) -> (book page relative to SRC_DIR), for resolving
 # cross-doc links to in-book pages instead of GitHub.
 IMPORT_MAP = {src: dest for src, dest in IMPORTS}
+
+# Repo-relative prefix of the book's committed pages (the manual, the reference).
+BOOK_SRC_PREFIX = "book/src/"
 
 LINK_RE = re.compile(r"(!?)\[([^\]]*)\]\(([^)]+)\)")
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
@@ -166,6 +146,15 @@ def rewrite_links(text, src_path_rel, dest_rel):
             if bang == "" and value in IMPORT_MAP:
                 rel = os.path.relpath(IMPORT_MAP[value], dest_dir or ".")
                 rel = rel.replace(os.sep, "/")
+                return "[%s](%s)" % (label, rel + suffix)
+            # A committed book page (`../book/src/manual/undo.md` from docs/) is
+            # in the book already: link to it there. The repo path keeps the link
+            # working when the source doc is read on GitHub.
+            if bang == "" and value.startswith(BOOK_SRC_PREFIX):
+                page = value[len(BOOK_SRC_PREFIX):]
+                if not os.path.isfile(os.path.join(SRC_DIR, page)):
+                    die("%s links to a missing book page: %s" % (src_path_rel, value))
+                rel = os.path.relpath(page, dest_dir or ".").replace(os.sep, "/")
                 return "[%s](%s)" % (label, rel + suffix)
             base = GH_RAW if bang == "!" else GH_BLOB
             return "%s[%s](%s/%s)" % (bang, label, base, value + suffix)
@@ -638,10 +627,176 @@ def render_summary(namespaces):
     print("  rendered src/SUMMARY.md (%d API pages)" % len(namespaces))
 
 
+
+# ---------------------------------------------------------------------------
+# 3. Reference coverage guards
+# ---------------------------------------------------------------------------
+# The option and ex-command references are written by hand, but the set of names they
+# document is read from the code: a name the code has and the page doesn't, or one the
+# page has and the code doesn't, fails the build. So an option cannot ship undocumented,
+# and a removed command cannot linger in the book.
+OPTIONS_RS = os.path.join(REPO_ROOT, "crates", "bemtvi-core", "src", "options.rs")
+EX_NAMES_RS = os.path.join(REPO_ROOT, "crates", "bemtvi-core", "src", "ex_names.rs")
+EXCMD_RS = os.path.join(REPO_ROOT, "crates", "bemtvi-server", "src", "excmd.rs")
+OPTIONS_PAGE = os.path.join(SRC_DIR, "reference", "options.md")
+COMMANDS_PAGE = os.path.join(SRC_DIR, "reference", "ex-commands.md")
+
+KIND_WORDS = {"Bool": "boolean", "Num": "number", "Str": "string"}
+SCOPE_WORDS = {"Global": "global", "Window": "window", "Buffer": "buffer"}
+
+# `### 'number' {#number}` — an option entry. The line after it is the facts line:
+# `` `'nu'` · boolean · window · default: off `` (other spellings first, when any).
+OPTION_HEAD_RE = re.compile(r"^### '([a-z_]+)' \{#([a-z_]+)\}\s*$")
+OPTION_FACTS_RE = re.compile(
+    r"^((?:`'[a-z_]+'`)(?:, `'[a-z_]+'`)* · )?(boolean|number|string) · (global|window|buffer)"
+    r" · default: .+$"
+)
+# `### :edit {#edit}` — a command entry, by the command's canonical name.
+COMMAND_HEAD_RE = re.compile(r"^### :(\S+) \{#([A-Za-z0-9_-]+)\}\s*$")
+# A command name that isn't a valid anchor gets a word instead.
+COMMAND_ANCHORS = {"&": "amp", "=": "equal"}
+
+
+def read_text(path):
+    if not os.path.isfile(path):
+        die("missing input: %s" % os.path.relpath(path, REPO_ROOT))
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def code_options():
+    """{name: (spellings, kind word, scope word)} from `OPTIONS` + `ALIASES`."""
+    src = read_text(OPTIONS_RS)
+    start = src.find("static OPTIONS: &[OptionInfo]")
+    if start == -1:
+        die("options.rs: `static OPTIONS` not found")
+    table = src[start:src.index("\n};", start)]
+    aliases = {}
+    alias_start = src.find("const ALIASES")
+    if alias_start == -1:
+        die("options.rs: `const ALIASES` not found")
+    for alias, canon in re.findall(
+        r'\("([a-z_]+)",\s*"([a-z_]+)"\)', src[alias_start:src.index("];", alias_start)]
+    ):
+        aliases.setdefault(canon, []).append(alias)
+    out = {}
+    for block in re.findall(r"OptionInfo \{(.*?)\}", table, re.DOTALL):
+        name = re.search(r'name:\s*"([a-z_]+)"', block)
+        abbrev = re.search(r'abbrev:\s*(None|Some\("([a-z_]+)"\))', block)
+        kind = re.search(r"kind:\s*(\w+)", block)
+        scope = re.search(r"scope:\s*(\w+)", block)
+        if not (name and abbrev and kind and scope):
+            die("options.rs: an OptionInfo the guard cannot read:\n%s" % block)
+        spellings = ([abbrev.group(2)] if abbrev.group(2) else []) + aliases.get(name.group(1), [])
+        out[name.group(1)] = (sorted(spellings), KIND_WORDS[kind.group(1)], SCOPE_WORDS[scope.group(1)])
+    if not out:
+        die("options.rs: no options read from `OPTIONS`")
+    return out
+
+
+def code_commands():
+    """Every built-in command's canonical name: the core table, the server's own
+    `Lsp*` / `TS*` arms, and the commands the prelude defines with `btv.command`."""
+    src = read_text(EX_NAMES_RS)
+    start = src.find("const COMMANDS")
+    if start == -1:
+        die("ex_names.rs: `const COMMANDS` not found")
+    names = set(re.findall(r'\(\s*"([^"]+)",\s*&\[', src[start:src.index("\n];", start)]))
+    # A match-arm pattern of capitalized names, which may run over several lines
+    # (`"LspDefinition" | "LspDeclaration"` / `| "LspHover" => {`).
+    for pat in re.findall(
+        r'^\s*((?:\|\s*)?"[A-Z][A-Za-z]+"(?:\s*\|\s*"[A-Z][A-Za-z]+")*)\s*(?:=>|if\b|\|?\s*$)',
+        read_text(EXCMD_RS),
+        re.M,
+    ):
+        names |= set(re.findall(r'"([A-Z][A-Za-z]+)"', pat))
+    for fname in sorted(os.listdir(PRELUDE_DIR)):
+        if fname.endswith(".lua"):
+            text = read_text(os.path.join(PRELUDE_DIR, fname))
+            names |= set(
+                re.findall(r'btv\.(?:command|user_command\.create)\(\s*"([A-Za-z]+)"', text)
+            )
+    return names
+
+
+def page_entries(path, head_re):
+    """[(name, anchor, line after the heading, line number)] for a reference page."""
+    lines = read_text(path).split("\n")
+    out = []
+    in_fence = False
+    for i, line in enumerate(lines):
+        if FENCE_RE.match(line):
+            in_fence = not in_fence
+            continue
+        m = None if in_fence else head_re.match(line)
+        if m:
+            nxt = next((l for l in lines[i + 1:] if l.strip()), "")
+            out.append((m.group(1), m.group(2), nxt.strip(), i + 1))
+        elif not in_fence and line.startswith("### ") and head_re is OPTION_HEAD_RE:
+            die("%s:%d: an option heading must read ### 'name' {#name}: %s"
+                % (os.path.relpath(path, REPO_ROOT), i + 1, line))
+    return out
+
+
+def check_set(what, page, code_names, page_names):
+    rel = os.path.relpath(page, REPO_ROOT)
+    missing = sorted(set(code_names) - set(page_names))
+    extra = sorted(set(page_names) - set(code_names))
+    dups = sorted({n for n in page_names if page_names.count(n) > 1})
+    problems = []
+    if missing:
+        problems.append("%s with no entry in %s: %s" % (what, rel, ", ".join(missing)))
+    if extra:
+        problems.append("%s entries in %s the code doesn't have: %s" % (what, rel, ", ".join(extra)))
+    if dups:
+        problems.append("%s documented twice in %s: %s" % (what, rel, ", ".join(dups)))
+    return problems
+
+
+def check_reference():
+    problems = []
+    options = code_options()
+    entries = page_entries(OPTIONS_PAGE, OPTION_HEAD_RE)
+    problems += check_set("options", OPTIONS_PAGE, options, [e[0] for e in entries])
+    rel = os.path.relpath(OPTIONS_PAGE, REPO_ROOT)
+    for name, anchor, facts, line in entries:
+        if anchor != name:
+            problems.append("%s:%d: '%s' must use the anchor {#%s}" % (rel, line, name, name))
+        if name not in options:
+            continue
+        spellings, kind, scope = options[name]
+        m = OPTION_FACTS_RE.match(facts)
+        if not m:
+            problems.append("%s:%d: '%s' needs a facts line like "
+                            "`'abbr'` · %s · %s · default: …, not: %s"
+                            % (rel, line, name, kind, scope, facts))
+            continue
+        shown = sorted(re.findall(r"`'([a-z_]+)'`", m.group(1) or ""))
+        if shown != spellings:
+            problems.append("%s:%d: '%s' lists spellings %s, the code has %s"
+                            % (rel, line, name, shown, spellings))
+        if (m.group(2), m.group(3)) != (kind, scope):
+            problems.append("%s:%d: '%s' says %s · %s, the code says %s · %s"
+                            % (rel, line, name, m.group(2), m.group(3), kind, scope))
+    commands = code_commands()
+    entries = page_entries(COMMANDS_PAGE, COMMAND_HEAD_RE)
+    problems += check_set("ex commands", COMMANDS_PAGE, commands, [e[0] for e in entries])
+    rel = os.path.relpath(COMMANDS_PAGE, REPO_ROOT)
+    for name, anchor, _, line in entries:
+        want = COMMAND_ANCHORS.get(name, name)
+        if anchor != want:
+            problems.append("%s:%d: :%s must use the anchor {#%s}" % (rel, line, name, want))
+    if problems:
+        die("the reference is out of step with the code:\n  " + "\n  ".join(problems))
+    print("  %d options and %d ex commands documented" % (len(options), len(commands)))
+
+
 def main():
     print("Generating the bemtvi book from source...")
     print("Importing curated docs:")
     import_docs()
+    print("Checking the option and ex-command references:")
+    check_reference()
     print("Extracting btv.* API reference:")
     namespaces = extract_api()
     print("Rendering table of contents:")

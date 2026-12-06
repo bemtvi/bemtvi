@@ -1,5 +1,9 @@
 # `:help` on demand — bootstrapping bemtvi-help and shipping the book as vimdoc
 
+> **Superseded (2026-12-04)** by [built-in `:help`](2026-12-04-builtin-help.md): the
+> viewer moved into the prelude and the book's vimdoc is compiled into the binary, so
+> nothing is fetched and there is no `bemtvi-docs` repo. Kept for the reasoning.
+
 Today `:help` in a fresh install prints a pointer at a plugin the user has to go install by
 hand, and the ~415 KB of prose in [the bemtvi book](2026-06-19-documentation-site.md) exists
 only as a website. This plan closes both gaps at once, without giving up the single binary:

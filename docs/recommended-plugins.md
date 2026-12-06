@@ -40,15 +40,14 @@ release, change its `tag`. To follow the default branch instead, delete the `tag
 
 Every one of these is a first-party plugin built on the public `btv.*` API — no
 compatibility layer, no privileged access ([The btv.* model](btv-model.md)). Each links to
-its own repository, where the full documentation lives; once `bemtvi-help` is installed,
-the same docs are in the editor as `:help <plugin-name>`.
+its own repository, where the full documentation lives; the same docs are in the editor
+as `:help <plugin-name>`.
 
 | Plugin | What you get | Loaded |
 | ------ | ------------ | ------ |
 | [bemtvi-line](https://github.com/bemtvi/bemtvi-line) | A lualine-style statusline | at startup |
 | [bemtvi-tree](https://github.com/bemtvi/bemtvi-tree) | The file-explorer sidebar | on `<leader>e` |
 | [bemtvi-keys-helper](https://github.com/bemtvi/bemtvi-keys-helper) | A which-key popup of what can follow the keys you typed | at startup |
-| [bemtvi-help](https://github.com/bemtvi/bemtvi-help) | Vim-style `:help`, including every plugin's own docs | at startup |
 | [bemtvi-lspconfig](https://github.com/bemtvi/bemtvi-lspconfig) | Ready-made configs for 407 language servers | at startup |
 | [bemtvi-efmls-configs](https://github.com/bemtvi/bemtvi-efmls-configs) | ~150 linters & formatters, via `efm-langserver` | at startup |
 | [bemtvi-snippets](https://github.com/bemtvi/bemtvi-snippets) | A snippet engine + the friendly-snippets collection | at startup |
@@ -60,9 +59,9 @@ the same docs are in the editor as `:help <plugin-name>`.
 "Loaded" is when the plugin's code actually runs: the lazy ones cost nothing until you
 press the key or run the command that triggers them.
 
-The plugins with views of their own (the tree, the help window, git's diff, conflict and
+The plugins with views of their own (the tree, git's diff, conflict and
 blame views, the debugger's sidebar and REPL) bind their keys for both editing models, so
-they work the same in a [modeless](features/modeless.md) session.
+they work the same in a [modeless](../book/src/manual/modeless.md) session.
 
 ### Appearance
 
@@ -91,11 +90,6 @@ mouse support, Nerd-Font icons with an ASCII fallback.
 (`<leader>`, `g`, `z`, `<C-w>`) and pause: a popup lists every key that can follow, with
 descriptions. It subscribes to bemtvi's pending-key oracle rather than intercepting input,
 so it never disturbs the sequence you're typing.
-
-**[bemtvi-help](https://github.com/bemtvi/bemtvi-help)** — `:help {topic}` in a read-only
-split, with a fuzzy topic picker on `<leader>fh`. Its tag index is merged across the
-runtimepath, which is what makes every other plugin's documentation readable in the
-editor: install this one and `:help bemtvi-tree` works.
 
 ### Writing code
 
@@ -140,7 +134,7 @@ you like (`origin/main`, or where you branched from it).
 `:MarkdownPreview` serves your open markdown buffers over the editor's own HTTP mount and
 opens them in your browser, re-rendering as you type (no `:w` needed), with highlighted
 code fences and mermaid diagrams. Because it's a mount rather than a bound port, it works
-the same in the [browser build](browser-editor.md).
+the same in the [browser build](../book/src/manual/browser-editor.md).
 
 **[bemtvi-dap](https://github.com/bemtvi/bemtvi-dap)** — a Debug Adapter Protocol client:
 breakpoints (conditional / hit / log), stepping, a scopes-stack-watches sidebar with
@@ -159,7 +153,7 @@ Plugins configure tools; they don't ship them. Depending on what you accepted:
 
 Everything else — the picker, completion, tree-sitter highlighting, LSP itself,
 quickfix, terminals, docks — is already in bemtvi. See
-[What bemtvi adds](features.md).
+[What bemtvi adds](../book/src/reference/differences.md#what-bemtvi-adds).
 
 ## Changing your mind
 
@@ -191,7 +185,7 @@ Not offered on first run, but first-party and worth knowing about:
 
 - [**bemtvi-workspaces**](https://github.com/bemtvi/bemtvi-workspaces) — per-project editor
   configuration as a committable `.bemtvi/config.json` (language servers, save actions,
-  options) instead of hand-written rc Lua. See [Workspaces](features/workspaces.md).
+  options) instead of hand-written rc Lua. See [Workspaces](../book/src/manual/workspaces.md).
 - [**bemtvi-remotes**](https://github.com/bemtvi/bemtvi-remotes) — teaches `:connect` the
   `ssh://` and `container://` schemes, so the filesystem, processes and language servers
   live on a remote while the editing stays local.

@@ -208,6 +208,51 @@ async fn a_count_on_ctrl_e_scrolls_that_many_lines() {
 }
 
 #[tokio::test]
+async fn counts_on_the_page_scrolls() {
+    // `{N}<C-d>` scrolls N lines and remembers N for the window's next `<C-d>`/`<C-u>`
+    // (vim's 'scroll'); `{N}<C-f>` scrolls N pages.
+    let (rpc, _incoming) = start(None).await;
+    let text: Vec<String> = (1..=200).map(|n| format!("line {n}")).collect();
+    let text: Vec<&str> = text.iter().map(String::as_str).collect();
+    let top = |rpc: &Rpc| {
+        let rpc = rpc.clone();
+        async move {
+            exec_lua(&rpc, "return btv.win.saveview().topline")
+                .await
+                .as_i64()
+                .unwrap()
+        }
+    };
+    edit_probe(
+        &rpc,
+        &text,
+        (1, 0),
+        ":set scrolloff=0 noscrollanim<CR>3<C-d>",
+    )
+    .await;
+    assert_eq!(top(&rpc).await, 4, "3<C-d> scrolls three lines");
+    feed(&rpc, "<C-d>");
+    assert_eq!(top(&rpc).await, 7, "a later <C-d> remembers the 3");
+    feed(&rpc, "<C-u>");
+    assert_eq!(top(&rpc).await, 4, "and so does <C-u>");
+    let before = top(&rpc).await;
+    feed(&rpc, "<C-f>");
+    let one_page = top(&rpc).await - before;
+    feed(&rpc, "gg2<C-f>");
+    assert_eq!(
+        top(&rpc).await - 1,
+        2 * one_page,
+        "2<C-f> scrolls two pages"
+    );
+    feed(&rpc, "gg2<PageDown>");
+    assert_eq!(
+        top(&rpc).await - 1,
+        2 * one_page,
+        "2<PageDown> scrolls two pages, like 2<C-f>"
+    );
+}
+
+#[tokio::test]
 async fn ctrl_y_scrolls_back_up_through_wrapped_lines_under_scrolloff() {
     // Regression: with `wrap` and a `'scrolloff'` margin, scrolling back up got stuck.
     // `<C-y>` parked the cursor `scrolloff` *buffer lines* from the bottom, but each

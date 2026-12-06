@@ -1,0 +1,1266 @@
+*keys.txt*                                                        Default keys
+                                                    *keys* *index.txt* *index*
+
+==============================================================================
+Contents                                                       *keys-contents*
+
+1. Normal mode                                                   |normal-mode|
+  - Moving                                                       |keys-moving|
+  - Scrolling                                                 |keys-scrolling|
+  - Searching                                                 |keys-searching|
+  - Marks and jumps                                          |marks-and-jumps|
+  - Changing text                                              |changing-text|
+  - Entering other modes                                |entering-other-modes|
+  - Undo, repeat and macros                           |undo-repeat-and-macros|
+  - Buffers, tabs and the rest                     |buffers-tabs-and-the-rest|
+  - The g family                                                |the-g-family|
+  - The z family                                                |the-z-family|
+  - The [ and ] family                                        |the-and-family|
+  - The <C-w> family                                          |the-c-w-family|
+  - Operators                                                 |keys-operators|
+2. Operator-pending mode                               |operator-pending-mode|
+3. Visual mode                                              |keys-visual-mode|
+4. Select mode                                              |keys-select-mode|
+5. Insert mode                                                   |insert-mode|
+6. Command-line mode                                       |command-line-mode|
+7. Terminal mode                                               |terminal-mode|
+8. Mouse                                                          |keys-mouse|
+9. Read-only buffers and panels                 |read-only-buffers-and-panels|
+10. Multi-cursor placement mode                  |multi-cursor-placement-mode|
+11. Helix mode                                               |keys-helix-mode|
+12. Modeless editing                                        |modeless-editing|
+13. Vim keys bemtvi doesn't bind                 |vim-keys-bemtvi-doesnt-bind|
+
+This page lists every key bemtvi binds out of the box, by mode, one line each.
+It is bemtvi's counterpart of vim's ‹index.txt›: look a key up here, then follow
+the link in the last column to the chapter that explains it.
+
+Most keys are built into the editor's key grammar. Some are «Lua-defined»: the
+prelude installs them with ‹btv.keymap.set› |btv.keymap| and ‹default = true›.
+Those are marked ⟨(Lua)⟩. A map of your own on the same key wins over them, and
+mapping the key to an empty function turns it off:
+
+>lua
+    btv.keymap.set("n", "<C-v>", function() end)   -- drop the clipboard-paste default
+<
+
+‹btv.keymap.get(mode)› returns the Lua-defined maps of a mode, and ‹<Leader>fk›
+opens them in the picker. ‹{count}› marks a key that takes a count. ‹<Leader>› is
+‹\› unless your config sets ‹vim.g.mapleader›.
+
+
+==============================================================================
+1. Normal mode                                                   *normal-mode*
+
+
+Moving                                                           *keys-moving*
+
+  --------------------------------------------------------------------------
+  Key                    What it does                            Documented
+                                                                 in
+  ---------------------- --------------------------------------- -----------
+                                                           *h* *<Left>* *<BS>*
+  ‹{count}h› ‹{count}<Left>› Left                                    Moving
+  ‹{count}<BS>›                                                    |moving|
+
+                                                       *l* *<Right>* *<Space>*
+  ‹{count}l›               Right                                   Moving
+  ‹{count}<Right>›                                                 |moving|
+  ‹{count}<Space>›
+
+                                                                  *j* *<Down>*
+  ‹{count}j› ‹{count}<Down>› Down a line (a screen row under         Moving
+                         ‹'displaymotion'›, without a count)       |moving|
+
+                                                                    *k* *<Up>*
+  ‹{count}k› ‹{count}<Up>›   Up a line (a screen row under           Moving
+                         ‹'displaymotion'›, without a count)       |moving|
+
+                                                                  *0* *<Home>*
+  ‹0› ‹<Home>›               First column                            Moving
+                                                                 |moving|
+
+                                                                           *^*
+  ‹^›                      First non-blank character               Moving
+                                                                 |moving|
+
+                                                                   *$* *<End>*
+  ‹{count}$› ‹<End>›         End of line (‹{count}› lines down)        Moving
+                                                                 |moving|
+
+                                                                    *<CR>* *+*
+  ‹{count}<CR>› ‹{count}+›   First non-blank of the next line        Moving
+                                                                 |moving|
+
+                                                                           *-*
+  ‹{count}-›               First non-blank of the previous line    Moving
+                                                                 |moving|
+
+                                                                           *_*
+  ‹{count}_›               First non-blank, ‹{count} - 1› lines down Moving
+                                                                 |moving|
+
+  ‹{count}|›               Column ‹{count}›                          Moving
+                                                                 |moving|
+
+                                                                           *G*
+  ‹{count}G›               Last line, or line ‹{count}›              Moving
+                                                                 |moving|
+
+                                                                           *%*
+  ‹{count}%›               Without a count: the matching bracket.  Moving
+                         With one: ‹{count}› percent into the file |moving|
+
+                                                                   *H* *M* *L*
+  ‹H› ‹M› ‹L›                  Top, middle, bottom line of the window  Moving
+                         (screen row under ‹'displaymotion'›)      |moving|
+
+                                                                       *w* *W*
+  ‹{count}w› ‹{count}W›      Next word / WORD                        Moving
+                                                                 |moving|
+
+                                                                       *b* *B*
+  ‹{count}b› ‹{count}B›      Back a word / WORD                      Moving
+                                                                 |moving|
+
+                                                                       *e* *E*
+  ‹{count}e› ‹{count}E›      End of word / WORD                      Moving
+                                                                 |moving|
+
+                                                                       *f* *F*
+  ‹{count}f{char}›         To the next / previous ‹{char}› on the    Moving
+  ‹{count}F{char}›         line                                    |moving|
+
+                                                                       *t* *T*
+  ‹{count}t{char}›         Till (just before) the next / previous  Moving
+  ‹{count}T{char}›         ‹{char}›                                  |moving|
+
+                                                                       *;* *,*
+  ‹{count};› ‹{count},›      Repeat the last ‹f›/‹t›/‹F›/‹T›, same /         Moving
+                         opposite direction                      |moving|
+
+                                                                       *)* *(*
+  ‹{count})› ‹{count}(›      Next / previous sentence                Moving
+                                                                 |moving|
+
+                                                                       *}* *{*
+  ‹{count}}› ‹{count}{›      Next / previous paragraph               Moving
+                                                                 |moving|
+  --------------------------------------------------------------------------
+
+
+Scrolling                                                     *keys-scrolling*
+
+  --------------------------------------------------------------------------
+  Key                    What it does                      Documented in
+  ---------------------- --------------------------------- -----------------
+                                                              *<C-d>* *CTRL-D*
+  ‹{count}<C-d>›           Scroll half a page down, or       Windows, tabs and
+                         ‹{count}› lines (remembered for the docks |windows|
+                         window)
+
+                                                              *<C-u>* *CTRL-U*
+  ‹{count}<C-u>›           Scroll half a page up, or ‹{count}› Windows, tabs and
+                         lines                             docks |windows|
+
+                     *<C-f>* *CTRL-F* *<C-b>* *CTRL-B* *<PageDown>* *<PageUp>*
+  ‹{count}<C-f>›           Scroll ‹{count}› pages down / up    Windows, tabs and
+  ‹{count}<C-b>›                                             docks |windows|
+  ‹<PageDown>› ‹<PageUp>›
+
+                                             *<C-e>* *CTRL-E* *<C-y>* *CTRL-Y*
+  ‹{count}<C-e>›           Scroll the text up / down by      Windows, tabs and
+  ‹{count}<C-y>›           lines (screen rows under          docks |windows|
+                         ‹'displaymotion'›)
+  --------------------------------------------------------------------------
+
+
+Searching                                                     *keys-searching*
+
+  ---------------------------------------------------------------------------
+  Key           What it does                           Documented in
+  ------------- -------------------------------------- ----------------------
+                                                                       */* *?*
+  ‹/› ‹?›           Search forward / backward (opens the   Searching and patterns
+                command line)                          |patterns|
+
+                                                                       *n* *N*
+  ‹{count}n›      Repeat the last search, same /         Searching and patterns
+  ‹{count}N›      opposite direction                     |patterns|
+
+                                                                           *#*
+  ‹{count}*›      Search forward / backward for the      Searching and patterns
+  ‹{count}#›      whole word under the cursor            |patterns|
+
+                                                                           *&*
+  ‹&›             Repeat the last ‹:s› on the current line Searching and patterns
+                                                       |patterns|
+  ---------------------------------------------------------------------------
+
+
+Marks and jumps                                              *marks-and-jumps*
+
+  --------------------------------------------------------------------------
+  Key                  What it does                       Documented in
+  -------------------- ---------------------------------- ------------------
+                                                                           *m*
+  ‹m{a-zA-Z}›            Set a mark                         Marks and jumps
+                                                          |marks|
+
+                                                                           *`*
+  ‹`{mark}›              Jump to the mark's position        Marks and jumps
+                                                          |marks|
+
+                                                                           *'*
+  ‹'{mark}›              Jump to the first non-blank of the Marks and jumps
+                       mark's line                        |marks|
+
+                                                              *<C-o>* *CTRL-O*
+  ‹{count}<C-o>›         Back in the jump list              Marks and jumps
+                                                          |marks|
+
+                                                      *<C-i>* *CTRL-I* *<Tab>*
+  ‹{count}<C-i>›         Forward in the jump list           Marks and jumps
+  ‹{count}<Tab>›                                            |marks|
+  --------------------------------------------------------------------------
+
+
+Changing text                                                  *changing-text*
+
+  ---------------------------------------------------------------------------
+  Key         What it does                                Documented in
+  ----------- ------------------------------------------- -------------------
+                                                                           *x*
+  ‹{count}x›    Delete characters under and after the       Changing text
+              cursor                                      |changing|
+
+                                                                           *X*
+  ‹{count}X›    Delete characters before the cursor         Changing text
+                                                          |changing|
+
+                                                                           *D*
+  ‹D›           Delete to the end of the line               Changing text
+                                                          |changing|
+
+                                                                           *C*
+  ‹C›           Change to the end of the line               Changing text
+                                                          |changing|
+
+                                                                           *s*
+  ‹s›           Delete the character and start Insert       Changing text
+                                                          |changing|
+
+                                                                           *S*
+  ‹{count}S›    Change ‹{count}› whole lines (same as ‹cc›)     Changing text
+                                                          |changing|
+
+                                                                           *r*
+  ‹r{char}›     Replace the character under the cursor      Changing text
+                                                          |changing|
+
+                                                                           *R*
+  ‹R›           Enter Replace mode                          Insert mode
+                                                          |insert|
+
+                                                                           *J*
+  ‹J›           Join lines, adjusting the space between     Changing text
+              them                                        |changing|
+
+                                                                           *~*
+  ‹{count}~›    Toggle the case of characters and move      Changing text
+              right                                       |changing|
+
+                                                                           *Y*
+  ‹Y›           Yank to the end of the line (neovim's ‹y$›,   Registers
+              not vim's ‹yy›)                               |registers|
+
+                                                                       *p* *P*
+  ‹p› ‹P›         Put after / before the cursor               Registers
+                                                          |registers|
+
+                                                                           *"*
+  ‹"{reg}›      Use register ‹{reg}› for the next yank,       Registers
+              delete or put                               |registers|
+
+                                                                          *"=*
+  ‹"=›          Open the expression prompt; the following   Registers
+              put inserts its result                      |registers|
+
+                                                    *<C-v>* *CTRL-V* *<C-S-v>*
+  ‹<C-v>›       ⟨(Lua)⟩ Put the system clipboard at the       Registers
+  ‹<C-S-v>›     cursor (‹"+P›)                                |registers|
+  ---------------------------------------------------------------------------
+
+
+Entering other modes                                    *entering-other-modes*
+
+  ---------------------------------------------------------------------------
+  Key   What it does                              Documented in
+  ----- ----------------------------------------- ---------------------------
+                                                                       *i* *a*
+  ‹i› ‹a›   Insert before / after the cursor          Insert mode |insert|
+
+                                                                       *I* *A*
+  ‹I› ‹A›   Insert at the first non-blank / end of    Insert mode |insert|
+        the line
+
+                                                                       *o* *O*
+  ‹o› ‹O›   Open a line below / above and insert      Insert mode |insert|
+
+                                                                       *v* *V*
+  ‹v› ‹V›   Charwise / linewise Visual mode           Visual and Select mode
+                                                  |visual|
+
+  ‹:›     Command-line mode                         Modes |modes|
+
+                                                                       *<A-c>*
+  ‹<A-c>› Multi-cursor placement mode, dropping a   Multi-cursor |multicursor|
+        cursor
+  ---------------------------------------------------------------------------
+
+
+Undo, repeat and macros                               *undo-repeat-and-macros*
+
+  ---------------------------------------------------------------------------
+  Key              What it does                       Documented in
+  ---------------- ---------------------------------- -----------------------
+                                                                           *u*
+  ‹{count}u›         Undo                               Undo and repeat
+                                                      |undo-repeat|
+
+                                                              *<C-r>* *CTRL-R*
+  ‹{count}<C-r>›     Redo                               Undo and repeat
+                                                      |undo-repeat|
+
+                                                                           *.*
+  ‹.›                Repeat the last change             Undo and repeat
+                                                      |undo-repeat|
+
+                                                                        *<F2>*
+  ‹<F2>{reg}›        Start recording a macro into ‹{reg}› Macros |macros|
+                   (‹A›–‹Z› appends)
+
+  ‹<F2>›             Stop recording                     Macros |macros|
+
+                                                                        *<F3>*
+  ‹{count}<F3>{reg}› Play register ‹{reg}› ‹{count}› times  Macros |macros|
+
+                                                                    *<F3><F3>*
+  ‹<F3><F3>›         Play the last played register      Macros |macros|
+                   again
+
+                                                                       *<F3>:*
+  ‹<F3>:›            Run the last ex command again      Macros |macros|
+  ---------------------------------------------------------------------------
+
+
+Buffers, tabs and the rest                         *buffers-tabs-and-the-rest*
+
+  ---------------------------------------------------------------------------
+  Key              What it does                           Documented in
+  ---------------- -------------------------------------- -------------------
+                                             *<C-^>* *CTRL-^* *<C-6>* *CTRL-6*
+  ‹{count}<C-^>›     Edit the alternate buffer, or buffer   Files and buffers
+  ‹<C-6>›            ‹{count}›                                |files|
+
+                                                                       *<Esc>*
+  ‹<Esc>›            Cancel a half-typed command; with      Modes |modes|
+                   extra cursors placed, drop them
+
+                                                                     *]d* *[d*
+  ‹]d› ‹[d›            ⟨(Lua)⟩ Next / previous diagnostic       Language features
+                                                          |language|
+
+                                                                     *]e* *[e*
+  ‹]e› ‹[e›            ⟨(Lua)⟩ Next / previous error            Language features
+                                                          |language|
+
+                                                     *<Leader>ff* *<Leader>fF*
+  ‹<Leader>ff›       ⟨(Lua)⟩ Find files (‹.gitignore› respected The picker |picker|
+  ‹<Leader>fF›       / every file)
+
+                                                     *<Leader>fg* *<Leader>fG*
+  ‹<Leader>fg›       ⟨(Lua)⟩ Live grep (‹.gitignore› respected  The picker |picker|
+  ‹<Leader>fG›       / every file)
+
+                                                     *<Leader>fb* *<Leader>f/*
+  ‹<Leader>fb›       ⟨(Lua)⟩ Find buffers / fuzzy find in the The picker |picker|
+  ‹<Leader>f/›       current buffer
+
+                                                     *<Leader>fk* *<Leader>fd*
+  ‹<Leader>fk›       ⟨(Lua)⟩ Find keymaps / diagnostics       The picker |picker|
+  ‹<Leader>fd›
+
+                                                     *<Leader>fm* *<Leader>fj*
+  ‹<Leader>fm›       ⟨(Lua)⟩ Find marks / jump-list entries   The picker |picker|
+  ‹<Leader>fj›
+
+                                                     *<Leader>fi* *<Leader>fr*
+  ‹<Leader>fi›       ⟨(Lua)⟩ List the pickers / resume the    The picker |picker|
+  ‹<Leader>fr›       last picker
+
+                                                                  *<Leader>fh*
+  ‹<Leader>fh›       ⟨(Lua)⟩ Find a help topic                Getting help |help|
+  ---------------------------------------------------------------------------
+
+When a language server attaches to a buffer, it gets these buffer-local ⟨(Lua)⟩
+maps, removed again when the last server detaches:
+
+  -----------------------------------------------------------------
+  Key   What it does                   Documented in
+  ----- ------------------------------ ----------------------------
+                                                                     *gd* *gD*
+  ‹gd› ‹gD› Go to definition / declaration Language features |language|
+                                                                          *gr*
+  ‹gr›    Find references                Language features |language|
+                                                                           *K*
+  ‹K›     Hover documentation            Language features |language|
+  -----------------------------------------------------------------
+
+
+The g family                                                    *the-g-family*
+
+  ---------------------------------------------------------------------------
+  Key           What it does                            Documented in
+  ------------- --------------------------------------- ---------------------
+                                                                          *gg*
+  ‹{count}gg›     First line, or line ‹{count}›             Moving |moving|
+
+                                                                     *gj* *gk*
+  ‹{count}gj›     Down / up one display line (wrapped     Moving |moving|
+  ‹{count}gk›     lines)
+
+                                                                *g0* *g^* *g$*
+  ‹g0› ‹g^› ‹g$›      First column / first non-blank / last   Moving |moving|
+                column of the display line
+
+                                                                          *go*
+  ‹{count}go›     Byte ‹{count}› of the buffer              Moving |moving|
+
+                                                                          *g#*
+  ‹{count}g*›     Like ‹*› / ‹#›, without the word boundaries Searching and
+  ‹{count}g#›                                             patterns |patterns|
+
+                                                                     *gn* *gN*
+  ‹gn› ‹gN›         Select the next / previous search match Searching and
+                (an operator's range after ‹d›, ‹c›, …)     patterns |patterns|
+
+                                                                          *g&*
+  ‹g&›            Repeat the last ‹:s› on every line        Searching and
+                                                        patterns |patterns|
+
+                                                                     *g`* *g'*
+  ‹g`{mark}›      Jump to a mark without changing the     Marks and jumps
+  ‹g'{mark}›      jump list                               |marks|
+
+                                                                     *g;* *g,*
+  ‹{count}g;›     Older / newer position in the change    Marks and jumps
+  ‹{count}g,›     list                                    |marks|
+
+                                                                          *gJ*
+  ‹gJ›            Join lines without inserting or         Changing text
+                removing spaces                         |changing|
+
+                                                                     *g-* *g+*
+  ‹{count}g-›     Older / newer text state, in time order Undo and repeat
+  ‹{count}g+›                                             |undo-repeat|
+
+                                                                          *gv*
+  ‹gv›            Reselect the last Visual area           Visual and Select
+                                                        mode |visual|
+
+                                                                     *gh* *gH*
+  ‹gh› ‹gH›         Charwise / linewise Select mode         Visual and Select
+                                                        mode |visual|
+
+                                                                          *gt*
+  ‹gt›            Next tab; ‹{count}gt› goes to tab ‹{count}› Windows, tabs and
+                                                        docks |windows|
+
+                                                                          *gT*
+  ‹{count}gT›     Previous tab                            Windows, tabs and
+                                                        docks |windows|
+
+                                                           *gc* *gu* *gU* *g~*
+  ‹gc› ‹gu› ‹gU› ‹g~›   Operators, see Operators                Changing text
+                |keys-operators|                        |changing|
+  ---------------------------------------------------------------------------
+
+Any other ‹g{char}› is refused rather than run as its unprefixed key.
+
+
+The z family                                                    *the-z-family*
+
+  ---------------------------------------------------------------------------
+  Key               What it does                                Documented in
+  ----------------- ------------------------------------------- -------------
+                                                                  *zt* *z<CR>*
+  ‹{count}zt›         Line at the top of the window (‹z<CR>› also   Moving
+  ‹{count}z<CR>›      to the first non-blank)                     |moving|
+
+                                                                     *zz* *z.*
+  ‹{count}zz›         Line at the center (‹z.› also to the first    Moving
+  ‹{count}z.›         non-blank)                                  |moving|
+
+                                                                     *zb* *z-*
+  ‹{count}zb›         Line at the bottom (‹z-› also to the first    Moving
+  ‹{count}z-›         non-blank)                                  |moving|
+
+                                                                          *zf*
+  ‹zf{motion}›        Create a fold over the motion's lines (an   Folding
+                    operator)                                   |folding|
+
+                                                                          *zF*
+  ‹{count}zF›         Create a fold over ‹{count}› lines            Folding
+                                                                |folding|
+
+                                                                     *zo* *zv*
+  ‹{count}zo› ‹zv›      Open the fold under the cursor (‹{count}›     Folding
+                    levels)                                     |folding|
+
+                                                                          *zc*
+  ‹zc›                Close the fold under the cursor             Folding
+                                                                |folding|
+
+                                                                          *za*
+  ‹za›                Toggle the fold under the cursor            Folding
+                                                                |folding|
+
+                                                                     *zO* *zC*
+  ‹zO› ‹zC›             Open / close the fold under the cursor      Folding
+                    recursively                                 |folding|
+
+                                                                          *zA*
+  ‹zA›                Toggle the fold under the cursor            Folding
+                    recursively                                 |folding|
+
+                                                                     *zR* *zM*
+  ‹zR› ‹zM›             Open / close every fold                     Folding
+                                                                |folding|
+
+                                                                     *zr* *zm*
+  ‹{count}zr›         Raise / lower ‹'foldlevel'›                   Folding
+  ‹{count}zm›                                                     |folding|
+
+                                                                     *zx* *zX*
+  ‹zx› ‹zX›             Re-apply ‹'foldlevel'› (‹zx› then reveals the   Folding
+                    cursor line)                                |folding|
+
+                                                                *zd* *zD* *zE*
+  ‹zd› ‹zD› ‹zE›          Delete the fold under the cursor / it and   Folding
+                    its nested folds / every fold               |folding|
+
+                                                                     *zj* *zk*
+  ‹zj› ‹zk›             Move to the start of the next fold / end of Folding
+                    the previous one                            |folding|
+
+                                                                     *[z* *]z*
+  ‹{count}[z›         Move to the start / end of the open fold    Folding
+  ‹{count}]z›         around the cursor                           |folding|
+
+                                                                *zn* *zN* *zi*
+  ‹zn› ‹zN› ‹zi›          Turn folding off / on / toggle it           Folding
+                    (‹'foldenable'›)                              |folding|
+  ---------------------------------------------------------------------------
+
+In the ‹z<CR>›-style commands, ‹{count}› names the line to place instead of the
+cursor's.
+
+
+The [ and ] family                                            *the-and-family*
+
+The core binds ‹[z› and ‹]z› (the fold edges, listed with the ‹z› family above). The
+rest are the Lua-defined diagnostic jumps above: ‹]d› ‹[d› ‹]e› ‹[e›. Vim's ‹[[›, ‹]]›,
+‹[(›, ‹[{› and the others do nothing.
+
+
+The <C-w> family                                              *the-c-w-family*
+
+  ---------------------------------------------------------------------------
+  Key                 What it does                        Documented in
+  ------------------- ----------------------------------- -------------------
+                                       *<C-w>s* *CTRL-W_s* *<C-w>v* *CTRL-W_v*
+  ‹<C-w>s› ‹<C-w>v›       Split the window horizontally /     Windows, tabs and
+                      vertically                          docks |windows|
+
+                                       *<C-w>w* *CTRL-W_w* *<C-w>W* *CTRL-W_W*
+  ‹<C-w>w› ‹<C-w>W›       Focus the next / previous window;   Windows, tabs and
+                      ‹{count}<C-w>w› focuses window        docks |windows|
+                      ‹{count}›
+
+          *<C-w>h* *CTRL-W_h* *<C-w>j* *CTRL-W_j* *<C-w>k* *CTRL-W_k* *<C-w>l*
+                                                                    *CTRL-W_l*
+  ‹<C-w>h› ‹<C-w>j›       Focus the window to the left /      Windows, tabs and
+  ‹<C-w>k› ‹<C-w>l›       below / above / right               docks |windows|
+
+          *<C-w>H* *CTRL-W_H* *<C-w>J* *CTRL-W_J* *<C-w>K* *CTRL-W_K* *<C-w>L*
+                                                                    *CTRL-W_L*
+  ‹<C-w>H› ‹<C-w>J›       Swap buffers with the neighbor on   Windows, tabs and
+  ‹<C-w>K› ‹<C-w>L›       that side and follow                docks |windows|
+
+                                                           *<C-w>c* *CTRL-W_c*
+  ‹<C-w>c›              Close the window (refuses the last  Windows, tabs and
+                      one)                                docks |windows|
+
+                                                           *<C-w>q* *CTRL-W_q*
+  ‹<C-w>q›              Quit the window (‹:quit›)             Windows, tabs and
+                                                          docks |windows|
+
+                                                           *<C-w>o* *CTRL-W_o*
+  ‹<C-w>o›              Keep only this window               Windows, tabs and
+                                                          docks |windows|
+
+                                                           *<C-w>T* *CTRL-W_T*
+  ‹<C-w>T›              Move the window to a new tab        Windows, tabs and
+                                                          docks |windows|
+
+                                                           *<C-w>=* *CTRL-W_=*
+  ‹<C-w>=›              Make every window the same size     Windows, tabs and
+                                                          docks |windows|
+
+                                       *<C-w>+* *CTRL-W_+* *<C-w>-* *CTRL-W_-*
+  ‹{count}<C-w>+›       Taller / shorter                    Windows, tabs and
+  ‹{count}<C-w>-›                                           docks |windows|
+
+                                                  *<C-w>>* *CTRL-W_>* *<C-w><*
+  ‹{count}<C-w>>›       Wider / narrower                    Windows, tabs and
+  ‹{count}<C-w><›                                           docks |windows|
+
+                                                           *<C-w>_* *CTRL-W__*
+  ‹<C-w>_› ‹<C-w>|›       Maximize height / width             Windows, tabs and
+                                                          docks |windows|
+
+                                              *<C-w>d* *CTRL-W_d* *<C-w><C-d>*
+  ‹<C-w>d› ‹<C-w><C-d>›   Show the diagnostics on the cursor  Language features
+                      line in a float                     |language|
+
+                                                                 *<C-w><C-w>h*
+  ‹<C-w><C-w>h› ‹j› ‹k› ‹l›   Cross focus to the dock on that     Windows, tabs and
+                      side, or back to the main area      docks |windows|
+
+                                                                 *<C-w><C-w>H*
+  ‹<C-w><C-w>H› ‹J› ‹K› ‹L›   Move the buffer to the dock on that Windows, tabs and
+                      side, or back to the main area      docks |windows|
+
+                                                                  *<C-w><C-w>*
+  ‹<C-w><C-w>{cmd}›     Cross to the other layer, then run  Windows, tabs and
+                      ‹<C-w>{cmd}› there                    docks |windows|
+  ---------------------------------------------------------------------------
+
+‹<C-w><C-w>› is bemtvi's dock-layer prefix, not "next window" as in vim. It
+works from every mode: Insert, Visual, Select, Command-line and Terminal as
+well as Normal. ‹<C-w>H›/‹J›/‹K›/‹L› swap buffers with the neighbor instead of moving
+the window to the far edge as vim does. Only ‹<C-w><C-w>› and ‹<C-w><C-d>› have a
+control-key form; ‹<C-w><C-j>› and the like do nothing.
+
+
+Operators                                                     *keys-operators*
+
+An operator waits for a motion or text object, then acts on the text it
+covers. Typing the operator twice acts on whole lines. ‹{count}› can go before
+the operator, before the motion, or both (‹2d3w› deletes six words).
+
+  --------------------------------------------------------------------------
+  Key    Doubled            What it does                 Documented in
+  ------ ------------------ ---------------------------- -------------------
+                                                                           *d*
+  ‹d›      ‹{count}dd›          Delete                       Changing text
+                                                         |changing|
+
+                                                                           *c*
+  ‹c›      ‹{count}cc›          Change: delete, then Insert  Changing text
+                                                         |changing|
+
+                                                                           *y*
+  ‹y›      ‹{count}yy›          Yank                         Registers
+                                                         |registers|
+
+                                                                           *=*
+  ‹=›      ‹{count}==›          Reindent                     Changing text
+                                                         |changing|
+
+                                                                       *>* *<*
+  ‹>› ‹<›    ‹{count}>>›          Shift right / left by        Changing text
+         ‹{count}<<›          ‹'shiftwidth'›                 |changing|
+
+  ‹gc›     ‹{count}gcc›         Toggle comments              Changing text
+                            (‹'commentstring'›)            |changing|
+
+  ‹gu› ‹gU›  ‹guu› ‹gUU› ‹g~~› (or    Lowercase / uppercase /      Changing text
+  ‹g~›     ‹gugu› …)            toggle case                  |changing|
+
+  ‹zf›                        Create a fold over the lines Folding |folding|
+  --------------------------------------------------------------------------
+
+
+==============================================================================
+2. Operator-pending mode                               *operator-pending-mode*
+
+After an operator, every motion in the Moving |keys-moving|, Searching
+|keys-searching| and Marks and jumps |marks-and-jumps| tables above works, and
+so do ‹gg›, ‹gj›, ‹gk›, ‹g0›, ‹g^›, ‹g$›, ‹g`› and ‹g'›. A search can be the motion too:
+‹d/foo<CR>› deletes up to the next ‹foo›, and ‹dn›, ‹dN›, ‹d*› and ‹d#› take the next
+match.
+
+Text objects select a span around the cursor. ‹i› takes the inside, ‹a› takes the
+object with its surroundings (the delimiters, or the trailing space of a
+word). They work after an operator and in Visual mode.
+
+  ---------------------------------------------------------------------------
+  Key               Object                          Documented in
+  ----------------- ------------------------------- -------------------------
+                                                                     *iw* *aw*
+  ‹iw› ‹aw›             Word                            Text objects
+                                                    |text-objects|
+
+                                                                     *iW* *aW*
+  ‹iW› ‹aW›             WORD                            Text objects
+                                                    |text-objects|
+
+                                                                     *is* *as*
+  ‹is› ‹as›             Sentence                        Text objects
+                                                    |text-objects|
+
+                                                                     *ip* *ap*
+  ‹ip› ‹ap›             Paragraph                       Text objects
+                                                    |text-objects|
+
+                                                 *i(* *i)* *ib* *a(* *a)* *ab*
+  ‹i(› ‹i)› ‹ib› / ‹a(› ‹a)›  Parentheses                     Text objects
+  ‹ab›                                                |text-objects|
+
+                                                 *i{* *i}* *iB* *a{* *a}* *aB*
+  ‹i{› ‹i}› ‹iB› / ‹a{› ‹a}›  Braces                          Text objects
+  ‹aB›                                                |text-objects|
+
+                                                           *i[* *i]* *a[* *a]*
+  ‹i[› ‹i]› / ‹a[› ‹a]›     Brackets                        Text objects
+                                                    |text-objects|
+
+                                                           *i<* *i>* *a<* *a>*
+  ‹i<› ‹i>› / ‹a<› ‹a>›     Angle brackets                  Text objects
+                                                    |text-objects|
+
+                                                 *i"* *a"* *i'* *a'* *i`* *a`*
+  ‹i"› ‹a"›, ‹i'› ‹a'›, ‹i`›  Quoted string                   Text objects
+  ‹a`›                                                |text-objects|
+
+                                                                     *if* *af*
+  ‹if› ‹af›             Function (tree-sitter)          Text objects
+                                                    |text-objects|
+
+                                                                     *ia* *aa*
+  ‹ia› ‹aa›             Argument / parameter            Text objects
+                    (tree-sitter)                   |text-objects|
+
+                                                                     *ic* *ac*
+  ‹ic› ‹ac›             Comment (tree-sitter)           Text objects
+                                                    |text-objects|
+
+                                                                     *it* *at*
+  ‹it› ‹at›             Class / type (tree-sitter)      Text objects
+                                                    |text-objects|
+  ---------------------------------------------------------------------------
+
+The tree-sitter objects need a grammar with a ‹textobjects.scm› query for the
+buffer's language; without one they select nothing. ‹it›/‹at› is the class object,
+not vim's XML tag block. ‹btv.textobject.map› |btv.textobject| adds your own.
+
+Forcing a motion's type (‹dvw›, ‹dVj›, ‹d<C-v>j›) is not implemented and says so.
+
+
+==============================================================================
+3. Visual mode                                              *keys-visual-mode*
+
+Every motion and text object from the tables above moves the cursor and
+extends the selection. These keys act on the selection:
+
+  --------------------------------------------------------------------------
+  Key       What it does                                Documented in
+  --------- ------------------------------------------- --------------------
+                                                                   *v_d* *v_x*
+  ‹d› ‹x›       Delete the selection                        Visual and Select
+                                                        mode |visual|
+
+                                                                   *v_D* *v_X*
+  ‹D› ‹X›       Delete the selected lines                   Visual and Select
+                                                        mode |visual|
+
+                                                                   *v_c* *v_s*
+  ‹c› ‹s›       Change the selection                        Visual and Select
+                                                        mode |visual|
+
+                                                             *v_C* *v_S* *v_R*
+  ‹C› ‹S› ‹R›     Change the selected lines                   Visual and Select
+                                                        mode |visual|
+
+                                                                         *v_y*
+  ‹y›         Yank the selection                          Visual and Select
+                                                        mode |visual|
+
+                                                                         *v_Y*
+  ‹Y›         Yank the selected lines                     Visual and Select
+                                                        mode |visual|
+
+                                                                   *v_p* *v_P*
+  ‹p› ‹P›       Replace the selection with a register (‹P›    Registers
+            leaves the register unchanged)              |registers|
+
+                                                                         *v_r*
+  ‹r{char}›   Replace every selected character with       Visual and Select
+            ‹{char}›                                      mode |visual|
+
+                                                                  *v_J* *v_gJ*
+  ‹J› ‹gJ›      Join the selected lines (‹gJ› without         Changing text
+            adjusting spaces)                           |changing|
+
+                                                             *v_>* *v_<* *v_=*
+  ‹>› ‹<› ‹=›     Shift right / left, reindent                Changing text
+                                                        |changing|
+
+                                                                  *v_u* *v_gu*
+  ‹u› ‹gu›      Lowercase                                   Changing text
+                                                        |changing|
+
+                                                                  *v_U* *v_gU*
+  ‹U› ‹gU›      Uppercase                                   Changing text
+                                                        |changing|
+
+                                                                  *v_~* *v_g~*
+  ‹~› ‹g~›      Toggle case                                 Changing text
+                                                        |changing|
+
+                                                                        *v_gc*
+  ‹gc›        Toggle comments                             Changing text
+                                                        |changing|
+
+                                                                        *v_zf*
+  ‹zf›        Create a fold over the selected lines       Folding |folding|
+
+                                                                   *v_o* *v_O*
+  ‹o› ‹O›       Move the cursor to the other end of the     Visual and Select
+            selection                                   mode |visual|
+
+                                                                   *v_I* *v_A*
+  ‹I› ‹A›       Leave Visual and insert at the start / end  Visual and Select
+            of the cursor's line                        mode |visual|
+
+                                                                   *v_v* *v_V*
+  ‹v› ‹V›       Switch to charwise / linewise Visual; the   Visual and Select
+            key of the current Visual mode leaves it    mode |visual|
+
+                                                          *v_<C-g>* *v_CTRL-G*
+  ‹<C-g>›     Switch to Select mode, keeping the          Visual and Select
+            selection                                   mode |visual|
+
+  ‹:›         Command line with the ‹'<,'>› range           Visual and Select
+                                                        mode |visual|
+
+                                                                     *v_<Esc>*
+  ‹<Esc>›     Leave Visual mode                           Visual and Select
+                                                        mode |visual|
+
+                                              *v_<C-c>* *v_CTRL-C* *v_<C-S-c>*
+  ‹<C-c>›     ⟨(Lua)⟩ Copy the selection to the system      Registers
+  ‹<C-S-c>›   clipboard (‹"+y›)                             |registers|
+  --------------------------------------------------------------------------
+
+‹u› in Visual lowercases instead of undoing, and ‹<C-r>› does nothing. Pressing ‹v›
+in charwise Visual (or ‹V› in linewise) keeps the selection; leave with ‹<Esc>›.
+‹<C-w>› alone is not a window prefix here. ‹<C-v>› and ‹<C-q>› report that blockwise
+Visual is not implemented.
+
+
+==============================================================================
+4. Select mode                                              *keys-select-mode*
+
+Enter Select mode with ‹gh› or ‹gH› from Normal, or ‹<C-g>› from Visual. Snippet
+placeholders also open in Select mode.
+
+  ---------------------------------------------------------------------------
+  Key          What it does                            Documented in
+  ------------ --------------------------------------- ----------------------
+  any          Replace the selection and type the key  Visual and Select mode
+  printable                                            |visual|
+  key
+
+                                                                      *s_<CR>*
+  ‹<CR>›         Replace the selection with a line break Visual and Select mode
+                                                       |visual|
+
+                                                            *s_<BS>* *s_<Del>*
+  ‹<BS>› ‹<Del>›   Delete the selection                    Visual and Select mode
+                                                       |visual|
+
+                                                          *s_<C-g>* *s_CTRL-G*
+  ‹<C-g>›        Switch back to Visual mode              Visual and Select mode
+                                                       |visual|
+
+                                                                     *s_<Esc>*
+  ‹<Esc>›        Keep the text and leave (to Normal, or  Visual and Select mode
+               to Insert for a snippet placeholder)    |visual|
+
+                                                         *s_<Tab>* *s_<S-Tab>*
+  ‹<Tab>›        In a snippet, jump to the next /        Completion and
+  ‹<S-Tab>›      previous placeholder                    snippets |completion|
+  ---------------------------------------------------------------------------
+
+Any other key ends Select mode and runs as a Normal-mode key from the end of
+the selection.
+
+
+==============================================================================
+5. Insert mode                                                   *insert-mode*
+
+  --------------------------------------------------------------------------
+  Key             What it does                          Documented in
+  --------------- ------------------------------------- --------------------
+                                                                     *i_<Esc>*
+  ‹<Esc>›           Back to Normal mode                   Insert mode |insert|
+
+                                                                      *i_<CR>*
+  ‹<CR>›            Break the line                        Insert mode |insert|
+
+                                                                     *i_<Tab>*
+  ‹<Tab>›           Insert a tab, or spaces per           Insert mode |insert|
+                  ‹'expandtab'› / ‹'softtabstop'›
+
+                                                                      *i_<BS>*
+  ‹<BS>›            Delete before the cursor (joins lines Insert mode |insert|
+                  at column 0)
+
+                                                                     *i_<Del>*
+  ‹<Del>›           Delete under the cursor (joins the    Insert mode |insert|
+                  next line at the end)
+
+                                    *i_<Left>* *i_<Right>* *i_<Up>* *i_<Down>*
+  ‹<Left>› ‹<Right>›  Move the cursor                       Insert mode |insert|
+  ‹<Up>› ‹<Down>›
+
+                                                          *i_<Home>* *i_<End>*
+  ‹<Home>› ‹<End>›    First column / end of the line        Insert mode |insert|
+
+                                                   *i_<PageDown>* *i_<PageUp>*
+  ‹<PageDown>›      Scroll a page down / up               Insert mode |insert|
+  ‹<PageUp>›
+
+                                                          *i_<C-w>* *i_CTRL-W*
+  ‹<C-w>›           Delete the word before the cursor     Insert mode |insert|
+
+                                     *i_<C-t>* *i_CTRL-T* *i_<C-d>* *i_CTRL-D*
+  ‹<C-t>› ‹<C-d>›     Indent / outdent the line by          Insert mode |insert|
+                  ‹'shiftwidth'›
+
+                                                          *i_<C-u>* *i_CTRL-U*
+  ‹<C-u>›           Delete everything before the cursor   Insert mode |insert|
+                  on the line
+
+                                                          *i_<C-r>* *i_CTRL-R*
+  ‹<C-r>{reg}›      Insert register ‹{reg}›                 Registers
+                                                        |registers|
+
+                                                                *i_<C-r><C-w>*
+  ‹<C-r><C-w>›      Insert the word under the cursor      Insert mode |insert|
+
+                                                       *i_<C-r>=* *i_CTRL-R_=*
+  ‹<C-r>=›          Insert the result of an expression    Registers
+                                                        |registers|
+
+                                                          *i_<C-o>* *i_CTRL-O*
+  ‹<C-o>›           Run one Normal-mode command, then     Insert mode |insert|
+                  return to Insert
+
+                                                       *i_<C-g>u* *i_CTRL-G_u*
+  ‹<C-g>u›          Start a new undo step here            Undo and repeat
+                                                        |undo-repeat|
+
+                                              *i_<C-v>* *i_CTRL-V* *i_<C-S-v>*
+  ‹<C-v>› ‹<C-S-v>›   ⟨(Lua)⟩ Insert the system clipboard     Registers
+                  (‹<C-r>+›)                              |registers|
+
+                                                          *i_<C-k>* *i_CTRL-K*
+  ‹<C-k>›           ⟨(Lua, buffer-local when a language⟩    Language features
+                  ⟨server is attached)⟩ Signature help    |language|
+
+                                                  *i_<C-Space>* *i_<C-x><C-o>*
+  ‹<C-Space>›       ⟨(Lua, installed by⟩                    Completion and
+  ‹<C-x><C-o>›      ⟨‹btv.complete.setup{}›)⟩ Open the        snippets
+                  completion popup                      |completion|
+  --------------------------------------------------------------------------
+
+While the completion popup is open:
+
+  ---------------------------------------------------------------------------
+  Key          What it does                          Documented in
+  ------------ ------------------------------------- ------------------------
+                                                          *i_<C-n>* *i_CTRL-N*
+  ‹<C-n>› ‹<Tab>›  Highlight the next item               Completion and snippets
+  ‹<Down>›                                             |completion|
+
+                                              *i_<C-p>* *i_CTRL-P* *i_<S-Tab>*
+  ‹<C-p>›        Highlight the previous item           Completion and snippets
+  ‹<S-Tab>› ‹<Up>›                                       |completion|
+
+                                                          *i_<C-y>* *i_CTRL-Y*
+  ‹<C-y>› ‹<CR>›   Accept the highlighted item (‹<CR>›     Completion and snippets
+               breaks the line when none is)         |completion|
+
+                                                          *i_<C-e>* *i_CTRL-E*
+  ‹<C-e>›        Close the popup                       Completion and snippets
+                                                     |completion|
+  ---------------------------------------------------------------------------
+
+‹btv.complete.setup{ keys = … }› rebinds these. While a snippet is being filled,
+‹<Tab>› and ‹<S-Tab>› jump between its placeholders, ahead of the popup.
+
+In Replace mode (‹R›), typed characters overwrite and ‹<BS>› puts the original
+characters back.
+
+‹<C-c>› does not leave Insert mode. ‹<C-a>›, ‹<C-e>› and ‹<C-y>› (outside the popup)
+and the ‹<C-g>› commands other than ‹<C-g>u› are not bound, and ‹<C-n>› / ‹<C-p>› do
+nothing until a popup is open.
+
+
+==============================================================================
+6. Command-line mode                                       *command-line-mode*
+
+These apply on the ‹:› line, the ‹/› and ‹?› search lines and ‹btv.ui.input› prompts.
+All but the register keys are Lua-defined in the ‹cmdline› keymap mode, so
+‹btv.keymap.set("cmdline", lhs, btv.cmdline.actions.<name>)› rebinds them.
+
+  ---------------------------------------------------------------------------
+  Key          What it does                          Documented in
+  ------------ ------------------------------------- ------------------------
+                                                                      *c_<CR>*
+  ‹<CR>›         ⟨(Lua)⟩ Run the line                    Modes |modes|
+
+                                                                     *c_<Esc>*
+  ‹<Esc>›        ⟨(Lua)⟩ Cancel                          Modes |modes|
+
+                                                            *c_<BS>* *c_<Del>*
+  ‹<BS>› ‹<Del>›   ⟨(Lua)⟩ Delete before / under the       Modes |modes|
+               cursor
+
+                                                        *c_<Left>* *c_<Right>*
+  ‹<Left>›       ⟨(Lua)⟩ Move the cursor                 Modes |modes|
+  ‹<Right>›
+
+                                               *c_<Home>* *c_<C-b>* *c_CTRL-B*
+  ‹<Home>› ‹<C-b>› ⟨(Lua)⟩ To the start of the line        Modes |modes|
+
+                                                *c_<End>* *c_<C-e>* *c_CTRL-E*
+  ‹<End>› ‹<C-e>›  ⟨(Lua)⟩ To the end of the line          Modes |modes|
+
+                                                 *c_<Up>* *c_<C-p>* *c_CTRL-P*
+  ‹<Up>› ‹<C-p>›   ⟨(Lua)⟩ Older history entry             Modes |modes|
+
+                                               *c_<Down>* *c_<C-n>* *c_CTRL-N*
+  ‹<Down>› ‹<C-n>› ⟨(Lua)⟩ Newer history entry             Modes |modes|
+
+                                                         *c_<Tab>* *c_<S-Tab>*
+  ‹<Tab>›        ⟨(Lua)⟩ Open the completion popup, then Completion and snippets
+  ‹<S-Tab>›      cycle forward / backward              |completion|
+
+                                                          *c_<C-r>* *c_CTRL-R*
+  ‹<C-r>{reg}›   Insert register ‹{reg}›                 Registers |registers|
+
+                                                                *c_<C-r><C-w>*
+  ‹<C-r><C-w>›   Insert the word under the buffer      Modes |modes|
+               cursor
+
+                                                       *c_<C-r>=* *c_CTRL-R_=*
+  ‹<C-r>=›       Insert the result of an expression    Registers |registers|
+
+                                              *c_<C-v>* *c_CTRL-V* *c_<C-S-v>*
+  ‹<C-v>›        ⟨(Lua)⟩ Insert the system clipboard     Registers |registers|
+  ‹<C-S-v>›
+  ---------------------------------------------------------------------------
+
+While the completion popup is open, ‹<C-n>› / ‹<C-p>› move through it instead of
+the history, ‹<CR>› accepts the highlighted item and runs the line, and ‹<Esc>›
+closes the popup before it cancels the line. There is no ‹<C-w>› or ‹<C-u>› on the
+command line.
+
+
+==============================================================================
+7. Terminal mode                                               *terminal-mode*
+
+In a terminal buffer, every key goes to the running program except these:
+
+  --------------------------------------------------------------------------
+  Key                What it does                           Documented in
+  ------------------ -------------------------------------- ----------------
+                                                                *t_<C-\><C-n>*
+  ‹<C-\><C-n>›         Leave to Normal mode                   The terminal
+                                                            |terminal|
+
+                                                           *t_<Esc><Esc><Esc>*
+  ‹<Esc><Esc><Esc>›    Leave to Normal mode, when pressed in  The terminal
+                     quick succession (the first two still  |terminal|
+                     reach the program)
+
+                                                    *t_<C-\><C-r>* *t_<C-S-r>*
+  ‹<C-\><C-r>{reg}›    Type register ‹{reg}› into the program   The terminal
+  ‹<C-S-r>{reg}›       (‹<C-w>› for the word under the cursor)  |terminal|
+
+  ‹<C-w><C-w>…›        The dock-layer chord (see The ‹<C-w>›    Windows, tabs
+                     family |the-c-w-family|)               and docks
+                                                            |windows|
+  --------------------------------------------------------------------------
+
+‹<C-\>› followed by any other key sends both to the program. In Normal mode on a
+terminal buffer, ‹i›, ‹a›, ‹I›, ‹A›, ‹o› and ‹O› return to Terminal mode instead of
+editing.
+
+
+==============================================================================
+8. Mouse                                                          *keys-mouse*
+
+  ---------------------------------------------------------------------------
+  Key                  What it does                        Documented in
+  -------------------- ----------------------------------- ------------------
+                                                                 *<LeftMouse>*
+  ‹<LeftMouse>›          Focus the window and place the      The interface
+                       cursor; on a tab, switch to it; on  |interface|
+                       a divider or dock edge, start a
+                       resize
+
+                                               *<2-LeftMouse>* *<3-LeftMouse>*
+  ‹<2-LeftMouse>›        Select the word / line              The interface
+  ‹<3-LeftMouse>›                                            |interface|
+
+                                                                  *<LeftDrag>*
+  ‹<LeftDrag>›           Extend the selection (or resize,    The interface
+                       after a press on a divider)         |interface|
+
+                                                               *<S-LeftMouse>*
+  ‹<S-LeftMouse>›        Extend the selection to the click   The interface
+                                                           |interface|
+
+                                                                *<RightMouse>*
+  ‹<RightMouse>›         Open the context menu (‹'mousemodel'› The context menu
+                       is ‹popup_setpos›)                    |context-menu|
+
+                                                               *<MiddleMouse>*
+  ‹<MiddleMouse>›        Put the ‹"*› register at the click    Registers
+                                                           |registers|
+
+                                         *<ScrollWheelUp>* *<ScrollWheelDown>*
+  ‹<ScrollWheelUp>›      Scroll the window under the pointer The interface
+  ‹<ScrollWheelDown>›    by ‹'mousescroll'›; with ‹<S-…>›, by a  |interface|
+                       page
+  ---------------------------------------------------------------------------
+
+Each of these is a mappable key name. In multi-cursor placement mode a left
+click toggles a cursor at the clicked spot instead. A click on an open menu or
+picker acts on that widget.
+
+
+==============================================================================
+9. Read-only buffers and panels                 *read-only-buffers-and-panels*
+
+These are ⟨(Lua)⟩ buffer-local maps on the editor's own special buffers. They
+bind in Normal mode and in the modeless layer.
+
+  ---------------------------------------------------------------------------
+  Buffer           Key             What it does        Documented in
+  ---------------- --------------- ------------------- ----------------------
+  File explorer    ‹<CR>›            Open the entry      Files and buffers
+                   ‹<2-LeftMouse>›                       |files|
+
+  File explorer    ‹-›               Parent directory    Files and buffers
+                                                       |files|
+
+  Quickfix /       ‹<CR>›            Jump to the entry   Quickfix and location
+  location list                                        lists |lists|
+
+  ‹:ls› list         ‹<CR>›            Switch to the       Files and buffers
+                                   buffer              |files|
+
+  ‹:lspanels› list   ‹<CR>›            Show that panel     The interface
+                                                       |interface|
+
+  ‹:messages›        ‹C›               Clear the message   The interface
+                                   log                 |interface|
+
+  Any panel        ‹q› ‹<Esc>›         Close the panel     The interface
+                                                       |interface|
+
+  A ‹btv.view› pane  ‹<CR>›            Select the entry    Windows, tabs and
+                   ‹<2-LeftMouse>›                       docks |windows|
+
+  Help window      ‹<C-]>› ‹<CR>›      Follow the tag      Getting help |help|
+                                   under the cursor
+
+  Help window      ‹<C-t>›           Back along the tag  Getting help |help|
+                                   stack
+
+  Help window      ‹q›               Close the help      Getting help |help|
+                                   window
+  ---------------------------------------------------------------------------
+
+The picker has its own keys (‹<C-n>›, ‹<C-p>›, ‹<CR>›, ‹<C-x>›, ‹<C-v>›, ‹<C-t>›, ‹<Tab>›,
+…), listed in The picker |picker|. A ‹btv.ui.select› menu takes ‹j› / ‹k› / ‹<C-n>› /
+‹<C-p>› / ‹<Down>› / ‹<Up>› to move, ‹gg› / ‹<Home>› and ‹G› / ‹<End>› for the first and
+last item, ‹<CR>› to choose and ‹<Esc>› / ‹q› to cancel.
+
+
+==============================================================================
+10. Multi-cursor placement mode                  *multi-cursor-placement-mode*
+
+‹<A-c>› enters placement mode and drops a cursor. There, ‹c› drops another cursor,
+‹{count}c{motion}› drops one at each step of the motion, and ‹<Esc>› finishes
+placement. The full key list is in Multi-cursor |multicursor|.
+
+
+==============================================================================
+11. Helix mode                                               *keys-helix-mode*
+
+‹:helix› toggles the selection-first editing model, and ‹btv.helix.enable()› turns
+it on from a config. Its keys replace Normal mode's while it is on; they are
+listed in Helix mode |helix-mode|.
+
+
+==============================================================================
+12. Modeless editing                                        *modeless-editing*
+
+‹:set modeless› (GUI and browser only) keeps every buffer in Insert mode and
+adds desktop-style keys: Shift-arrow selection, ‹<C-c>›, ‹<C-x>›, ‹<C-v>›, ‹<C-z>›,
+and more. They are listed in Modeless editing |modeless|.
+
+
+==============================================================================
+13. Vim keys bemtvi doesn't bind                 *vim-keys-bemtvi-doesnt-bind*
+
+These vim keys do nothing in bemtvi, or do something else:
+
+- ‹q› and ‹@›: macros record on ‹<F2>› and play on ‹<F3>›. ‹q› stays free for closing
+    panels. ‹btv.keymap.set("n", "q", "<F2>")› and ‹btv.keymap.set("n", "@",›
+    ‹"<F3>")› bring vim's keys back.
+- ‹<C-v>› and ‹<C-q>›: there is no blockwise Visual mode. In Normal, Insert and
+    on the command line ‹<C-v>› pastes the system clipboard.
+- ‹gq›, ‹gw›: no formatting operator.
+- ‹ge›, ‹gE›: no backward-to-word-end motion.
+- ‹gi›, ‹gp›, ‹gP›, ‹gf›, ‹gx›, ‹ga›, ‹g8›, ‹g?›: not bound. ‹gd›, ‹gD› and ‹gr› exist only while
+    a language server is attached.
+- ‹K›: hover documentation, only with a language server. For help on the word
+    under the cursor, map ‹btv.help.keyword› (Getting help |help|).
+- ‹U› (undo line), ‹ZZ›, ‹ZQ›, ‹!› (filter), ‹<Del>› in Normal: not bound.
+- ‹<C-a>›, ‹<C-x>›: no increment or decrement.
+- ‹<C-l>›, ‹<C-g>› in Normal: not bound. ‹<C-]>› follows a tag only in the help
+    window.
+- ‹[[›, ‹]]›, ‹[(›, ‹[{› and the other bracket motions: not bound.
+- ‹zh›, ‹zl›, ‹zs›, ‹ze›: not bound.
+- ‹<C-w>n›, ‹<C-w>x›, ‹<C-w>r›, ‹<C-w>p›, and ‹<C-w><C-h>›-style control-key forms
+    other than ‹<C-w><C-w>› and ‹<C-w><C-d>›: not bound. ‹<C-w><C-w>› is the dock
+    prefix, not "next window".
+- ‹it› / ‹at›: the tree-sitter class object, not the XML tag block.
+- ‹dv›, ‹dV›, ‹d<C-v>›: forced motions are not implemented.
+- In Insert mode: ‹<C-c>› does not leave Insert; ‹<C-a>› and the ‹<C-g>› commands
+    other than ‹<C-g>u› are not bound.
+- On the command line: ‹<C-w>› and ‹<C-u>› are not bound.
+
+Generated by panvimdoc <https://github.com/kdheepak/panvimdoc>
+
+bemtvi: inline-code=‹› bold=«» italic=⟨⟩
+vim:tw=78:ts=8:noet:ft=help:norl:

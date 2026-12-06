@@ -1476,3 +1476,90 @@ async fn hl_blend_mixes_ratio_of_the_first_colour_into_the_second() {
         assert!(err != "OK" && err.contains(needle), "{args}: {err}");
     }
 }
+
+// ----- the `:highlight` command -----------------------------------------------
+
+#[tokio::test]
+async fn highlight_command_defines_a_group() {
+    let (rpc, _i) = start(None).await;
+    feed(
+        &rpc,
+        ":hi MyGroup guifg=#ff0000 guibg=#000080 gui=bold,italic<CR>",
+    );
+    let map = get_hl(&rpc, "MyGroup").await;
+    assert_eq!(hl_color(&map, "fg"), Some(hex("ff0000")));
+    assert_eq!(hl_color(&map, "bg"), Some(hex("000080")));
+    assert!(hl_flag(&map, "bold") && hl_flag(&map, "italic"));
+    // A second `:hi` merges: the background stays, the foreground changes.
+    feed(&rpc, ":hi MyGroup guifg=#00ff00<CR>");
+    let map = get_hl(&rpc, "MyGroup").await;
+    assert_eq!(hl_color(&map, "fg"), Some(hex("00ff00")));
+    assert_eq!(hl_color(&map, "bg"), Some(hex("000080")));
+}
+
+#[tokio::test]
+async fn highlight_link_and_clear() {
+    let (rpc, _i) = start(None).await;
+    feed(&rpc, ":hi Base guifg=#123456<CR>:hi link Alias Base<CR>");
+    assert_eq!(
+        hl_color(&get_hl(&rpc, "Alias").await, "fg"),
+        Some(hex("123456"))
+    );
+    // `default` doesn't replace a group that is already defined.
+    feed(
+        &rpc,
+        ":hi Other guifg=#abcdef<CR>:hi default link Alias Other<CR>",
+    );
+    assert_eq!(
+        hl_color(&get_hl(&rpc, "Alias").await, "fg"),
+        Some(hex("123456"))
+    );
+    feed(&rpc, ":hi clear Base<CR>");
+    assert!(
+        get_hl(&rpc, "Base").await.is_empty(),
+        ":hi clear {{group}} clears it"
+    );
+}
+
+#[tokio::test]
+async fn highlight_command_errors_are_loud() {
+    let (rpc, mut incoming) = start(None).await;
+    let map = redraw_after(&rpc, &mut incoming, ":hi G frob=1<CR>").await;
+    assert!(message(&map).contains("E423"), "got {:?}", message(&map));
+    let map = redraw_after(&rpc, &mut incoming, ":hi G guifg<CR>").await;
+    assert!(message(&map).contains("E416"), "got {:?}", message(&map));
+    let map = redraw_after(&rpc, &mut incoming, ":hi G gui=blinky<CR>").await;
+    assert!(message(&map).contains("E418"), "got {:?}", message(&map));
+    let map = redraw_after(&rpc, &mut incoming, ":hi G guifg=nocolor<CR>").await;
+    assert!(message(&map).contains("E254"), "got {:?}", message(&map));
+    let map = redraw_after(&rpc, &mut incoming, ":hi Nope<CR>").await;
+    assert!(message(&map).contains("E411"), "got {:?}", message(&map));
+}
+
+#[tokio::test]
+async fn highlight_shows_one_group() {
+    let (rpc, mut incoming) = start(None).await;
+    feed(&rpc, ":hi Shown guifg=#ff0000 gui=bold<CR>");
+    let map = redraw_after(&rpc, &mut incoming, ":hi Shown<CR>").await;
+    let msg = message(&map);
+    assert!(
+        msg.contains("Shown") && msg.contains("guifg=#ff0000") && msg.contains("gui=bold"),
+        "got {msg:?}"
+    );
+}
+
+#[tokio::test]
+async fn bare_highlight_lists_the_groups() {
+    let (rpc, _i) = start(None).await;
+    feed(
+        &rpc,
+        ":hi ListedA guifg=#ff0000<CR>:hi link ListedB ListedA<CR>",
+    );
+    feed_sync(&rpc, ":hi<CR>").await;
+    let shown = lines(&rpc).await;
+    assert!(
+        shown.iter().any(|l| l == "ListedA xxx guifg=#ff0000")
+            && shown.iter().any(|l| l == "ListedB xxx links to ListedA"),
+        "listing was: {shown:?}"
+    );
+}

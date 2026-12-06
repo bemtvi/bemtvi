@@ -481,7 +481,7 @@ end
 -- whenever `event` fires. Returns the autocmd's numeric id (pass it to
 -- `btv.autocmd.del` to remove it). `event` is an event name (`"FileType"`,
 -- `"BufEnter"`, …) or a list of names to share one handler — see the
--- [autocommand events](../plugins/autocmd-events.md) reference for the events
+-- [autocommand events](../reference/autocmd-events.md) reference for the events
 -- bemtvi emits and what each carries. neovim aliases (`"BufRead"` -> `BufReadPost`,
 -- `"BufWrite"` -> `BufWritePre`, `"BufCreate"` -> `BufAdd`, `"FileEncoding"` ->
 -- `EncodingChanged`) are accepted and canonicalized to the real event.
@@ -542,6 +542,12 @@ function btv.autocmd.create(event, opts)
   au_check_patterns(event, opts.pattern)
   autocmd_seq = autocmd_seq + 1
   local group = au_resolve_group(opts.group, "nvim_create_autocmd")
+  -- bemtvi's own autocmds (registered while the prelude loads) get a group of their
+  -- own, so a config's `:autocmd!` — which clears the ungrouped default group, as in
+  -- vim — can't delete the editor's built-in behaviour along with its own.
+  if group == nil and btv._prelude_loading then
+    group = btv.augroup.create("bemtvi", { clear = false })
+  end
   local buffer = btv._refuse_pending_buffer(opts.buffer, "btv.autocmd.create")
   if buffer == 0 then
     buffer = btv._cur_buf and btv._cur_buf.bufnr or 0
@@ -1663,9 +1669,13 @@ function btv._ex_autocmd(bang, args)
 
   if bang then
     -- A bang clears matching autocmds before any (re)definition. The scope is
-    -- the resolved group (the current/explicit augroup, or any when none), the
-    -- event list (nil/"*" = any), and the pattern list (nil = any).
+    -- the resolved group — the current/explicit augroup, or with none the default
+    -- group of ungrouped autocmds, as in vim (named groups and bemtvi's own are left
+    -- alone) — the event list (nil/"*" = any), and the pattern list (nil = any).
     btv._autocmds = vim.tbl_filter(function(au)
+      if group == nil and au.group ~= nil then
+        return true
+      end
       return not au_matches(au, group, events, patterns)
     end, btv._autocmds)
     btv._au_touch()

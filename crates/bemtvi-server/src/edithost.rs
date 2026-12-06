@@ -407,6 +407,15 @@ pub trait HostEffects {
     #[cfg(not(feature = "native"))]
     fn has_remote_lsp(&self) -> bool;
 
+    /// `:reconnect` / `:disconnect` (`op` is `"reconnect"` or `"disconnect"`) for a host
+    /// whose daemon link lives outside the editor: the browser's Worker owns the
+    /// WebTransport link and its reconnect supervisor, so the wasm edit-host queues the op
+    /// for it. Returns whether the host took it. The default takes nothing: the native
+    /// build drives its link through `ReconnectHandle` instead.
+    fn daemon_control(&mut self, _op: &'static str) -> bool {
+        false
+    }
+
     /// `:TSInstall` — fetch + compile `lang`'s treesitter grammar into the data dir off
     /// the editor thread (network + a C compile, seconds long). Fire-and-forget; the
     /// finished [`InstallReport`](bemtvi_ts::install::InstallReport) (or a loud error)
@@ -574,8 +583,9 @@ impl HostEffects for NativeEffects {
         let bytes_len = bytes.len();
         let path = save.path.display().to_string();
         let tx = self.save_done_tx.clone();
+        let (force, no_clobber) = (save.force, save.no_clobber);
         tokio::spawn(async move {
-            let result = fs.write(path, bytes).await;
+            let result = fs.write_with(path, bytes, force, no_clobber).await;
             let _ = tx.send(SaveDone::new(save, bytes_len, result));
         });
     }

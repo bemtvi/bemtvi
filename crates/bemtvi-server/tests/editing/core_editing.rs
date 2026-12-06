@@ -544,7 +544,8 @@ async fn arm_onto_an_unwatchable_file(rpc: &Rpc, path: &std::path::Path) -> Opti
         eprintln!("skip: running as root — a mode-000 file is still readable and watchable");
         return None;
     }
-    feed(rpc, "ohere<Esc>:w<CR>");
+    // `:w!`: the file has no write permission, so a plain `:w` refuses it (E505).
+    feed(rpc, "ohere<Esc>:w!<CR>");
     assert_eq!(
         lines(rpc).await,
         vec!["one", "here", "two"],
@@ -1144,6 +1145,146 @@ async fn cc_on_a_single_line_buffer_replaces_it() {
 }
 
 #[tokio::test]
+async fn cc_and_s_keep_the_indent_under_autoindent() {
+    // With 'autoindent', `cc` / `S` keep the first line's indent (vim); without it they
+    // clear the whole line.
+    let (rpc, _incoming) = start(None).await;
+    feed(&rpc, "i  one<CR>two<Esc>gg");
+    feed(&rpc, "ccX<Esc>");
+    assert_eq!(
+        lines(&rpc).await,
+        vec!["X", "two"],
+        "noautoindent clears the indent"
+    );
+    feed(&rpc, ":set ai<CR>S  one<Esc>");
+    feed(&rpc, "ccY<Esc>");
+    assert_eq!(lines(&rpc).await, vec!["  Y", "two"], "cc keeps the indent");
+    feed(&rpc, "SZ<Esc>");
+    assert_eq!(lines(&rpc).await, vec!["  Z", "two"], "S keeps it too");
+    feed(&rpc, "2ccW<Esc>");
+    assert_eq!(
+        lines(&rpc).await,
+        vec!["  W"],
+        "a count keeps the first line's indent"
+    );
+    // An indent nothing was typed after goes again on <Esc>, as for `o<Esc>`.
+    feed(&rpc, "cc<Esc>");
+    assert_eq!(
+        lines(&rpc).await,
+        vec![""],
+        "cc<Esc> leaves no stray indent"
+    );
+}
+
+#[tokio::test]
+async fn insert_ctrl_t_and_ctrl_d_shift_the_line() {
+    // `i_CTRL-T` / `i_CTRL-D` add / remove one 'shiftwidth' of indent, rounded to a
+    // multiple of it, and the cursor stays on the same text.
+    let (rpc, _incoming) = start(None).await;
+    feed(&rpc, ":set sw=4 et<CR>ifoo<C-t>x<Esc>");
+    assert_eq!(lines(&rpc).await, vec!["    foox"]);
+    feed(&rpc, "A<C-t><C-d><C-d>y<Esc>");
+    assert_eq!(
+        lines(&rpc).await,
+        vec!["fooxy"],
+        "back to column 0, never below"
+    );
+    feed(&rpc, "S  bar<C-d>!<Esc>");
+    assert_eq!(
+        lines(&rpc).await,
+        vec!["bar!"],
+        "an off-multiple indent rounds down"
+    );
+    feed(&rpc, "o<C-t>z<Esc>");
+    assert_eq!(
+        lines(&rpc).await,
+        vec!["bar!", "    z"],
+        "a blank line takes the indent"
+    );
+}
+
+#[tokio::test]
+async fn r_enter_splits_the_line() {
+    // `r<CR>` replaces the character with a line break; `{count}r<CR>` replaces that
+    // many characters with one.
+    let (rpc, _incoming) = start(None).await;
+    feed(&rpc, "iabc<Esc>0lr<CR>");
+    assert_eq!(lines(&rpc).await, vec!["a", "c"]);
+    assert_eq!(cursor(&rpc).await, (2, 0));
+    feed(&rpc, "ggSabcd<Esc>0l2r<CR>");
+    assert_eq!(lines(&rpc).await, vec!["a", "d", "c"]);
+    // With 'autoindent' the new line takes the old one's indent.
+    feed(&rpc, ":set ai<CR>GS  xyz<Esc>0fyr<CR>");
+    assert_eq!(
+        lines(&rpc).await[2..],
+        ["  x".to_string(), "  z".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn word_motions_stop_on_an_empty_line() {
+    // An empty line counts as a word for `w`/`W` and `b`/`B` (vim's rule); `e` passes
+    // over it.
+    let (rpc, _incoming) = start(None).await;
+    feed(&rpc, "ifoo<CR><CR><CR>bar baz<Esc>gg0");
+    feed(&rpc, "w");
+    assert_eq!(
+        cursor(&rpc).await,
+        (2, 0),
+        "w stops on the first empty line"
+    );
+    feed(&rpc, "w");
+    assert_eq!(cursor(&rpc).await, (3, 0), "and on the second");
+    feed(&rpc, "w");
+    assert_eq!(cursor(&rpc).await, (4, 0), "then the next word");
+    feed(&rpc, "b");
+    assert_eq!(cursor(&rpc).await, (3, 0), "b stops on an empty line");
+    feed(&rpc, "bb");
+    assert_eq!(cursor(&rpc).await, (1, 0));
+    feed(&rpc, "W");
+    assert_eq!(cursor(&rpc).await, (2, 0), "W too");
+    feed(&rpc, "gg0e");
+    assert_eq!(cursor(&rpc).await, (1, 2));
+    feed(&rpc, "e");
+    assert_eq!(cursor(&rpc).await, (4, 2), "e skips empty lines");
+    // `dw` on the last word of a line still stops at the line break.
+    feed(&rpc, "gg0dw");
+    assert_eq!(lines(&rpc).await, vec!["", "", "", "bar baz"]);
+}
+
+#[tokio::test]
+async fn pressing_the_visual_key_again_leaves_visual_mode() {
+    // `vv` and `VV` leave Visual as `<Esc>` does (the selection is kept for `gv`);
+    // `vV` and `Vv` switch between charwise and linewise.
+    let (rpc, _incoming) = start(None).await;
+    feed(&rpc, "iabc<CR>def<Esc>gg0");
+    feed(&rpc, "vlv");
+    assert_eq!(mode(&rpc).await, "n", "vv leaves Visual");
+    feed(&rpc, "gv");
+    assert_eq!(mode(&rpc).await, "v", "gv brings the selection back");
+    feed(&rpc, "<Esc>VV");
+    assert_eq!(mode(&rpc).await, "n", "VV leaves linewise Visual");
+    feed(&rpc, "vV");
+    assert_eq!(
+        mode(&rpc).await,
+        "V",
+        "V from charwise Visual switches to linewise"
+    );
+    feed(&rpc, "v");
+    assert_eq!(
+        mode(&rpc).await,
+        "v",
+        "v from linewise Visual switches to charwise"
+    );
+    feed(&rpc, "<Esc>0VVx");
+    assert_eq!(
+        lines(&rpc).await,
+        vec!["bc", "def"],
+        "after VV, x deletes one char"
+    );
+}
+
+#[tokio::test]
 async fn visual_o_moves_cursor_to_the_other_end() {
     // `o` in visual mode jumps the cursor to the opposite end of the selection
     // (and back), leaving the span unchanged.
@@ -1298,51 +1439,327 @@ async fn echo_of_an_undefined_variable_fails_loud() {
     );
 }
 
+/// A throwaway runtimepath entry holding `doc/sample.txt` (with the target
+/// `*my-topic*` on its third line), already on the live runtimepath.
+async fn help_rtp(rpc: &Rpc, tag: &str) -> PathBuf {
+    let dir = temp_root().join(format!("bemtvi-help-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("doc")).unwrap();
+    std::fs::write(
+        dir.join("doc/sample.txt"),
+        "sample.txt  A sample\n\n*my-topic*\nThe topic's body.\n",
+    )
+    .unwrap();
+    let lua_dir = dir.to_string_lossy().replace('\\', "/");
+    exec_lua(rpc, &format!("btv._add_rtp([[{lua_dir}]])")).await;
+    dir
+}
+
 #[tokio::test]
-async fn helptags_points_at_the_bemtvi_help_plugin() {
-    // The help system ships as the optional bemtvi-help plugin; tag generation is its
-    // `:BtvHelptags`. With the plugin absent, `:helptags` must not fall through to the
-    // unknown-command path (which can abort a plugin manager mid-install): it points
-    // the user at the plugin, and leaves the buffer untouched.
-    let (rpc, mut incoming) = start(None).await;
-    feed(&rpc, "ihello<Esc>");
-    let msg = message(&redraw_after(&rpc, &mut incoming, ":helptags ALL<CR>").await);
+async fn help_abbreviation_opens_a_runtimepath_topic() {
+    // `:help` is built in (the prelude's `btv.help`, registered once under the
+    // canonical name), and `:h` — the spelling `ex_names` lists — has to reach it
+    // rather than fall through to E492. It opens the read-only help split on the
+    // topic's `*anchor*` line.
+    let (rpc, _incoming) = start(None).await;
+    let _dir = help_rtp(&rpc, "abbrev").await;
+    feed(&rpc, ":h my-topic<CR>");
     assert!(
-        msg.contains("bemtvi-help") && msg.contains("BtvHelptags"),
-        "expected a message pointing at the plugin + :BtvHelptags, got {msg:?}"
-    );
-    assert!(
-        !msg.contains("E492") && !msg.contains("Not an editor command"),
-        "must be recognized, not reported as an unknown command: {msg:?}"
-    );
-    assert_eq!(
-        lines(&rpc).await,
-        vec!["hello"],
-        "helptags must not disturb the buffer"
+        poll_true(
+            &rpc,
+            "return btv.bo.filetype == 'help' and btv.cursor.get()[1] == 3 \
+             and btv.current_line() == '*my-topic*'",
+        )
+        .await,
+        "`:h my-topic` must open the help split on the anchor; buffer: {:?}",
+        lines(&rpc).await
     );
 }
 
 #[tokio::test]
-async fn help_without_the_plugin_points_at_it() {
-    // `:help` is provided by the optional bemtvi-help plugin. With it absent, the
-    // command points the user at the plugin instead of the bare unknown-command
-    // error, and does not disturb the buffer.
-    let (rpc, mut incoming) = start(None).await;
+async fn help_for_a_topic_with_no_tag_opens_the_topic_picker() {
+    // No tag is spelled `scrollof`: `:help` opens the help picker searching for it
+    // instead of guessing or failing, and the buffer is untouched.
+    let (rpc, _incoming) = start(None).await;
     feed(&rpc, "ihello<Esc>");
-    let msg = message(&redraw_after(&rpc, &mut incoming, ":help motion<CR>").await);
+    feed(&rpc, ":help scrollof<CR>");
     assert!(
-        msg.contains("bemtvi-help"),
-        "expected a message pointing at the bemtvi-help plugin, got {msg:?}"
+        poll_true(
+            &rpc,
+            "return btv._picker ~= nil and btv._picker.source.name == 'help'"
+        )
+        .await,
+        "`:help scrollof` must open the help picker"
     );
-    assert!(
-        !msg.contains("E492") && !msg.contains("Not an editor command"),
-        "must be recognized, not reported as an unknown command: {msg:?}"
+    feed(&rpc, "<Esc>");
+    assert_eq!(lines(&rpc).await, vec!["hello"], "the buffer is untouched");
+}
+
+#[tokio::test]
+async fn help_opens_the_built_in_manual_on_each_kind_of_tag() {
+    // The book is compiled in as help (`bemtvi-lua/runtime/doc`), so a hermetic run
+    // with nothing on the runtimepath still answers every kind of tag the generator
+    // writes: an option, a command by its abbreviation, an API function, a manual
+    // section, the contents page, and the table rows of the key index (vim's and
+    // bemtvi's spelling, a mode prefix) and the events page. Each lands on the line
+    // holding its `*tag*`.
+    let (rpc, _incoming) = start(None).await;
+    for (topic, tag) in [
+        ("'so'", "*'so'*"),
+        (":s", "*:s*"),
+        ("btv.buf.lines()", "*btv.buf.lines()*"),
+        ("looking-up-a-topic", "*looking-up-a-topic*"),
+        ("moving", "*moving*"),
+        ("bemtvi", "*bemtvi*"),
+        ("CTRL-O", "*CTRL-O*"),
+        ("i_<C-t>", "*i_<C-t>*"),
+        ("BufReadPost", "*BufReadPost*"),
+    ] {
+        // `<` typed literally, or `feed` would read `<C-t>` as the key.
+        let typed = topic.replace('<', "<lt>");
+        feed(&rpc, &format!(":help {typed}<CR>"));
+        let want = tag.replace('\'', "\\'");
+        assert!(
+            poll_true(
+                &rpc,
+                &format!(
+                    "return btv.bo.filetype == 'help' \
+                     and btv.current_line():find('{want}', 1, true) ~= nil"
+                ),
+            )
+            .await,
+            "`:help {topic}` must land on a line holding {tag}; at {:?}",
+            exec_lua(&rpc, "return btv.current_line()").await
+        );
+    }
+}
+
+#[tokio::test]
+async fn built_in_help_shows_a_table_cell_pipe_without_its_markdown_escape() {
+    // A `|` in a table cell is written `\|` in the book's markdown (or it would end
+    // the cell). The book drops the backslash; the help files must too, while a
+    // `\\|` cell (vim's regex alternation) keeps one.
+    let (rpc, _incoming) = start(None).await;
+    // Checked as the help window shows the file (its inline-code marks hidden).
+    let check = |file: &str, want: &str, not: &str| {
+        format!(
+            "local r = btv.help._render.prepare(btv.help._util.split_lines(btv._builtin_doc('{file}'))) \
+             local t = table.concat(r.lines, '\\n') \
+             return t:find([[{want}]], 1, true) ~= nil and t:find([[{not}]], 1, true) == nil"
+        )
+    };
+    assert_eq!(
+        lua_bool(&rpc, &check("keys.txt", "{count}|  ", "{count}\\|")).await,
+        Some(true),
+        "`{{count}}|` reads without a backslash"
     );
     assert_eq!(
-        lines(&rpc).await,
-        vec!["hello"],
-        "help must not disturb the buffer"
+        lua_bool(&rpc, &check("patterns.txt", "a\\|b ", "a\\\\|b")).await,
+        Some(true),
+        "vim's `a\\|b` keeps exactly one backslash"
     );
+}
+
+#[tokio::test]
+async fn vim_help_names_open_the_matching_chapter() {
+    // A vim user's `:help motions` / `:help index` / `:help quickfix` lands on the
+    // chapter that covers it, never on a same-named section of another page (Helix
+    // mode had a "Motions" section that took `motions`).
+    let (rpc, _incoming) = start(None).await;
+    for (topic, file) in [
+        ("motions", "moving.txt"),
+        ("index", "keys.txt"),
+        ("quickfix", "lists.txt"),
+    ] {
+        feed(&rpc, &format!(":help {topic}<CR>"));
+        assert!(
+            poll_true(
+                &rpc,
+                &format!(
+                    "return btv.bo.filetype == 'help' \
+                     and btv.buf.lines(0, 0, 1)[1]:find('*{file}*', 1, true) ~= nil"
+                ),
+            )
+            .await,
+            "`:help {topic}` must open {file}; it shows {:?}",
+            exec_lua(&rpc, "return btv.buf.lines(0, 0, 1)[1]").await
+        );
+    }
+}
+
+#[tokio::test]
+async fn built_in_help_opens_code_blocks_only_on_fence_lines() {
+    // A help line ending in ` >` opens a code example, in vim and in the help window.
+    // Prose that wraps onto one ("1 when >1" in the options index) turned the rows
+    // after it into a code block, dedented out of their table. Every block the help
+    // window finds in the built-in files must open on a line that is only `>` / `>lang`.
+    let (rpc, _incoming) = start(None).await;
+    let bad = exec_lua(
+        &rpc,
+        r#"
+        local seen, out = {}, {}
+        for line in btv._builtin_doc("tags"):gmatch("[^\n]+") do
+          local file = line:match("^[^\t]+\t([^\t]+)\t")
+          if file and not seen[file] then
+            seen[file] = true
+            local raw = btv.help._util.split_lines(btv._builtin_doc(file))
+            for _, b in ipairs(btv.help._render.prepare(raw).blocks) do
+              -- `first` is the 0-based first body row, so the opener is raw[first].
+              local opener = raw[b.first]
+              if not opener:find("^%s*>[%l%d]*$") then
+                out[#out + 1] = file .. ": " .. opener
+              end
+            end
+          end
+        end
+        table.sort(out)
+        return table.concat(out, "\n")
+        "#,
+    )
+    .await;
+    assert_eq!(bad.as_str(), Some(""), "prose lines that open a code block");
+}
+
+#[tokio::test]
+async fn built_in_help_shows_inline_code_holding_a_backtick() {
+    // The built-in help writes inline code as ‹code› and says so in a footer line, so
+    // code holding a backtick (the mark jump `` `a ``) needs no backtick delimiters.
+    // The help window shows it bare, with no marks left, and colours just that span.
+    let (rpc, _incoming) = start(None).await;
+    let got = exec_lua(
+        &rpc,
+        r#"
+        local r = btv.help._render.prepare(btv.help._util.split_lines(btv._builtin_doc("changing.txt")))
+        for i, line in ipairs(r.lines) do
+          local s = line:find("`a are charwise", 1, true)
+          if s then
+            local spans = r.inline and r.inline[i - 1] or {}
+            for _, sp in ipairs(spans) do
+              if sp[1] == s and sp[2] == s + 1 then
+                local left = line:find("‹", 1, true) or line:find("›", 1, true)
+                return left and "marks left" or "ok"
+              end
+            end
+            return "no code span over `a"
+          end
+        end
+        return "no line shows `a bare"
+        "#,
+    )
+    .await;
+    assert_eq!(got.as_str(), Some("ok"));
+}
+
+#[tokio::test]
+async fn built_in_help_shows_bold_and_italics_without_their_marks() {
+    // The built-in help writes **bold** as «bold» and *italics* as ⟨italic⟩, declared
+    // on its marker line; the help window hides the marks and styles the text.
+    let (rpc, _incoming) = start(None).await;
+    let got = exec_lua(
+        &rpc,
+        r#"
+        local function check(file, phrase, kind)
+          local r = btv.help._render.prepare(btv.help._util.split_lines(btv._builtin_doc(file)))
+          for i, line in ipairs(r.lines) do
+            local s = line:find(phrase, 1, true)
+            if s then
+              for _, m in ipairs({ "«", "»", "⟨", "⟩" }) do
+                if line:find(m, 1, true) then
+                  return file .. ": marks left"
+                end
+              end
+              for _, sp in ipairs(r.inline and r.inline[i - 1] or {}) do
+                if sp[1] == s and sp[2] == s + #phrase - 1 and sp[3] == kind then
+                  return "ok"
+                end
+              end
+              return file .. ": no " .. kind .. " span over " .. phrase
+            end
+          end
+          return file .. ": " .. phrase .. " not shown bare"
+        end
+        local a = check("api.txt", "extracted directly from the prelude", "bold")
+        local b = check("autocmd-events.txt", "another", "italic")
+        return a .. " " .. b
+        "#,
+    )
+    .await;
+    assert_eq!(got.as_str(), Some("ok ok"));
+}
+
+#[tokio::test]
+async fn every_beginner_topic_of_the_help_picker_is_a_built_in_tag() {
+    // A bare `:help` lists `btv.help._picker.STARTERS` first and skips one the index
+    // lacks, so a renamed chapter would drop off the opening screen without a word.
+    let (rpc, _incoming) = start(None).await;
+    let missing = exec_lua(
+        &rpc,
+        r#"
+        local tags = {}
+        for line in btv._builtin_doc("tags"):gmatch("[^\n]+") do
+          tags[line:match("^([^\t]+)")] = true
+        end
+        local out = {}
+        for _, tag in ipairs(btv.help._picker.STARTERS) do
+          if not tags[tag] then
+            out[#out + 1] = tag
+          end
+        end
+        return table.concat(out, " ")
+        "#,
+    )
+    .await;
+    assert_eq!(
+        missing.as_str(),
+        Some(""),
+        "starter topics with no built-in tag"
+    );
+}
+
+#[tokio::test]
+async fn a_runtimepath_tag_beats_the_built_in_one() {
+    // The built-in help merges last, like vim's `$VIMRUNTIME`: a plugin's (or the
+    // user's) `doc/` defining the same tag wins.
+    let (rpc, _incoming) = start(None).await;
+    let dir = temp_root().join(format!("bemtvi-help-{}-override", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("doc")).unwrap();
+    std::fs::write(
+        dir.join("doc/mine.txt"),
+        "*'scrolloff'*\nMy own scrolloff notes.\n",
+    )
+    .unwrap();
+    let lua_dir = dir.to_string_lossy().replace('\\', "/");
+    exec_lua(&rpc, &format!("btv._add_rtp([[{lua_dir}]])")).await;
+    feed(&rpc, ":help 'scrolloff'<CR>");
+    assert!(
+        poll_true(
+            &rpc,
+            "return btv.bo.filetype == 'help' \
+             and btv.buf.lines(0, 0, -1)[2] == 'My own scrolloff notes.'",
+        )
+        .await,
+        "the runtimepath's 'scrolloff' must win; buffer: {:?}",
+        lines(&rpc).await
+    );
+}
+
+#[tokio::test]
+async fn helptags_writes_a_tags_file() {
+    // `:helpt[ags] {dir}` is built in now (it was bemtvi-help's `:BtvHelptags`).
+    let (rpc, _incoming) = start(None).await;
+    let dir = help_rtp(&rpc, "tags").await;
+    let doc = dir.join("doc");
+    feed(&rpc, &format!(":helpt {}<CR>", doc.display()));
+    let tags = doc.join("tags");
+    for _ in 0..200 {
+        if tags.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let text = std::fs::read_to_string(&tags).expect(":helptags must write doc/tags");
+    assert_eq!(text, "my-topic\tsample.txt\t/*my-topic*\n");
 }
 
 // ===== inclusive motions never swallow a line break ==========================

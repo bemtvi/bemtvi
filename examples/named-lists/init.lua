@@ -18,7 +18,7 @@
 --   btv.qf.drop(name)                   close its tab and forget the list
 --
 -- You push items whenever your data changes, then show the tab on command — no
--- datasource/refresh indirection. See docs/features/quickfix-dock-lists.md.
+-- datasource/refresh indirection. See book/src/manual/quickfix-dock-lists.md.
 
 vim.g.mapleader = "\\"
 

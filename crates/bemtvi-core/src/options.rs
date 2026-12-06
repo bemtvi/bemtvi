@@ -23,11 +23,9 @@ pub struct Options {
     /// a forward search past the last match fails with `E385` rather than
     /// continuing from the top (and `E384` for backward).
     pub wrapscan: bool,
-    /// Highlight all matches of the last search pattern. (Honored in a later
-    /// phase; stored here so `:set` accepts it now.)
+    /// Highlight all matches of the last search pattern.
     pub hlsearch: bool,
-    /// Preview the match incrementally while typing the search. (Honored in a
-    /// later phase; stored here so `:set` accepts it now.)
+    /// Preview the match incrementally while typing the search.
     pub incsearch: bool,
     /// When to draw the tabline: `0` never, `1` only with more than one tab
     /// (vim's default), `2` always. Gates both the projected `Vec<TabView>` and
@@ -143,12 +141,10 @@ pub struct Options {
     /// Default `"popup_setpos"`.
     pub mousemodel: String,
     /// Wheel step (`'mousescroll'`): `"ver:{lines},hor:{cols}"`, a `0` count
-    /// disabling that direction. Default `"ver:3,hor:6"`. Honored from the wheel
-    /// phase; stored here so `:set` accepts it now.
+    /// disabling that direction. Default `"ver:3,hor:6"`.
     pub mousescroll: String,
     /// Max milliseconds between two presses for the second to count as a
-    /// multi-click (`'mousetime'`). Default `500`. Honored from the multi-click
-    /// phase; stored here so `:set` accepts it now.
+    /// multi-click (`'mousetime'`). Default `500`.
     pub mousetime: usize,
     /// Wait for a mapped key sequence to complete (`'timeout'`). On (vim's
     /// default), an ambiguous mapped prefix — one that is a live prefix of a
@@ -175,9 +171,8 @@ pub struct Options {
     /// a comma-separated string in vim's spelling. The special first entry
     /// `"ucs-bom"` means "sniff a byte-order mark"; the rest are encoding labels
     /// tried in order, with a never-failing fallback (`latin1`) last. The detected
-    /// encoding becomes the buffer's [`BufferOptions::fileencoding`]. Read by the
-    /// open path (wired in a later phase); stored here so `:set fencs=…` / `vim.o`
-    /// accept it now. Default `"ucs-bom,utf-8,latin1"`.
+    /// encoding becomes the buffer's [`BufferOptions::fileencoding`]. Default
+    /// `"ucs-bom,utf-8,latin1"`.
     pub fileencodings: String,
     /// Let an opened file's own indentation decide that buffer's `'expandtab'` and
     /// `'shiftwidth'` (bemtvi's `'indentdetect'`, not a standard vim option — it is
@@ -1530,10 +1525,9 @@ pub struct BufferOptions {
     pub tabstop: usize,
     /// Indent width for shift commands and autoindent (vim's `shiftwidth`). `0`
     /// means "follow [`tabstop`]" (vim's documented sentinel), which is bemtvi's
-    /// default — so indent width tracks `tabstop` until set. Accepted by
-    /// `:set`/`vim.bo` now; the shift operators (`>>`/`<<`) that consume it
-    /// directly are a later phase, but it already feeds [`effective_softtabstop`]
-    /// and the LSP indent width (`get_effective_tabstop`).
+    /// default — so indent width tracks `tabstop` until set. It drives the shift
+    /// operators (`>>`/`<<`), feeds [`effective_softtabstop`], and sets the LSP
+    /// indent width (`get_effective_tabstop`).
     ///
     /// [`tabstop`]: BufferOptions::tabstop
     /// [`effective_softtabstop`]: BufferOptions::effective_softtabstop
@@ -1678,8 +1672,8 @@ impl Default for BufferOptions {
             indentemptylines: false,
             // No buffer-local override out of the box: follow the global option.
             regexsyntax: RegexSyntax::Inherit,
-            // UTF-8 on disk by default; no BOM. Read detection (a later phase)
-            // overrides both per buffer.
+            // UTF-8 on disk by default; no BOM. Read detection overrides both
+            // per buffer.
             fileencoding: Encoding::UTF8,
             bomb: false,
             // \n line endings by default; read detection overrides per buffer.
@@ -2017,7 +2011,7 @@ static OPTIONS: &[OptionInfo] = {
             abbrev: Some("scl"),
             kind: Str,
             scope: Window,
-            doc: "When to draw the sign column: auto, yes, no, or number.",
+            doc: "When to draw the sign column: auto, yes, or no (with an optional width).",
         },
         OptionInfo {
             name: "linebreak",
@@ -2179,7 +2173,7 @@ static OPTIONS: &[OptionInfo] = {
             abbrev: Some("rxs"),
             kind: Str,
             scope: Buffer,
-            doc: "Regex engine for search/substitute: auto, vim, or rust.",
+            doc: "Regex dialect for search and substitute: pcre or vim.",
         },
         OptionInfo {
             name: "fileencoding",
@@ -2827,4 +2821,51 @@ fn canonical(name: &str) -> Option<(&'static str, OptKind)> {
         .iter()
         .find(|o| o.spelled(name))
         .map(|o| (o.name, o.kind))
+}
+
+/// Check a value for one of the global string options that take a fixed vocabulary
+/// (`'mouse'`, `'mousemodel'`, `'mousescroll'`, `'switchbuf'`), as `E474`. Any other
+/// option passes: this only refuses what bemtvi would otherwise store and ignore.
+pub fn check_enumerated(name: &str, value: &str) -> Result<(), String> {
+    let bad = || Err(format!("E474: Invalid argument: {name}={value}"));
+    match name {
+        // A set of mode flags; `a` is all of them.
+        "mouse" => {
+            if value.chars().all(|c| "nvicta".contains(c)) {
+                Ok(())
+            } else {
+                bad()
+            }
+        }
+        "mousemodel" => match value {
+            "extend" | "popup" | "popup_setpos" => Ok(()),
+            _ => bad(),
+        },
+        // `ver:{n}` and `hor:{n}`, comma-separated.
+        "mousescroll" => {
+            let ok = value.split(',').all(|item| {
+                item.split_once(':').is_some_and(|(dir, n)| {
+                    matches!(dir, "ver" | "hor") && n.parse::<u32>().is_ok()
+                })
+            });
+            if ok {
+                Ok(())
+            } else {
+                bad()
+            }
+        }
+        // A comma list; empty is valid (land in the current window).
+        "switchbuf" => {
+            let ok = value.is_empty()
+                || value
+                    .split(',')
+                    .all(|e| matches!(e, "useopen" | "usetab" | "split" | "vsplit"));
+            if ok {
+                Ok(())
+            } else {
+                bad()
+            }
+        }
+        _ => Ok(()),
+    }
 }

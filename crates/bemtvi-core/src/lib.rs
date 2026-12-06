@@ -21,6 +21,7 @@ pub mod fuzzy;
 pub mod glob;
 pub mod gui_window;
 pub mod guifont;
+pub mod helpdoc;
 pub mod highlight;
 pub mod host;
 pub mod indent;

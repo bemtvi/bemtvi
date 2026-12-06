@@ -11,7 +11,7 @@
 -- MAIN editing area (the dock stays put). `:set noqfdock` gives the classic vim /
 -- telescope behavior instead (a bottom split, one list, replaced in place).
 --
--- See docs/features/quickfix-dock-lists.md and docs/features/picker.md.
+-- See book/src/manual/quickfix-dock-lists.md and book/src/manual/picker.md.
 
 vim.g.mapleader = "\\"
 

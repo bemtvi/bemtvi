@@ -138,8 +138,17 @@ impl EditHost {
         self.saves_inflight.remove(&save.buffer);
         match result {
             Ok(stat) => {
-                self.editor
-                    .finalize_save(save.buffer, save.path.clone(), stat, save.changedtick);
+                if save.partial {
+                    self.editor
+                        .finalize_partial_save(save.buffer, save.path.clone(), stat);
+                } else {
+                    self.editor.finalize_save(
+                        save.buffer,
+                        save.path.clone(),
+                        stat,
+                        save.changedtick,
+                    );
+                }
                 self.editor.echo(format!(
                     "\"{}\"{} {}L, {}B written",
                     save.path.display(),

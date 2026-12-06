@@ -1456,6 +1456,14 @@ pub struct Editor {
     /// [`Editor::handle_insert`], so once the session ends it holds exactly what
     /// was inserted, read back by `register_text(Some('.'))` and `"."`/`<C-r>.`.
     insert_text: String,
+    /// The text of the last insert session that typed anything, saved when the next
+    /// session begins: what `".` holds *during* an insert (vim's `".` is the last
+    /// finished insert, so `<C-r>.` repeats it rather than the text being typed now),
+    /// and after an insert that typed nothing.
+    last_insert_text: String,
+    /// vim's 'scroll' per window: the line count a `{count}<C-d>` / `{count}<C-u>` set,
+    /// which that window's later `<C-d>` / `<C-u>` keep using. Absent means half a window.
+    scroll_amounts: std::collections::HashMap<WindowId, usize>,
     /// vim's replace stack: one entry per character typed in the current Replace
     /// session, holding the grapheme it overtyped (`None` when it was appended past
     /// the line's end, or was a line break). `<BS>` pops it to restore the original
@@ -2452,6 +2460,8 @@ impl Editor {
             op_reg_one: false,
             change_not_repeatable: false,
             insert_text: String::new(),
+            last_insert_text: String::new(),
+            scroll_amounts: std::collections::HashMap::new(),
             replace_stack: Vec::new(),
             insert_repeat_pending: None,
             insert_repeat: 1,
@@ -2686,6 +2696,9 @@ impl Editor {
     pub fn begin_insert_session(&mut self) {
         if !self.mode.is_insert() {
             return;
+        }
+        if !self.insert_text.is_empty() {
+            self.last_insert_text = std::mem::take(&mut self.insert_text);
         }
         self.insert_text.clear();
         self.replace_stack.clear();

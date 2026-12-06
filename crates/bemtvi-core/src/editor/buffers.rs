@@ -53,6 +53,15 @@ pub struct PendingSave {
     /// bytes are safely on the remote — an unflushed write is never silently
     /// abandoned by an exiting editor.
     pub then_quit: Option<bool>,
+    /// `:w!`: write even over a read-only file. The daemon refuses an unforced write
+    /// to one with `E505`, the same check the local save makes.
+    pub force: bool,
+    /// An unforced write to a file other than the buffer's own: the daemon refuses
+    /// it if the file already exists (`E13`), the check a local save makes.
+    pub no_clobber: bool,
+    /// A `:[range]w` of part of the buffer: the ack writes no saved-state (the buffer
+    /// keeps its name and its `modified` flag), see [`Editor::finalize_partial_save`].
+    pub partial: bool,
 }
 
 /// A write the editor recorded but has **not yet committed** — the pre-write intent
@@ -80,6 +89,12 @@ pub struct PreWrite {
     /// `:w` reports; `:wall` suppresses it (it prints its own `N buffer(s) written`
     /// summary), matching vim. A *failed* write always echoes its error regardless.
     pub report: bool,
+    /// `:[range]w`: write only lines `lo..=hi` (0-based). Such a write leaves the
+    /// buffer as it was — its name, its `modified` flag, its saved undo state — since
+    /// what's on disk is not the buffer.
+    pub range: Option<(usize, usize)>,
+    /// `:w!`: write over a read-only file (vim's `E505` override).
+    pub force: bool,
 }
 
 /// What [`Editor::commit_pre_write`] did, so the server can advance a `:wqa` quit gate.
@@ -1127,6 +1142,7 @@ impl Editor {
         path: PathBuf,
         then_quit: Option<bool>,
         seq: u64,
+        force: bool,
     ) -> Option<u64> {
         // Encode at snapshot time so an unrepresentable character fails loud *here*,
         // before anything is enqueued — never a silently-mangled write off the tick.
@@ -1148,6 +1164,7 @@ impl Editor {
                 return None;
             }
         };
+        let no_clobber = !force && !self.writes_own_file(buffer, &path);
         self.pending_saves.push(PendingSave {
             seq,
             buffer,
@@ -1157,8 +1174,31 @@ impl Editor {
             noeol,
             changedtick,
             then_quit,
+            force,
+            no_clobber,
+            partial: false,
         });
         Some(seq)
+    }
+
+    /// Finish the off-tick ack of a partial `:[range]w`: the file holds some of the
+    /// buffer's lines, so nothing about the buffer's saved state changes. Only the
+    /// disk baseline moves, when the target was the buffer's own file, so the next
+    /// `:w` doesn't take our own write for an outside change. Fires `BufWritePost`.
+    pub fn finalize_partial_save(
+        &mut self,
+        buffer: BufferId,
+        path: PathBuf,
+        stat: Option<FileStat>,
+    ) {
+        if !self.buffers.map.contains_key(&buffer) {
+            return;
+        }
+        let buf = &mut self.buffers.get_mut(buffer).buffer;
+        if buf.path.as_deref() == Some(path.as_path()) {
+            buf.restamp_disk(stat);
+        }
+        self.record_write(buffer, path);
     }
 
     /// Drain the deferred `:wqa` / `:xa` quit (off-tick mode), if one was set this tick.
@@ -1257,12 +1297,24 @@ impl Editor {
             path,
             then_quit,
             report,
+            range,
+            force,
         } = pw;
         // The buffer may have been closed between the intent and the commit — a `:bdelete`
         // while an async `BufWritePre` was still settling. Nothing to write; treat the
         // (moot) write as complete so a `:wqa` gate keyed on it isn't left hanging.
         if !self.buffers.map.contains_key(&buffer) {
             return CommitOutcome::Committed(seq);
+        }
+        if let Some((lo, hi)) = range {
+            let outcome =
+                self.commit_partial_write(seq, buffer, path, lo, hi, then_quit, report, force);
+            if let Some(bang) = then_quit {
+                if !matches!(outcome, CommitOutcome::Deferred) {
+                    self.ex_quit(bang);
+                }
+            }
+            return outcome;
         }
         // Off-tick (daemon session): snapshot + enqueue rather than touch the fs. The
         // server echoes the `written` message and finalizes the saved-state on the ack.
@@ -1272,7 +1324,7 @@ impl Editor {
                 // `BufWritePost` (`fire_pre = false`) — the same pre→bytes→post order as
                 // the local path, carried over the wire. The enqueued save reuses this
                 // pre-write's `seq`, so a `:wqa` gate keyed on it is advanced by the ack.
-                Some(target) => match self.enqueue_save_of(buffer, target, then_quit, seq) {
+                Some(target) => match self.enqueue_save_of(buffer, target, then_quit, seq, force) {
                     // Enqueued: the ack drives the gate later.
                     Some(_) => CommitOutcome::Deferred,
                     // Could not snapshot (unencodable): nothing will ack, so fail the seq
@@ -1286,6 +1338,16 @@ impl Editor {
             };
         }
         let fs = self.host_fs.clone();
+        let target = path
+            .clone()
+            .or_else(|| self.buffers.get(buffer).buffer.path.clone());
+        if let Some(refusal) = target.and_then(|t| self.write_refusal(buffer, &t, force)) {
+            self.echo(refusal);
+            if let Some(bang) = then_quit {
+                self.ex_quit(bang);
+            }
+            return CommitOutcome::Failed(seq);
+        }
         let before = self.decor_syntax_inputs(buffer);
         let outcome = match self.buffers.get_mut(buffer).buffer.write(path, &*fs) {
             Ok((bytes, lines)) => {
@@ -1336,6 +1398,116 @@ impl Editor {
             self.ex_quit(bang);
         }
         outcome
+    }
+
+    /// Write lines `lo..=hi` of `buffer` to `path` (or its own file): the commit of a
+    /// `:[range]w`. Nothing about the buffer changes, since the file doesn't hold it.
+    /// Off-tick it is enqueued like any save, flagged partial so the ack leaves the
+    /// buffer alone too.
+    #[allow(clippy::too_many_arguments)]
+    fn commit_partial_write(
+        &mut self,
+        seq: u64,
+        buffer: BufferId,
+        path: Option<PathBuf>,
+        lo: usize,
+        hi: usize,
+        then_quit: Option<bool>,
+        report: bool,
+        force: bool,
+    ) -> CommitOutcome {
+        let Some(target) = path.or_else(|| self.buffers.get(buffer).buffer.path.clone()) else {
+            self.echo("E32: No file name");
+            return CommitOutcome::Failed(seq);
+        };
+        let (bytes, changedtick) = {
+            let buf = &self.buffers.get(buffer).buffer;
+            (buf.lines_save_bytes(lo, hi), buf.changedtick)
+        };
+        let bytes = match bytes {
+            Ok(b) => b,
+            Err(e) => {
+                self.echo(e.to_string());
+                return CommitOutcome::Failed(seq);
+            }
+        };
+        let lines = hi - lo + 1;
+        if self.host_fs_offtick {
+            let no_clobber = !force && !self.writes_own_file(buffer, &target);
+            self.pending_saves.push(PendingSave {
+                seq,
+                buffer,
+                path: target,
+                bytes,
+                lines,
+                noeol: false,
+                changedtick,
+                then_quit,
+                force,
+                no_clobber,
+                partial: true,
+            });
+            return CommitOutcome::Deferred;
+        }
+        let fs = self.host_fs.clone();
+        if let Some(refusal) = self.write_refusal(buffer, &target, force) {
+            self.echo(refusal);
+            return CommitOutcome::Failed(seq);
+        }
+        match fs.write_atomic(&target, &bytes) {
+            Ok(()) => {
+                let buf = &mut self.buffers.get_mut(buffer).buffer;
+                if buf.path.as_deref() == Some(target.as_path()) {
+                    buf.restamp_disk(fs.stat(&target));
+                }
+                if report {
+                    self.echo(format!(
+                        "\"{}\" {lines}L, {}B written",
+                        target.display(),
+                        bytes.len()
+                    ));
+                }
+                self.record_write(buffer, target);
+                CommitOutcome::Committed(seq)
+            }
+            Err(e) => {
+                self.echo(e.to_string());
+                CommitOutcome::Failed(seq)
+            }
+        }
+    }
+
+    /// Whether `target` is `buffer`'s own file (spelled either way, absolute or
+    /// relative to the cwd).
+    fn writes_own_file(&self, buffer: BufferId, target: &std::path::Path) -> bool {
+        self.buffers
+            .get(buffer)
+            .buffer
+            .path
+            .as_deref()
+            .is_some_and(|own| super::same_path(own, target))
+    }
+
+    /// Why an unforced local write of `buffer` to `target` must not happen, or `None`
+    /// when it may: the file is read-only (*E505*), or it is another file that
+    /// already exists (*E13*, since `:w {file}` would replace it).
+    fn write_refusal(
+        &self,
+        buffer: BufferId,
+        target: &std::path::Path,
+        force: bool,
+    ) -> Option<String> {
+        if force {
+            return None;
+        }
+        let fs = &self.host_fs;
+        if fs.is_readonly(target) {
+            return Some(readonly_refusal(target));
+        }
+        if !self.writes_own_file(buffer, target) && fs.exists(target) {
+            return Some("E13: File exists (add ! to override)".to_string());
+        }
+        None
     }
 
     /// Drain the opens the editor deferred this tick (off-tick mode — `:edit` over the
@@ -1878,6 +2050,17 @@ impl Editor {
 
     /// `<C-^>` — switch to the alternate buffer (`#`), or report `E23` when there
     /// is none (e.g. only one buffer is open).
+    /// `{N}<C-^>`: edit buffer `n` (as a jump, like `<C-^>`), or `E86` when there is
+    /// no such buffer.
+    pub(crate) fn goto_buffer_number(&mut self, n: usize) {
+        let id = BufferId(n as u64);
+        if self.buffers.map.contains_key(&id) {
+            self.switch_buffer_as_jump(id);
+        } else {
+            self.echo(format!("E86: Buffer {n} does not exist"));
+        }
+    }
+
     pub(crate) fn goto_alternate(&mut self) {
         match self.alternate {
             Some(id) => self.switch_buffer_as_jump(id),
@@ -3707,4 +3890,12 @@ fn format_register_line(name: char, text: &str, kind: RegKind) -> String {
     let ty = if kind == RegKind::Line { 'l' } else { 'c' };
     let shown = text.replace('\n', "^J");
     format!("  {ty}  \"{name}   {shown}")
+}
+
+/// vim's `E505`, for a save that would replace a file its permissions mark read-only.
+pub(crate) fn readonly_refusal(path: &std::path::Path) -> String {
+    format!(
+        "E505: \"{}\" is read-only (add ! to override)",
+        path.display()
+    )
 }

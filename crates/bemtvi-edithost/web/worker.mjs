@@ -166,6 +166,9 @@ const eh_clipboard_push = M.cwrap("eh_clipboard_push", null, ["number", "string"
 // thread, which runs it against `navigator.clipboard` and answers `clipboard_op_result` (a
 // ring type-11 frame under SAB, a message under 5c), landing via `eh_clipboard_op_result`.
 const eh_take_clipboard_ops = M.cwrap("eh_take_clipboard_ops", "number", ["number"]);
+// `:reconnect` / `:disconnect`: the editor queues the op, the Worker (which owns the link and
+// its reconnect supervisor) carries it out. See `drainDaemonControl`.
+const eh_take_daemon_control = M.cwrap("eh_take_daemon_control", "number", ["number"]);
 const eh_clipboard_op_result = M.cwrap("eh_clipboard_op_result", null, ["number", "number", "number", "number", "number"]);
 // Persistence (shada): the editor's cross-session snapshot ↔ a JSON blob the Worker keeps
 // in OPFS. `eh_export_shada(include_exit)` serializes it; `eh_load_shada(json)` restores it.
@@ -1234,8 +1237,8 @@ async function serveDaemonLink(myGen) {
     }
     daemonReconnecting = false;
     if (!recovered) {
-      // Budget spent: park disconnected. A web session has no `:reconnect` ex-command, so the
-      // user re-`:connect`s (which restarts a fresh supervisor) to restore the link.
+      // Budget spent: park disconnected. `:reconnect` (or a fresh `:connect`) restarts the
+      // supervisor to restore the link.
       setDaemonStatus("disconnected", false);
       return;
     }
@@ -2179,6 +2182,63 @@ function drainClipboard() {
   for (const op of ops) postMessage({ type: "clipboard_op", id: op.id, op: op.op, text: op.text });
 }
 
+// Carry out the `:reconnect` / `:disconnect` ops the tick queued. The browser twin of the native
+// `ReconnectHandle`: the link and its supervisor live here, not in the editor.
+function drainDaemonControl() {
+  const ops = JSON.parse(readStr(eh_take_daemon_control(h)));
+  for (const op of ops) {
+    if (op === "disconnect") disconnectDaemon();
+    else if (op === "reconnect") reconnectDaemon();
+  }
+}
+
+// `:disconnect`: retire the supervisor (so it doesn't auto-re-dial), close the link and park
+// `disconnected` until a `:reconnect`. The editor keeps editing locally; the seams read "not
+// connected" and remote work fails loud, as on a drop.
+function disconnectDaemon() {
+  daemonGen++;
+  daemonReconnecting = false;
+  if (daemon) {
+    try {
+      daemon.close();
+    } catch {
+      // already closing/closed
+    }
+    daemon = null;
+  }
+  clearDaemonLiveState();
+  setDaemonStatus("disconnected", false);
+}
+
+// `:reconnect`: re-dial the session's daemon now with a fresh retry budget, then serve it like a
+// recovered link (`reconnected`, so the editor re-arms watches, re-opens LSP and freezes lost
+// terminals). Replaces a live link the same way, which is how a user retries sooner than the
+// backoff would.
+async function reconnectDaemon() {
+  if (!daemonUri) return;
+  const myGen = ++daemonGen;
+  if (daemon) {
+    try {
+      daemon.close();
+    } catch {
+      // already closing/closed
+    }
+    daemon = null;
+    clearDaemonLiveState();
+  }
+  daemonReconnecting = true;
+  setDaemonStatus("reconnecting", false);
+  const ok = await dialOnce(true);
+  daemonReconnecting = false;
+  if (myGen !== daemonGen) return;
+  if (ok) {
+    serveDaemonLink(myGen);
+  } else {
+    setDaemonStatus("disconnected", false);
+    postMessage({ type: "config_error", error: `daemon reconnect failed: ${daemonError}` });
+  }
+}
+
 // Land the UI's answer to a `btv.clipboard` op (`{ id, ok, text }` — the read's text, or the
 // reason it failed) into the tick, which settles the op's promise and refreshes the mirror.
 // The text crosses as UTF-8 bytes so a NUL in copied text survives.
@@ -2537,6 +2597,7 @@ async function runLoopSAB(ctrl, data) {
     drainTsRequests();
     // Forward any `"+`/`"*` yanks/deletes to the UI thread to write to navigator.clipboard.
     drainClipboard();
+    drainDaemonControl();
     if (fired || acks.length || fsWork || fsOpWork || gitOpWork || httpWork || mountWork || notified || tsLanded || queryReady || termFlushed) {
       postMessage(redrawMsg({ acks, results }));
     }
@@ -2738,6 +2799,7 @@ onmessage = async (ev) => {
     await drainSockRequests();
     drainTsRequests();
     drainClipboard();
+    drainDaemonControl();
     postMessage(redrawMsg({ acks: [], results: [] }));
     await maybeCheckpoint5c();
     return;
@@ -2799,6 +2861,7 @@ onmessage = async (ev) => {
       await drainSockRequests();
       drainTsRequests();
       drainClipboard();
+      drainDaemonControl();
       postFrame(msg.id);
       await maybeCheckpoint5c();
       break;
@@ -2818,6 +2881,7 @@ onmessage = async (ev) => {
       await drainSockRequests();
       drainTsRequests();
       drainClipboard();
+      drainDaemonControl();
       postFrame(msg.id);
       await maybeCheckpoint5c();
       break;
@@ -2836,6 +2900,7 @@ onmessage = async (ev) => {
       await drainSockRequests();
       drainTsRequests();
       drainClipboard();
+      drainDaemonControl();
       postFrame(msg.id);
       await maybeCheckpoint5c();
       break;
@@ -2853,6 +2918,7 @@ onmessage = async (ev) => {
       await drainSockRequests();
       drainTsRequests();
       drainClipboard();
+      drainDaemonControl();
       postFrame(msg.id, result);
       await maybeCheckpoint5c();
       break;

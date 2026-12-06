@@ -290,6 +290,7 @@ async fn g_prefix_merges_builtin_motions_with_user_maps() {
          ,/Newer change position/map,\
          ;/Older change position/map,\
          D/Go to declaration/map,\
+         N/Select previous search match/map,\
          T/Previous tab/map,\
          U/Uppercase/map,\
          `/Jump to mark (no jumplist)/group,\
@@ -298,6 +299,7 @@ async fn g_prefix_merges_builtin_motions_with_user_maps() {
          g/Go to first line/map,\
          j/Down one display line/map,\
          k/Up one display line/map,\
+         n/Select next search match/map,\
          r/Find references/map,\
          t/Next tab/map,\
          u/Lowercase/map,\

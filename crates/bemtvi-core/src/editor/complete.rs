@@ -286,8 +286,8 @@ impl Editor {
         self.refresh_complete(anchor, prefix, false);
     }
 
-    /// Manually open (or refresh) the completion popup — the `<C-x><C-n>` /
-    /// `btv.complete.trigger()` path. Unlike the auto-trigger, this ignores both
+    /// Manually open (or refresh) the completion popup — the `<C-Space>` /
+    /// `<C-x><C-o>` / `btv.complete.trigger()` path. Unlike the auto-trigger, this ignores both
     /// `auto` and `min_chars`: an explicit request completes whatever prefix is
     /// there, even an empty one (which offers every buffer word). Still a no-op
     /// when the engine is disabled, the LSP pmenu is up, or we are not in insert

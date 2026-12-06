@@ -441,3 +441,15 @@ async fn an_expression_prompt_nests_inside_an_expression_prompt() {
     feed(&rpc, ":s/^/<C-r>=2 .. <C-r>=1<CR><CR>/<CR>");
     assert_eq!(lines(&rpc).await, vec!["21"]);
 }
+
+#[tokio::test]
+async fn put_evaluates_an_expression() {
+    // `:put ={expr}` puts the expression's value as a line (and stores it in `"=`);
+    // a bare `:put =` reuses the stored value.
+    let (rpc, _i) = start(None).await;
+    feed(&rpc, "iabc<Esc>");
+    feed(&rpc, ":put =1+1<CR>");
+    assert_eq!(lines(&rpc).await, vec!["abc", "2"]);
+    feed(&rpc, ":put =<CR>");
+    assert_eq!(lines(&rpc).await, vec!["abc", "2", "2"]);
+}

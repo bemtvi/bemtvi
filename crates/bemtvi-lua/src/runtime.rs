@@ -940,6 +940,10 @@ const PRELUDE_MODULES: &[(&str, &str)] = &[
         "bemtvi:prelude/contextmenu",
         include_str!("prelude/contextmenu.lua"),
     ),
+    // `:help` (`btv.help`): the tag index, the read-only help split, the tag stack and
+    // the `help` picker source. Loads after btv.lua (`btv.command`), picker.lua
+    // (`btv.picker.source`) and view.lua / api.lua (`btv.view`, extmarks, `btv.hl`).
+    ("bemtvi:prelude/help", include_str!("prelude/help.lua")),
     // The package manager (`btv.plugins`) — declarative install + lazy/eager load
     // over `git` (`btv.run`) and `btv.fs`. Loads AFTER btv.lua: it builds on
     // `btv.command` / `btv.on` (defined there) plus btv.run / btv.fs / btv.promise /
@@ -1917,9 +1921,15 @@ impl LuaRuntime {
         // each is its own chunk (its own `local` scope), so the order is what one big
         // chunk's was. Their chunk names carry into Lua tracebacks
         // (`bemtvi:prelude/lsp:42`).
+        // While the prelude loads, `btv._prelude_loading` marks what it registers as
+        // bemtvi's own (its autocmds go in the `bemtvi` group, out of reach of a
+        // config's `:autocmd!`).
+        let btv: Table = lua.globals().get("btv")?;
+        btv.set("_prelude_loading", true)?;
         for (name, src) in PRELUDE_MODULES {
             lua.load(*src).set_name(*name).exec()?;
         }
+        btv.set("_prelude_loading", mlua::Value::Nil)?;
         Ok(LuaRuntime {
             lua,
             shared,

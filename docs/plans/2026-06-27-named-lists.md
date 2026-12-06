@@ -5,7 +5,7 @@
 > function-sourced) abstraction was dropped in favour of a direct
 > `btv.qf.list` / `show` / `drop` API (see *Lua surface* and *Phases* for what
 > actually landed). The authoritative current-state reference is
-> [`docs/features/quickfix-dock-lists.md`](../features/quickfix-dock-lists.md).
+> [`docs/features/quickfix-dock-lists.md`](../../book/src/manual/quickfix-dock-lists.md).
 
 ## Motivation
 
@@ -101,6 +101,6 @@ along with the `examples/dynamic-lists` config — replaced by `examples/named-l
 6. **Tests + docs** ✅ — core black-box coverage: create / show / repaint-in-place /
    drop / jump, **survives window close**, no quickfix collision, two lists side by
    side. The new type is documented in
-   [`docs/features/quickfix-dock-lists.md`](../features/quickfix-dock-lists.md).
+   [`docs/features/quickfix-dock-lists.md`](../../book/src/manual/quickfix-dock-lists.md).
 
 Committed per phase; paused for review between phases.

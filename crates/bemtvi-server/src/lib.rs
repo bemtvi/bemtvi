@@ -1280,6 +1280,14 @@ pub struct EditHost {
     /// [`ServerInit::daemon_link`] in [`run_io`]. Native-only (the reconnect link is too).
     #[cfg(feature = "native")]
     daemon_link: Option<ReconnectHandle>,
+    /// The browser's twin of `daemon_link`: the last phase the Worker's reconnect
+    /// supervisor reported (`connected` / `reconnecting` / `disconnected`), set by
+    /// [`apply_daemon_phase`](Self::apply_daemon_phase). `None` in a session that never had
+    /// a daemon (serverless OPFS), which is how `:reconnect` / `:disconnect` tell a local
+    /// session from a daemon one; the link itself lives in the Worker
+    /// ([`HostEffects::daemon_control`]).
+    #[cfg(not(feature = "native"))]
+    daemon_phase: Option<String>,
     /// The last [`DaemonStatus`] the run loop reflected, so [`on_daemon_status`] can tell a
     /// genuine **reconnect** (a `Reconnecting`/`Disconnected` → `Connected` transition, which
     /// triggers the state re-sync) from the initial connect (the first `Connected`). `None`
@@ -2397,6 +2405,8 @@ impl EditHost {
             fx,
             #[cfg(feature = "native")]
             daemon_link: None,
+            #[cfg(not(feature = "native"))]
+            daemon_phase: None,
             #[cfg(feature = "native")]
             prev_daemon_status: None,
             #[cfg(feature = "native")]

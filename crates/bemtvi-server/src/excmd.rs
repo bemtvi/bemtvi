@@ -105,7 +105,8 @@ impl EditHost {
         // By canonical name (`bemtvi_core::ex_names`), the one spelling list the core's
         // dispatch matches on too: a spelling only works once it's listed there, so
         // nothing keyed on a command (a disabled one) misses a spelling of it.
-        match bemtvi_core::ex_names::canonical_or_self(base) {
+        let canonical = bemtvi_core::ex_names::canonical_or_self(base);
+        match canonical {
             "colorscheme" => self.set_colorscheme(args.trim()),
             // `:make[!] [args]` / `:grep[!] [args]` — run `'makeprg'` / `'grepprg'`
             // (with `$*` replaced by the args, else appended), capture the combined
@@ -156,8 +157,8 @@ impl EditHost {
                 None => self.editor.echo("No diagnostics"),
             },
             // Phase-3/4: go-to / references / hover / signature help as ex-commands
-            // (the keymap-free path; the reply jumps the cursor, opens a panel
-            // location list, or floats the docs). The ex-command path is
+            // (the keymap-free path; the reply jumps the cursor, opens the picker
+            // over several results, or floats the docs). The ex-command path is
             // fire-and-forget (no Lua promise), so each passes `cb_id = 0`.
             //
             // Each takes an optional `[server]` — the config name of the attached
@@ -278,26 +279,21 @@ impl EditHost {
             // parser scan; browser: what the JS highlighter can load). Same
             // defer-to-plugin guard as the install commands.
             "TSInstallInfo" if !self.lua.has_user_command(name, cur_buf) => self.ts_install_info(),
-            // `:help [topic]` — the help system ships as the optional `bemtvi-help`
-            // plugin (it registers `:help` / `:h`, handled by the user-command arm
-            // below when installed). With the plugin absent, point the user at it
-            // rather than emit the bare unknown-command error.
-            "help" if !self.lua.has_user_command(name, cur_buf) => self.editor.echo(
-                "help: the bemtvi-help plugin is not installed — add it with \
-                     :Plugins (bemtvi/bemtvi-help), then use :help {topic}",
-            ),
-            // `:helpt[ags]` — tag generation lives in bemtvi-help as `:BtvHelptags`
-            // (bemtvi has no built-in `:helptags`). A plugin that registered
-            // `:helptags` itself would shadow this via the arm below.
-            "helptags" if !self.lua.has_user_command(name, cur_buf) => self.editor.echo(
-                "helptags: install the bemtvi-help plugin (:Plugins) and use \
-                     :BtvHelptags to generate help tags",
-            ),
             // Look the command up by its bare name (`base`): a trailing `!` is the
             // invocation's bang, never part of the registered name, so matching on
             // `name` would send `:PluginSync!` to E492 even though the command
-            // exists.
-            _ if self.lua.has_user_command(base, cur_buf) => {
+            // exists. Failing that, by its canonical name: a built-in the prelude
+            // provides (`:help`, `:helptags`) registers once under the canonical
+            // spelling, and every abbreviation `ex_names` lists (`:h`, `:helpt`)
+            // reaches it.
+            _ if self.lua.has_user_command(base, cur_buf)
+                || (canonical != base && self.lua.has_user_command(canonical, cur_buf)) =>
+            {
+                let base = if self.lua.has_user_command(base, cur_buf) {
+                    base
+                } else {
+                    canonical
+                };
                 let cursor_line = self.editor.cursor.line;
                 // A file/dir-completing command takes a file name, so it gets the
                 // filename expansion `:edit` does (`-complete=file` implies it in vim):
@@ -476,11 +472,16 @@ impl EditHost {
     /// The seams rebind in place, so the editor keeps its buffers/undo. A loud no-op in a
     /// local session.
     fn ex_reconnect(&mut self) {
-        // The reconnectable link is native-only (its handle lives in the native transport
-        // tree); the wasm edit-host has no `:reconnect` yet (a later phase).
+        // Native: the reconnectable link's handle lives in the native transport tree.
         #[cfg(feature = "native")]
         if let Some(link) = &self.daemon_link {
             link.reconnect();
+            self.editor.echo("reconnecting to the daemon…");
+            return;
+        }
+        // The browser: the Worker owns the link; hand it the op.
+        #[cfg(not(feature = "native"))]
+        if self.daemon_phase.is_some() && self.fx.daemon_control("reconnect") {
             self.editor.echo("reconnecting to the daemon…");
             return;
         }
@@ -495,6 +496,11 @@ impl EditHost {
         #[cfg(feature = "native")]
         if let Some(link) = &self.daemon_link {
             link.disconnect();
+            self.editor.echo("disconnecting from the daemon");
+            return;
+        }
+        #[cfg(not(feature = "native"))]
+        if self.daemon_phase.is_some() && self.fx.daemon_control("disconnect") {
             self.editor.echo("disconnecting from the daemon");
             return;
         }

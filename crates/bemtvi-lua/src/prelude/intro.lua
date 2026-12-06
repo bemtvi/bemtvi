@@ -26,17 +26,13 @@ local LOGO = btv._intro_logo
 local state = { armed = false, start_buf = nil, start_win = nil, buf = nil, subs = {} }
 
 -- The text under the logo: the name, the version, then the commands, each a
--- `{ command, what }` pair. `:help` is listed only when `bemtvi-help` provides it
--- (otherwise the command is just a pointer to that plugin).
+-- `{ command, what }` pair.
 local function command_rows()
-  local rows = {
+  return {
     { ":q<Enter>", "to exit" },
+    { ":help<Enter>", "for help" },
     { ":Plugins<Enter>", "to manage plugins" },
   }
-  if btv._user_commands["help"] then
-    table.insert(rows, 2, { ":help<Enter>", "for help" })
-  end
-  return rows
 end
 
 -- The highlight group for one cell of the logo, defined on use. A cell is two pixels:

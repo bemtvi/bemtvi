@@ -820,6 +820,11 @@ impl Editor {
     fn smartindent_for(&self, line: usize) -> usize {
         let opts = self.buffer().options;
         let tabstop = opts.effective_tabstop();
+        // A line that starts with a closing bracket lines up with the line holding its
+        // matching opener (vim's smartindent rule for `}`), for `=` as for typing.
+        if let Some(opener) = self.opener_line_of_leading_closer(line) {
+            return indent_width(&self.buffer().line(opener), tabstop);
+        }
         let Some(prev) = self.prev_nonblank_line(line) else {
             return 0;
         };
@@ -830,6 +835,34 @@ impl Editor {
         } else {
             base
         }
+    }
+
+    /// When `line` starts (after blanks) with `}`, `)` or `]`, the line holding the
+    /// bracket that opens it: a backward scan counting that bracket kind's nesting.
+    /// `None` for any other line, or an unmatched closer.
+    fn opener_line_of_leading_closer(&self, line: usize) -> Option<usize> {
+        let text = self.buffer().line(line);
+        let (open, close) = match text.trim_start().as_bytes().first()? {
+            b'}' => (b'{', b'}'),
+            b')' => (b'(', b')'),
+            b']' => (b'[', b']'),
+            _ => return None,
+        };
+        let mut depth = 1usize;
+        for l in (0..line).rev() {
+            let t = self.buffer().line(l);
+            for &b in t.as_bytes().iter().rev() {
+                if b == close {
+                    depth += 1;
+                } else if b == open {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(l);
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// The nearest non-blank line strictly above `line`, or `None` if there is

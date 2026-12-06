@@ -4,7 +4,7 @@
 > *history*, not a live to-do. The remaining gaps are the per-phase
 > *approximations* each phase recorded — tracked canonically in code
 > (`INCOMPLETE:` / `btv._notimpl`) and summarized in
-> [`docs/known-approximations.md`](../known-approximations.md), which the code
+> [`docs/known-approximations.md`](../../book/src/reference/differences.md), which the code
 > wins over if they ever disagree.
 
 ## Why this document exists

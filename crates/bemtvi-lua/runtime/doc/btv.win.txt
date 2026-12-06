@@ -1,0 +1,294 @@
+*btv.win.txt*                                                          btv.win
+                                                                     *btv.win*
+
+==============================================================================
+Contents                                                    *btv.win-contents*
+
+1. btv.win.current()                                       |btv.win.current()|
+2. btv.win.list()                                             |btv.win.list()|
+3. btv.win.set_current(win)                            |btv.win.set_current()|
+4. btv.win.buf(win)                                            |btv.win.buf()|
+5. btv.win.width(win)                                        |btv.win.width()|
+6. btv.win.height(win)                                      |btv.win.height()|
+7. btv.win.textoff(win)                                    |btv.win.textoff()|
+8. btv.win.text_width(win)                              |btv.win.text_width()|
+9. btv.win.call(win, fn)                                      |btv.win.call()|
+10. btv.win.config(win)                                     |btv.win.config()|
+11. btv.win.saveview()                                    |btv.win.saveview()|
+12. btv.win.set_topline(win, topline, skiprow)         |btv.win.set_topline()|
+13. btv.win.set_leftcol(win, leftcol)                  |btv.win.set_leftcol()|
+14. btv.win.set_cursor(win, line, col)                  |btv.win.set_cursor()|
+15. btv.win.selection(win)                               |btv.win.selection()|
+16. btv.win.select_range(win, s_row, s_col, e_row, e_col, opts) |btv.win.select_range()|
+17. btv.win.restview(win, view)                           |btv.win.restview()|
+18. btv.win.nr(arg)                                             |btv.win.nr()|
+19. btv.win.width_nr(nr)                                  |btv.win.width_nr()|
+20. btv.win.height_nr(nr)                                |btv.win.height_nr()|
+21. btv.win.is_valid(win)                                 |btv.win.is_valid()|
+22. btv.win.position(win)                                 |btv.win.position()|
+23. btv.win.getid(winnr, _tabnr)                             |btv.win.getid()|
+24. btv.win.findbuf(bufnr)                                 |btv.win.findbuf()|
+25. btv.win.gettype(winid)                                 |btv.win.gettype()|
+26. btv.win.screenpos(winnr)                             |btv.win.screenpos()|
+
+==============================================================================
+1. btv.win.current()                                       *btv.win.current()*
+
+⟨No documentation comment in the prelude.⟩
+
+
+==============================================================================
+2. btv.win.list()                                             *btv.win.list()*
+
+⟨No documentation comment in the prelude.⟩
+
+
+==============================================================================
+3. btv.win.set_current(win)                            *btv.win.set_current()*
+
+‹btv.win.set_current(win)›: focus ‹win› (make it the current window) [alias
+‹nvim_set_current_win›]. ‹win› is a window id (0 / nil = the current window, a
+no-op). The switch is queued and applied after the Lua chunk like the other
+window ops; the mirror is updated write-through so an immediate
+‹btv.win.current()› / current-buffer read in the same chunk reflects the new
+focus.
+
+
+==============================================================================
+4. btv.win.buf(win)                                            *btv.win.buf()*
+
+⟨No documentation comment in the prelude.⟩
+
+
+==============================================================================
+5. btv.win.width(win)                                        *btv.win.width()*
+
+⟨No documentation comment in the prelude.⟩
+
+
+==============================================================================
+6. btv.win.height(win)                                      *btv.win.height()*
+
+⟨No documentation comment in the prelude.⟩
+
+
+==============================================================================
+7. btv.win.textoff(win)                                    *btv.win.textoff()*
+
+‹btv.win.textoff(win)› -> the number of cells the window's left gutter takes
+before its text: the fold column, the sign column and the number column
+together (what neovim reports as ‹getwininfo()[1].textoff›). ‹btv.win.width(win)›
+includes the gutter, so the text area is ‹btv.win.width(win) -›
+‹btv.win.textoff(win)› wide, the width to centre content in. ‹0› for an unknown
+window.
+
+
+==============================================================================
+8. btv.win.text_width(win)                              *btv.win.text_width()*
+
+‹btv.win.text_width(win)› -> the window's text area in cells: past every gutter
+and its ‹'padding'›, the width its lines wrap into, as the core computes it (the
+‹ctx.width› a decor provider is handed for that window). ‹0› for an unknown
+window.
+
+
+==============================================================================
+9. btv.win.call(win, fn)                                      *btv.win.call()*
+
+‹nvim_win_call(win, fn)› / ‹nvim_buf_call(buf, fn)›: run ‹fn› as if ‹win›/‹buf› were
+current, returning fn's result. In neovim these temporarily switch the
+editor's current window/buffer for the duration of the callback; in bemtvi the
+callback runs synchronously in-VM, where "current" is the mirror the server
+pushed (‹btv._cur_win› / ‹btv._cur_buf› / ‹btv._cur_cursor›). So these swap that
+mirror context for the call, run ‹fn›, and restore it — which makes every ⟨read⟩
+inside the callback (‹nvim_win_get_cursor›, ‹nvim_get_current_buf›,
+‹vim.fn.line›/‹col›/‹winnr›, …) resolve against the requested window/buffer, and
+every explicit-handle write that bemtvi ⟨does⟩ expose (‹vim.bo[buf]› option sets,
+‹nvim_buf_set_extmark(buf, …)›) resolves the swapped mirror at call time and
+queues that concrete handle — so it, too, targets the right place.
+
+What bemtvi CAN'T do is retarget a mutation that binds to "current" only at
+DRAIN time — an ex-command (‹vim.cmd›), feedkeys, or an LSP buf request — since
+the queued-ops model applies those against the editor's real current
+buffer/window after the chunk, which this call never actually switched. Rather
+than silently mutate the wrong context, ‹btv._call_ctx_lock› is set for the
+duration of a call whose target differs from the real current, and those
+funnels raise while it is set (see ‹btv._assert_call_ctx›). Plugins use these
+calls to read a window's view/dimensions, which is fully faithful.
+
+
+==============================================================================
+10. btv.win.config(win)                                     *btv.win.config()*
+
+‹nvim_win_get_config(win)›: the float placement of ‹win› as neovim's config map,
+or ‹{ relative = "" }› for a tiled window. Reads the ‹btv._wins› mirror (the
+server pushes each float's config into ‹w.float›; ‹nvim_open_win› /
+‹nvim_win_set_config› write through it so a read within the same chunk agrees).
+
+
+==============================================================================
+11. btv.win.saveview()                                    *btv.win.saveview()*
+
+‹btv.win.saveview()› [alias ‹vim.fn.winsaveview›]: the current window's view —
+cursor position, scroll (‹topline›/‹leftcol›), and the cursor-restore fields
+neovim returns. bemtvi has no separate ‹curswant›/‹coladd› state, so those mirror
+‹col› / are 0. Under ‹'displaymotion'› a view can open partway through its top
+line: ‹skipcol› is then the screen column its first row begins at (as in vim),
+and ‹skiprow› (bemtvi's own) how many of that line's screen rows are scrolled
+off.
+
+
+==============================================================================
+12. btv.win.set_topline(win, topline, skiprow)         *btv.win.set_topline()*
+
+‹btv.win.set_topline(win, topline[, skiprow])›: scroll ‹win› so its first visible
+buffer line is ‹topline› (1-based, neovim/‹winsaveview› convention; clamped to the
+last line). ‹skiprow› opens the view partway through that line, with that many
+of its screen rows scrolled off above the window. Only a wrapping window with
+‹'displaymotion'› on takes it; any other opens on the whole line.
+
+
+==============================================================================
+13. btv.win.set_leftcol(win, leftcol)                  *btv.win.set_leftcol()*
+
+‹btv.win.set_leftcol(win, leftcol)›: horizontally scroll ‹win› so its first
+visible screen column is ‹leftcol› (0-based). Only meaningful under ‹'nowrap'›.
+
+
+==============================================================================
+14. btv.win.set_cursor(win, line, col)                  *btv.win.set_cursor()*
+
+‹btv.win.set_cursor(win, line[, col])›: move ‹win›'s cursor to ‹line› (1-based) /
+‹col› (0-based byte column, default 0). The explicit-win counterpart of the
+(intentionally-absent) ‹nvim_win_set_cursor›, and the sanctioned caret primitive
+a pure-Lua editor feature drives with. It works mid-«insert» (a ‹col› one past the
+last char is legal there), so a snippet engine owning its own tabstop session
+jumps between tabstops by calling this from its insert-mode jump key — the
+caret moves and further typing lands at the new spot.
+
+
+==============================================================================
+15. btv.win.selection(win)                               *btv.win.selection()*
+
+‹btv.win.selection([win])› -> ‹{ s_row, s_col, e_row, e_col }› or ‹nil›: the live
+selection in the current window (a Visual or Select selection, a modeless
+Shift selection), as the 0-based, end-exclusive byte range
+‹btv.win.select_range› takes and ‹btv.buf.text› reads. Both ends fall on grapheme
+boundaries (a combining sequence or a ZWJ emoji is selected whole), so the
+text between them is never a cut character. A linewise selection runs from
+column ‹0› of its first line to column ‹0› of the line after its last. ‹nil› when
+nothing is selected. Only the current window has a live selection, so ‹win› must
+be ‹0›, ‹nil› or its id.
+
+
+==============================================================================
+                                                      *btv.win.select_range()*
+16. btv.win.select_range(win, s_row, s_col, e_row, e_col, opts)
+
+‹btv.win.select_range(win, s_row, s_col, e_row, e_col[, opts])›: enter «Select»
+«mode» over the 0-based, end-exclusive byte range ‹(s_row, s_col)› .. ‹(e_row,›
+‹e_col)› in ‹win›. The range is highlighted like a charwise Visual selection, but
+the next printable key / ‹<CR>› / ‹<BS>› «replaces» it (deletes the range and enters
+Insert with that input) — vim's ‹v_CTRL-G› behavior. This is the Select-mode
+sibling of ‹btv.win.set_cursor› and the P6 snippet-engine primitive: a consumer
+selecting a «non-empty» placeholder ‹${1:default}› calls this (so typing replaces
+the default); an empty range degrades to caret-plus-Insert at the start (an
+empty tabstop uses ‹btv.win.set_cursor› instead).
+
+‹opts.on_escape› controls where ‹<Esc>› (with nothing typed) leaves the kept
+selection:
+
+>
+    "normal"   -- (default) keep the text, drop to Normal on the selection — vim's v_CTRL-G
+    "insert"   -- keep the text, park the caret in Insert past it (a snippet engine wants this,
+               --   so it can keep editing the placeholder)
+<
+
+
+==============================================================================
+17. btv.win.restview(win, view)                           *btv.win.restview()*
+
+‹btv.win.restview(win, view)›: restore ‹win›'s view from a ‹winsaveview›-shaped
+table (‹topline› 1-based, ‹leftcol› 0-based, optional ‹skiprow›, optional ‹lnum›/‹col›
+cursor) — the explicit-win ‹winrestview› analogue. Only the present fields are
+applied.
+
+
+==============================================================================
+18. btv.win.nr(arg)                                             *btv.win.nr()*
+
+‹btv.win.nr([arg])› [alias ‹vim.fn.winnr›]: the current window's 1-based number
+(its index in the layout order), or with ‹"$"› the number of windows. (vim's ‹"#"›
+previous-window form needs window history the mirror doesn't keep, so it
+errors.)
+
+
+==============================================================================
+19. btv.win.width_nr(nr)                                  *btv.win.width_nr()*
+
+⟨No documentation comment in the prelude.⟩
+
+
+==============================================================================
+20. btv.win.height_nr(nr)                                *btv.win.height_nr()*
+
+⟨No documentation comment in the prelude.⟩
+
+
+==============================================================================
+21. btv.win.is_valid(win)                                 *btv.win.is_valid()*
+
+‹nvim_win_is_valid(win)›: whether ‹win› names a window the mirror knows about
+(0/nil is the current window, always valid while one exists). The window
+analogue of ‹nvim_buf_is_valid› — picker teardown/resize guards call it
+constantly.
+
+
+==============================================================================
+22. btv.win.position(win)                                 *btv.win.position()*
+
+‹nvim_win_get_position(win)›: the window's top-left as 0-based {row, col} screen
+coordinates. Exact for a float (its placement); a tiled window's screen origin
+isn't carried in the mirror, so it reports {0, 0} — a documented approximation
+(a float-positioning plugin positions its own floats and reads their config
+directly, so the value it cares about is exact). 0/nil is the current window.
+
+
+==============================================================================
+23. btv.win.getid(winnr, _tabnr)                             *btv.win.getid()*
+
+‹btv.win.getid([winnr[, tabnr]])› [alias ‹vim.fn.win_getid›]: the window id for a
+1-based window number (default: the current window). ‹tabnr› is accepted but
+only the current tab's layout order is consulted (the global window mirror
+carries it).
+
+
+==============================================================================
+24. btv.win.findbuf(bufnr)                                 *btv.win.findbuf()*
+
+‹btv.win.findbuf(bufnr)› [alias ‹vim.fn.win_findbuf›]: the ids of every window
+currently displaying ‹bufnr›, in ⟨any⟩ tab (vim spans tabpages here).
+
+
+==============================================================================
+25. btv.win.gettype(winid)                                 *btv.win.gettype()*
+
+‹btv.win.gettype([winid])› [alias ‹vim.fn.win_gettype›]: ‹"popup"› for a float, ‹""›
+for a normal window — the distinction a plugin draws to know whether a window
+is one of its own floats.
+
+
+==============================================================================
+26. btv.win.screenpos(winnr)                             *btv.win.screenpos()*
+
+‹btv.win.screenpos(winnr)› [alias ‹vim.fn.win_screenpos›]: the 1-based (row, col)
+screen position of a window's top-left text cell. Known exactly for a float
+(its placement); a tiled window's screen origin isn't carried in the mirror,
+so it reports {1, 1} (top-left) — a documented approximation float-positioning
+plugins tolerate (they position their own floats and read their config
+directly).
+
+Generated by panvimdoc <https://github.com/kdheepak/panvimdoc>
+
+bemtvi: inline-code=‹› bold=«» italic=⟨⟩
+vim:tw=78:ts=8:noet:ft=help:norl:

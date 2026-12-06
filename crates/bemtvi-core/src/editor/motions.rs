@@ -972,6 +972,9 @@ impl Editor {
     // The word motions classify chars through [`span_class`] so `big` (the WORD
     // keys `W`/`B`/`E`) collapses punctuation into the non-blank class, while the
     // small-word keys keep word/punct distinct. Class `0` is blank throughout.
+    //
+    // An empty line counts as a word for `w`/`W` and `b`/`B`, as in vim: skipping the
+    // blanks between words stops on one. `e`/`E` pass over it.
     fn word_forward(&self, mut idx: usize, big: bool) -> usize {
         let last = self.last_char_idx();
         if idx >= last {
@@ -982,8 +985,11 @@ impl Editor {
             while idx < last && self.span_class(idx, big) == start {
                 idx = self.next_grapheme_idx(idx);
             }
+        } else if self.is_empty_line_at(idx) {
+            // Starting on an empty line: step off it, or it would stop right here.
+            idx = self.next_grapheme_idx(idx);
         }
-        while idx < last && self.span_class(idx, big) == 0 {
+        while idx < last && self.span_class(idx, big) == 0 && !self.is_empty_line_at(idx) {
             idx = self.next_grapheme_idx(idx);
         }
         idx
@@ -995,6 +1001,9 @@ impl Editor {
         }
         idx = self.prev_grapheme_idx(idx);
         while idx > 0 && self.span_class(idx, big) == 0 {
+            if self.is_empty_line_at(idx) {
+                return idx;
+            }
             idx = self.prev_grapheme_idx(idx);
         }
         if idx == 0 {
@@ -1307,6 +1316,11 @@ impl Editor {
     /// Classify the char at `idx` for span-finding. `big = false` uses the
     /// three-way `char_class` (`0` blank, `1` word, `2` punct); `big = true`
     /// collapses to blank (`0`) vs non-blank (`1`) — vim's `WORD`.
+    /// Whether `idx` is an empty line: its line break, at the start of the line.
+    fn is_empty_line_at(&self, idx: usize) -> bool {
+        self.char_at(idx) == '\n' && (idx == 0 || self.char_at(idx - 1) == '\n')
+    }
+
     fn span_class(&self, idx: usize, big: bool) -> u8 {
         match char_class(self.char_at(idx)) {
             CharClass::Blank => 0,

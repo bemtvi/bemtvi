@@ -2699,3 +2699,61 @@ async fn btv_o_mouse_options_round_trip_with_the_core() {
         "mousetime=123"
     );
 }
+
+/// The mouse strings and `'switchbuf'` take only the values bemtvi knows: anything else
+/// fails loud (E474) and leaves the option as it was, on `:set` and from Lua alike.
+#[tokio::test]
+async fn enumerated_mouse_and_switchbuf_values_are_checked() {
+    let (rpc, mut incoming) = start().await;
+    for (args, name, kept) in [
+        ("mouse=xyz", "mouse", "nvi"),
+        ("mousemodel=foo", "mousemodel", "popup_setpos"),
+        ("switchbuf=useopen,bogus", "switchbuf", "usetab"),
+        ("mousescroll=ver:x", "mousescroll", "ver:3,hor:6"),
+        ("mousescroll=up:3", "mousescroll", "ver:3,hor:6"),
+    ] {
+        let msg = set_message(&rpc, &mut incoming, args).await;
+        assert!(msg.contains("E474"), ":set {args} → {msg:?}");
+        let v = exec_lua(&rpc, &format!("return btv.o.{name}")).await;
+        assert_eq!(
+            v.as_str(),
+            Some(kept),
+            ":set {args} must not store the value"
+        );
+    }
+    // Valid values still go through.
+    for (args, name, want) in [
+        ("mouse=a", "mouse", "a"),
+        ("mousemodel=extend", "mousemodel", "extend"),
+        ("switchbuf=useopen,vsplit", "switchbuf", "useopen,vsplit"),
+        ("switchbuf=", "switchbuf", ""),
+        ("mousescroll=ver:1,hor:0", "mousescroll", "ver:1,hor:0"),
+    ] {
+        command(&rpc, &format!("set {args}")).await;
+        let v = exec_lua(&rpc, &format!("return btv.o.{name}")).await;
+        assert_eq!(v.as_str(), Some(want), ":set {args}");
+    }
+    // The Lua path is checked too.
+    exec_lua(&rpc, "btv.o.mousemodel = 'nonsense' return true").await;
+    let v = exec_lua(&rpc, "return btv.o.mousemodel").await;
+    assert_eq!(
+        v.as_str(),
+        Some("extend"),
+        "btv.o refuses an unknown value too"
+    );
+}
+
+/// A `'statusline'` / `'tabline'` that doesn't parse (an unknown `%`-item, a trailing
+/// `%`) fails `:set` with E474 and leaves the option as it was, instead of being stored
+/// and reporting its error on the status line.
+#[tokio::test]
+async fn a_malformed_statusline_is_refused() {
+    let (rpc, mut incoming) = start().await;
+    command(&rpc, "set statusline=%f").await;
+    let msg = set_message(&rpc, &mut incoming, "statusline=%Q").await;
+    assert!(msg.contains("E474"), "got {msg:?}");
+    let v = exec_lua(&rpc, "return btv.o.statusline").await;
+    assert_eq!(v.as_str(), Some("%f"), "the old value stays");
+    let msg = set_message(&rpc, &mut incoming, "tabline=abc%").await;
+    assert!(msg.contains("E474"), "got {msg:?}");
+}

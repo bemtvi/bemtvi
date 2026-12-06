@@ -47,7 +47,7 @@ the as-built shape is:
 > `:TSInstall` follows the same `; inherits:` modelines and fetches the inherited
 > query sets to disk (`javascript` → `ecma`,`jsx`), so the resolver has them to merge
 > and base js/ts highlighting carries the `ecma` patterns. See
-> [known-approximations.md](../known-approximations.md) for the remaining edge —
+> [known-approximations.md](../../book/src/reference/differences.md) for the remaining edge —
 > the merge is additive concatenation, not neovim's full replace-vs-extend
 > precedence. (The former injected-*child* edge is closed: children load through the
 > same inherit-resolving reader as any other grammar.)

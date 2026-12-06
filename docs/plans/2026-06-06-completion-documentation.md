@@ -228,7 +228,7 @@ the reply. Verified by `a_click_selects_then_accepts_a_completion_item` and
 - **Single preview, single window.** Like the popup itself, the preview is one
   box in the single-window model — no separate preview-window handle, no
   `completeopt` matrix. (Inherits the single-window root cause in
-  [`docs/known-approximations.md`](../known-approximations.md).)
+  [`docs/known-approximations.md`](../../book/src/reference/differences.md).)
 - **Markdown is rendered as plain lines**, not styled — same as hover today
   (the markup distiller yields lines, not highlights).
 - **Resolve is best-effort per selection.** A very fast scroll through the menu

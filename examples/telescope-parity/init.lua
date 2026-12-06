@@ -184,13 +184,10 @@ map("n", "<leader>fi", open("pickers"), { desc = "Pickers (builtin)" })
 map("n", "<leader>fk", open("keymaps"), { desc = "Keymaps" })
 map("n", "<leader>fm", open("marks"), { desc = "Marks" })
 map("n", "<C-/>", open("curbuf"), { desc = "Fuzzy find in current buffer" })
+map("n", "<leader>fh", open("help"), { desc = "Help tags" }) -- shipped source (`:help`)
 
 -- Code / LSP — these route their results into btv.picker on their own.
 map("n", "<leader>cx", open("diagnostics"), { desc = "Diagnostics" })
 map("n", "<leader>cs", btv.lsp.document_symbol, { desc = "LSP document symbols" })
 map("n", "<leader>cr", btv.lsp.references, { desc = "LSP references" })
 map("n", "<leader>ct", btv.lsp.type_definition, { desc = "LSP type definitions" })
-
--- Not ported — no native equivalent (documented so nothing fails silently):
---   <leader>fh  help_tags — bemtvi is not neovim; there is no `:help` doc set.
--- Wire it up here once that surface exists.

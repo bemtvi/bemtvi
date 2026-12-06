@@ -1858,7 +1858,9 @@ async fn quitall_surfaces_a_modified_dock_buffer_in_its_dock() {
     // isn't what blocks the quit — only the dock buffer must be modified.
     feed(&rpc, "imain<Esc>");
     let mainfile = write_temp("mainclean", "txt", "");
-    command(&rpc, &format!("w {}", mainfile)).await;
+    // `w!`: the temp file already exists, and `:w {file}` won't replace another file
+    // without it (E13).
+    command(&rpc, &format!("w! {}", mainfile)).await;
     assert_eq!(lines(&rpc).await, vec!["main"], "main buffer holds 'main'");
 
     // Open a left dock (it takes focus), load a real file into it, and modify it.

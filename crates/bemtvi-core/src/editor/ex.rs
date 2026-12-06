@@ -5,6 +5,7 @@ use super::sandbox::subst_expr_src;
 use super::*;
 use crate::buffer::Buffer;
 use crate::extmark::{VirtChunk, VirtDecor, VirtTextPos, DEFAULT_PRIORITY, SUBST_PREVIEW_NS};
+use crate::highlight::HlDef;
 use crate::input::{Key, KeyCode};
 use crate::sandbox::SandboxError;
 use crate::search::{Repl, SearchRegex};
@@ -684,6 +685,19 @@ fn split_ex_bar(cmd: &str) -> Option<(&str, &str)> {
 
 /// Parse a buffer-navigation count argument (`:bnext 2`). Empty / invalid / zero
 /// all mean 1, matching vim's default repeat count.
+/// The count of a quickfix / location-list stepping command: its argument
+/// (`:cnext 2`), else a bare number in front of it (`:2cnext`), which vim reads as a
+/// count, not a line — so it isn't clamped to the buffer the way a range is.
+fn qf_count(args: &str, range_text: &str) -> Option<usize> {
+    parse_opt_count_arg(args).or_else(|| {
+        let lead = range_text.trim();
+        (!lead.is_empty() && lead.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| lead.parse::<usize>().ok())
+            .flatten()
+            .filter(|n| *n > 0)
+    })
+}
+
 fn parse_count_arg(args: &str) -> usize {
     parse_opt_count_arg(args).unwrap_or(1)
 }
@@ -789,9 +803,26 @@ impl Editor {
                 i += 1;
                 continue;
             }
+            // `#{N}` is buffer N's file name (vim's `:e #2`); a bare `#` the alternate.
+            let digits: String = chars[i + 1..]
+                .iter()
+                .take_while(|d| d.is_ascii_digit())
+                .collect();
             let name = if c == '%' {
                 self.current_file_name()
                     .ok_or_else(|| "E499: Empty file name for '%'".to_string())?
+            } else if !digits.is_empty() {
+                let n: u64 = digits.parse().unwrap_or(0);
+                i += digits.len();
+                self.buffers
+                    .map
+                    .get(&BufferId(n))
+                    .and_then(|b| b.buffer.path.as_ref())
+                    .map(|p| p.display().to_string())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        format!("E194: No alternate file name to substitute for '#{n}'")
+                    })?
             } else {
                 self.alternate_file_name().ok_or_else(|| {
                     "E194: No alternate file name to substitute for '#'".to_string()
@@ -987,8 +1018,16 @@ impl Editor {
         }
         match name {
             "write" => {
-                if let Some(a) = self.expand_file_arg_or_echo(args) {
-                    self.ex_write(&a, bang, None);
+                // `:w !{cmd}` pipes the buffer to a command and `:w >> {file}` appends;
+                // neither is built, and taking the argument as a file name would save
+                // to a file called `!cmd` or `>> file`.
+                let a = args.trim_start();
+                if a.starts_with('!') {
+                    self.echo("E: :write !{cmd} (writing to a command) is not supported");
+                } else if a.starts_with(">>") {
+                    self.echo("E: :write >> {file} (appending) is not supported");
+                } else if let Some(a) = self.expand_file_arg_or_echo(args) {
+                    self.ex_write_range(&a, bang, range);
                 }
             }
             "quit" => self.ex_quit(bang),
@@ -1013,6 +1052,8 @@ impl Editor {
                     self.ex_edit(&a, bang);
                 }
             }
+            // `:enew` takes no file: one would be dropped, so it fails loud.
+            "enew" if !args.trim().is_empty() => self.echo("E488: Trailing characters"),
             "enew" => self.ex_enew(),
             "split" => {
                 if let Some(a) = self.expand_file_arg_or_echo(args) {
@@ -1024,8 +1065,8 @@ impl Editor {
                     self.ex_split(SplitDir::Vertical, &a);
                 }
             }
-            "new" => self.ex_new(SplitDir::Horizontal),
-            "vnew" => self.ex_new(SplitDir::Vertical),
+            "new" => self.ex_new(SplitDir::Horizontal, args),
+            "vnew" => self.ex_new(SplitDir::Vertical, args),
             "close" => self.close_window(),
             "hide" => self.close_window(),
             "only" => self.only_window(),
@@ -1048,7 +1089,17 @@ impl Editor {
             "tabclose" => self.close_tab_cmd(args),
             "tabonly" => self.tab_only(),
             "tabmove" => self.move_tab(args),
-            "tabnext" => self.goto_tab_next(parse_opt_count_arg(args)),
+            // `:tabn[ext] [N | +N | -N | $]`: no argument is the next tab; otherwise the
+            // target `:tabclose` takes (tab N, relative, the last).
+            "tabnext" if args.trim().is_empty() => self.goto_tab_next(None),
+            "tabnext" => match self.resolve_tab_arg(args) {
+                Some(target) => self.switch_tab(target),
+                None => self.echo(format!("E474: Invalid argument: {}", args.trim())),
+            },
+            // `:tabp[revious] [N]`: N tabs back.
+            "tabprevious" if !args.trim().is_empty() && parse_opt_count_arg(args).is_none() => {
+                self.echo(format!("E474: Invalid argument: {}", args.trim()))
+            }
             "tabprevious" => self.goto_tab_prev(parse_opt_count_arg(args)),
             "tabfirst" => self.goto_tab_next(Some(1)),
             "tablast" => self.goto_tab_next(Some(self.focused_stack().tabs.len())),
@@ -1066,7 +1117,17 @@ impl Editor {
             "buffers" => self.ex_buffers(),
             "lspanels" => self.ex_lspanels(),
             "buffer" => {
-                if let Some(id) = self.resolve_buffer(args) {
+                // `:{N}b` names the buffer by a leading count, like `:b N`.
+                let lead = range_text.trim();
+                let arg = if args.trim().is_empty()
+                    && !lead.is_empty()
+                    && lead.bytes().all(|b| b.is_ascii_digit())
+                {
+                    lead
+                } else {
+                    args
+                };
+                if let Some(id) = self.resolve_buffer(arg) {
                     // Honor 'switchbuf' (the `:ls`-then-`:b` navigation): under the
                     // default `usetab` a buffer already shown in another tab is focused
                     // there, like the picker / a jump; an empty 'switchbuf' swaps it
@@ -1115,15 +1176,39 @@ impl Editor {
             "copen" => self.ex_qf_open(QfWhich::Quickfix, args),
             "cclose" => self.ex_qf_close(QfWhich::Quickfix),
             "cwindow" => self.ex_qf_window(QfWhich::Quickfix, args),
-            "cc" => self.ex_qf_cc(QfWhich::Quickfix, parse_opt_count_arg(args)),
-            "cnext" => self.ex_qf_step(QfWhich::Quickfix, true, parse_count_arg(args)),
-            "cprevious" => self.ex_qf_step(QfWhich::Quickfix, false, parse_count_arg(args)),
+            "cc" => self.ex_qf_cc(QfWhich::Quickfix, qf_count(args, range_text)),
+            "cnext" => self.ex_qf_step(
+                QfWhich::Quickfix,
+                true,
+                qf_count(args, range_text).unwrap_or(1),
+            ),
+            "cprevious" => self.ex_qf_step(
+                QfWhich::Quickfix,
+                false,
+                qf_count(args, range_text).unwrap_or(1),
+            ),
             "cfirst" => self.ex_qf_first(QfWhich::Quickfix),
             "clast" => self.ex_qf_last(QfWhich::Quickfix),
-            "cnfile" => self.ex_qf_step_file(QfWhich::Quickfix, true, parse_count_arg(args)),
-            "cpfile" => self.ex_qf_step_file(QfWhich::Quickfix, false, parse_count_arg(args)),
-            "colder" => self.ex_qf_history(QfWhich::Quickfix, false, parse_count_arg(args)),
-            "cnewer" => self.ex_qf_history(QfWhich::Quickfix, true, parse_count_arg(args)),
+            "cnfile" => self.ex_qf_step_file(
+                QfWhich::Quickfix,
+                true,
+                qf_count(args, range_text).unwrap_or(1),
+            ),
+            "cpfile" => self.ex_qf_step_file(
+                QfWhich::Quickfix,
+                false,
+                qf_count(args, range_text).unwrap_or(1),
+            ),
+            "colder" => self.ex_qf_history(
+                QfWhich::Quickfix,
+                false,
+                qf_count(args, range_text).unwrap_or(1),
+            ),
+            "cnewer" => self.ex_qf_history(
+                QfWhich::Quickfix,
+                true,
+                qf_count(args, range_text).unwrap_or(1),
+            ),
             "lopen" => {
                 let which = self.loclist_which();
                 self.ex_qf_open(which, args);
@@ -1138,15 +1223,15 @@ impl Editor {
             }
             "ll" => {
                 let which = self.loclist_which();
-                self.ex_qf_cc(which, parse_opt_count_arg(args));
+                self.ex_qf_cc(which, qf_count(args, range_text));
             }
             "lnext" => {
                 let which = self.loclist_which();
-                self.ex_qf_step(which, true, parse_count_arg(args));
+                self.ex_qf_step(which, true, qf_count(args, range_text).unwrap_or(1));
             }
             "lprevious" => {
                 let which = self.loclist_which();
-                self.ex_qf_step(which, false, parse_count_arg(args));
+                self.ex_qf_step(which, false, qf_count(args, range_text).unwrap_or(1));
             }
             "lfirst" => {
                 let which = self.loclist_which();
@@ -1158,19 +1243,19 @@ impl Editor {
             }
             "lnfile" => {
                 let which = self.loclist_which();
-                self.ex_qf_step_file(which, true, parse_count_arg(args));
+                self.ex_qf_step_file(which, true, qf_count(args, range_text).unwrap_or(1));
             }
             "lpfile" => {
                 let which = self.loclist_which();
-                self.ex_qf_step_file(which, false, parse_count_arg(args));
+                self.ex_qf_step_file(which, false, qf_count(args, range_text).unwrap_or(1));
             }
             "lolder" => {
                 let which = self.loclist_which();
-                self.ex_qf_history(which, false, parse_count_arg(args));
+                self.ex_qf_history(which, false, qf_count(args, range_text).unwrap_or(1));
             }
             "lnewer" => {
                 let which = self.loclist_which();
-                self.ex_qf_history(which, true, parse_count_arg(args));
+                self.ex_qf_history(which, true, qf_count(args, range_text).unwrap_or(1));
             }
             // `:vimgrep[!] /{pat}/[gj] {file}…` (no external process — searches with
             // the active `'regexsyntax'` engine). `:vimgrepadd` appends; `:lvimgrep`
@@ -1241,6 +1326,8 @@ impl Editor {
                     Err(_) => self.echo(format!("E488: Trailing characters: {n}")),
                 },
             },
+            // `:red[o]` redoes one change; it takes no count (vim's doesn't either).
+            "redo" if !args.trim().is_empty() => self.echo("E488: Trailing characters"),
             "redo" => self.redo(),
             // `:undol[ist]` lists the tree's branch tips. Its abbreviations start at
             // `undol` — `:u`…`:undo` are the undo command above, as in vim.
@@ -1255,7 +1342,7 @@ impl Editor {
             // (default range = whole file); `:g!` and `:v` invert to non-matching.
             "global" => self.ex_global(range, bang, args),
             "vglobal" => self.ex_global(range, true, args),
-            "delete" => self.ex_delete(range),
+            "delete" => self.ex_delete(range, args),
             // `:[range]m[ove] {addr}` / `:[range]co[py] {addr}` (`:t` is `:copy`)
             // relocate / duplicate the range below the addressed line.
             "move" => self.ex_move(range, args),
@@ -1283,15 +1370,10 @@ impl Editor {
             }
             // `:hi clear` resets the registry to defaults (empty); other `:hi`
             // forms are no-ops — catppuccin defines groups via the API, not `:hi`.
-            "highlight" => {
-                if args.trim() == "clear" {
-                    self.highlights.clear();
-                }
-            }
-            // `:help` / `:helpt[ags]` are intentionally NOT handled here: the help
-            // system ships as the optional `bemtvi-help` plugin. They defer to the
-            // server (below), which runs the plugin's command when installed or, when
-            // it isn't, points the user at the plugin instead of erroring.
+            "highlight" => self.ex_highlight(args),
+            // `:help` / `:helpt[ags]` are intentionally NOT handled here: help is the
+            // prelude's `btv.help`, so they defer to the server (below), which runs the
+            // Lua command registered under the canonical name.
             // `:wsh[ada]` / `:rsh[ada][!]` — the explicit shada flush / reload. The
             // store lives in the server (behind the `ShadaStore` seam), so these only
             // *enqueue* a request the server drains after the tick; they never no-op.
@@ -2362,14 +2444,42 @@ impl Editor {
 
     /// `:[range]d[elete]` — delete the range's lines (default: the current line),
     /// landing the cursor on the line that takes their place (first non-blank).
-    fn ex_delete(&mut self, range: ExRange) {
+    /// `:[range]d[elete] [x] [count]`: delete the range's lines into register `x`
+    /// (the unnamed register and the `"1` ring when none is given), as `dd` would.
+    /// With `[count]`, delete that many lines starting at the range's last line.
+    fn ex_delete(&mut self, range: ExRange, args: &str) {
+        let (reg, count) = match parse_register_and_count(args) {
+            Ok(v) => v,
+            Err(msg) => {
+                self.echo(msg);
+                return;
+            }
+        };
+        if reg.is_some_and(super::command::is_readonly_register) {
+            self.echo("E354: Invalid register name".to_string());
+            return;
+        }
         if !self.modifiable() {
             self.refuse_edit();
             return;
         }
+        let range = match count {
+            Some(n) => ExRange {
+                lo: range.hi,
+                hi: (range.hi + n - 1).min(self.last_line()),
+                explicit: true,
+            },
+            None => range,
+        };
         let before = self.buffer().line_count();
         self.push_undo();
-        let span = self.linewise_byte_span(range);
+        let (text, span) = self.linewise_span(range);
+        if super::command::is_clipboard_register(reg) {
+            self.clipboard_write(text, RegKind::Line);
+        } else {
+            self.registers
+                .record_delete(reg, text, RegKind::Line, false);
+        }
         self.buffer_mut().remove(span);
         self.buffer_mut().normalize();
         self.cursor.line = range.lo.min(self.last_line());
@@ -2532,6 +2642,25 @@ impl Editor {
         }
         let arg = args.trim();
         let reg = arg.chars().next();
+        // `:put ={expr}`: evaluate the expression now and put its value (vim's form),
+        // storing it in `"=` as the expression register does. A bare `:put =` puts the
+        // stored value.
+        if let Some(src) = arg.strip_prefix('=').filter(|s| !s.trim().is_empty()) {
+            match self.eval_expr_register(src) {
+                Ok(text) => {
+                    let kind = if text.ends_with('\n') {
+                        RegKind::Line
+                    } else {
+                        RegKind::Char
+                    };
+                    self.registers.set_api('=', text, kind, false);
+                }
+                Err(err) => {
+                    self.echo(format!("E:{err}"));
+                    return;
+                }
+            }
+        }
         let text = match self.register_text(reg) {
             Ok(Some((text, _))) if !text.is_empty() => text,
             // The clipboard couldn't be read and has said why; an E353 would hide it.
@@ -3003,6 +3132,45 @@ impl Editor {
             path,
             then_quit,
             report: true,
+            range: None,
+            force: bang,
+        });
+    }
+
+    /// `:[range]w[rite][!] [file]`. A range that covers the whole buffer is a plain
+    /// write. Any other range writes just those lines (vim's partial write): to another
+    /// file freely, over the buffer's own file only with `!` (*E140*). The buffer keeps
+    /// its name and `modified` state either way.
+    fn ex_write_range(&mut self, args: &str, bang: bool, range: ExRange) {
+        let whole = range.lo == 0 && range.hi >= self.last_line();
+        if !range.explicit || whole {
+            self.ex_write(args, bang, None);
+            return;
+        }
+        let path = (!args.is_empty()).then(|| PathBuf::from(args));
+        let own_file = match &path {
+            None => true,
+            Some(p) => self.buffer().path.as_deref() == Some(p.as_path()),
+        };
+        if own_file && !bang {
+            self.echo("E140: Use ! to write partial buffer");
+            return;
+        }
+        if let Some(named) = &path {
+            if self.locked_buffer().is_some() && self.refuse_other_file(named) {
+                return;
+            }
+        }
+        let buffer = self.cur_buffer();
+        let seq = self.next_write_seq();
+        self.pending_pre_writes.push(PreWrite {
+            seq,
+            buffer,
+            path,
+            then_quit: None,
+            report: true,
+            range: Some((range.lo, range.hi)),
+            force: bang,
         });
     }
 
@@ -3322,7 +3490,16 @@ impl Editor {
 
     /// `:new` / `:vnew` — split the focused window and open a fresh `[No Name]`
     /// buffer in the new window.
-    fn ex_new(&mut self, dir: SplitDir) {
+    /// `:new [file]` / `:vnew [file]`: split, then edit `file` in the new window, or
+    /// with no file start an empty buffer there. With a file it is `:split {file}`
+    /// (`:vsplit {file}`), as in vim.
+    fn ex_new(&mut self, dir: SplitDir, args: &str) {
+        if !args.trim().is_empty() {
+            if let Some(a) = self.expand_file_arg_or_echo(args) {
+                self.ex_split(dir, &a);
+            }
+            return;
+        }
         if self.refuse_new_file_buffer() {
             return;
         }
@@ -3475,7 +3652,7 @@ impl Editor {
                     self.ex_split(SplitDir::Vertical, &a);
                 }
             }
-            "new" => self.ex_new(SplitDir::Vertical),
+            "new" => self.ex_new(SplitDir::Vertical, rest),
             "" => self.echo("E471: Argument required"),
             _ => self.deferred_commands.push(DeferredCmd::Server {
                 cmd: format!("vertical {args}"),
@@ -3553,6 +3730,8 @@ impl Editor {
                 path: None,
                 then_quit: None,
                 report: false,
+                range: None,
+                force: bang,
             });
             seqs.push(seq);
             queued += 1;
@@ -3591,4 +3770,210 @@ impl Editor {
             self.pending_quit_all = Some(PendingQuitAll { bang, seqs });
         }
     }
+}
+
+/// Split the `[x] [count]` arguments of `:delete` (vim's `:d x 3`, `:d 3`, `:dx`):
+/// an optional register name that isn't a digit, then an optional positive count.
+/// Anything else fails loud: a zero count with *E939*, trailing text with *E488*.
+fn parse_register_and_count(args: &str) -> Result<(Option<char>, Option<usize>), String> {
+    let mut rest = args.trim_start();
+    let mut reg = None;
+    if let Some(c) = rest.chars().next() {
+        if !c.is_ascii_digit() && super::command::is_register_name(c) {
+            reg = Some(c);
+            rest = rest[c.len_utf8()..].trim_start();
+        }
+    }
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let count = if digits > 0 {
+        let n: usize = rest[..digits]
+            .parse()
+            .map_err(|_| "E488: Trailing characters".to_string())?;
+        if n == 0 {
+            return Err("E939: Positive count required".to_string());
+        }
+        rest = rest[digits..].trim_start();
+        Some(n)
+    } else {
+        None
+    };
+    if !rest.is_empty() {
+        return Err("E488: Trailing characters".to_string());
+    }
+    Ok((reg, count))
+}
+
+impl Editor {
+    /// `:hi[ghlight]`, vim's forms over the highlight registry:
+    ///
+    /// ```text
+    /// :hi                              list every group
+    /// :hi {group}                      show one group
+    /// :hi [default] {group} {key}={value} ...
+    /// :hi [default] link {from} {to}   (`{to}` = NONE removes the link)
+    /// :hi clear [{group}]
+    /// ```
+    ///
+    /// The keys bemtvi paints are `guifg`, `guibg`, `guisp` and `gui`; the terminal
+    /// ones (`cterm`, `ctermfg`, `ctermbg`, `ctermul`, `term`, `start`, `stop`) and
+    /// `font` / `blend` are accepted and ignored, since every client paints true
+    /// color. Anything else fails loud.
+    fn ex_highlight(&mut self, args: &str) {
+        let mut words: Vec<&str> = args.split_whitespace().collect();
+        if words.is_empty() {
+            self.list_highlights();
+            return;
+        }
+        let default = matches!(words[0], "default" | "def");
+        if default {
+            words.remove(0);
+        }
+        match words.as_slice() {
+            [] => self.echo("E412: Not enough arguments: \":highlight default\""),
+            ["clear"] if !default => self.highlights.clear(),
+            ["clear", group] if !default => self.highlights.set(group, HlDef::default()),
+            ["clear", ..] => self.echo("E488: Trailing characters"),
+            ["link" | "lin" | "li", from, to] => {
+                if default && self.highlights.get(from).is_some() {
+                    return;
+                }
+                let def = if to.eq_ignore_ascii_case("none") {
+                    HlDef::default()
+                } else {
+                    HlDef {
+                        link: Some((*to).to_string()),
+                        ..HlDef::default()
+                    }
+                };
+                self.highlights.set(from, def);
+            }
+            ["link" | "lin" | "li", ..] => {
+                self.echo("E412: Not enough arguments: \":highlight link\"")
+            }
+            [group] => match self.highlights.get(group) {
+                Some(def) => {
+                    let line = format_highlight(group, def);
+                    self.echo(line);
+                }
+                None => self.echo(format!("E411: Highlight group not found: {group}")),
+            },
+            [group, keys @ ..] => {
+                if default && self.highlights.get(group).is_some() {
+                    return;
+                }
+                // Merge onto what the group already sets, as vim does; a linked group
+                // given attributes stops being a link.
+                let mut def = self
+                    .highlights
+                    .get(group)
+                    .filter(|d| d.link.is_none())
+                    .cloned()
+                    .unwrap_or_default();
+                for kv in keys {
+                    if let Err(e) = apply_highlight_key(&mut def, kv) {
+                        self.echo(e);
+                        return;
+                    }
+                }
+                self.highlights.set(group, def);
+            }
+        }
+    }
+
+    /// `:highlight` with no arguments: every defined group, one per line, in a
+    /// listing like `:registers`.
+    fn list_highlights(&mut self) {
+        let mut groups: Vec<(&str, &HlDef)> = self.highlights.iter().collect();
+        groups.sort_by(|a, b| a.0.cmp(b.0));
+        let lines: Vec<String> = groups
+            .into_iter()
+            .map(|(name, def)| format_highlight(name, def))
+            .collect();
+        self.open_scratch_listing("[Highlights]", lines, 0);
+    }
+}
+
+/// One group as `:highlight` shows it: `Comment xxx guifg=#6c7086 gui=italic`, or
+/// `Alias xxx links to Base`.
+fn format_highlight(name: &str, def: &HlDef) -> String {
+    if let Some(to) = &def.link {
+        return format!("{name} xxx links to {to}");
+    }
+    let mut parts = Vec::new();
+    let hex = |c: crate::highlight::Rgb| format!("#{:06x}", c.to_u32());
+    let attrs: Vec<&str> = [
+        (def.bold, "bold"),
+        (def.italic, "italic"),
+        (def.underline, "underline"),
+        (def.undercurl, "undercurl"),
+        (def.strikethrough, "strikethrough"),
+        (def.reverse, "reverse"),
+    ]
+    .into_iter()
+    .filter_map(|(on, word)| on.then_some(word))
+    .collect();
+    if !attrs.is_empty() {
+        parts.push(format!("gui={}", attrs.join(",")));
+    }
+    if let Some(c) = def.fg {
+        parts.push(format!("guifg={}", hex(c)));
+    }
+    if let Some(c) = def.bg {
+        parts.push(format!("guibg={}", hex(c)));
+    }
+    if let Some(c) = def.sp {
+        parts.push(format!("guisp={}", hex(c)));
+    }
+    if parts.is_empty() {
+        format!("{name} xxx cleared")
+    } else {
+        format!("{name} xxx {}", parts.join(" "))
+    }
+}
+
+/// Apply one `{key}={value}` of `:highlight` to `def`, or the vim error for it.
+fn apply_highlight_key(def: &mut HlDef, kv: &str) -> Result<(), String> {
+    let Some((key, value)) = kv.split_once('=') else {
+        return Err(format!("E416: Missing equal sign: {kv}"));
+    };
+    let color = |v: &str| -> Result<Option<crate::highlight::Rgb>, String> {
+        if v.eq_ignore_ascii_case("none") {
+            return Ok(None);
+        }
+        crate::highlight::parse_color(v)
+            .map(Some)
+            .ok_or_else(|| format!("E254: Cannot allocate color {v}"))
+    };
+    match key.to_ascii_lowercase().as_str() {
+        "guifg" => def.fg = color(value)?,
+        "guibg" => def.bg = color(value)?,
+        "guisp" => def.sp = color(value)?,
+        "gui" => {
+            let (mut bold, mut italic, mut underline, mut undercurl, mut strike, mut reverse) =
+                (false, false, false, false, false, false);
+            for attr in value.split(',') {
+                match attr.to_ascii_lowercase().as_str() {
+                    "none" | "" => {}
+                    "bold" => bold = true,
+                    "italic" => italic = true,
+                    "underline" => underline = true,
+                    "undercurl" => undercurl = true,
+                    "strikethrough" => strike = true,
+                    "reverse" | "inverse" => reverse = true,
+                    other => return Err(format!("E418: Illegal value: {other}")),
+                }
+            }
+            def.bold = bold;
+            def.italic = italic;
+            def.underline = underline;
+            def.undercurl = undercurl;
+            def.strikethrough = strike;
+            def.reverse = reverse;
+        }
+        // Terminal-only and font keys: every client paints true color.
+        "cterm" | "ctermfg" | "ctermbg" | "ctermul" | "term" | "start" | "stop" | "font"
+        | "blend" => {}
+        _ => return Err(format!("E423: Illegal argument: {key}")),
+    }
+    Ok(())
 }

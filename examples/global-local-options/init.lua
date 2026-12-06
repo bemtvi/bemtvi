@@ -19,7 +19,7 @@
 --------------------------------------------------------------------------------
 -- 0. `'indentdetect'` is ON by default, and it would talk over this whole demo: it
 --    reads each file's OWN indentation at read time and sets that buffer's
---    `'expandtab'` / `'tabstop'` from it — deliberately outranking the config below,
+--    `'expandtab'` / `'shiftwidth'` from it — deliberately outranking the config below,
 --    which is the one thing this example is here to show reaching a file. The sample
 --    has tab-indented lines inside its fold, so detection would (correctly) call it a
 --    tab-indented file and turn `'expandtab'` back off. Off, so the tiers are the only

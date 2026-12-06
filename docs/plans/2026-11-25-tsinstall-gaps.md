@@ -29,7 +29,7 @@ yet and a commit that changed the files is always on GitHub once pushed.
   like every other grammar, instead of reporting that nothing can be fetched.
 
 **Goal.** Remove the three entries under *`:TSInstall` approximations* in
-[known approximations](../known-approximations.md). That entry is also out of date:
+[known approximations](../../book/src/reference/differences.md). That entry is also out of date:
 it says grammars needing `tree-sitter generate` "fail loud rather than generating",
 but `ensure_parser_c` already shells out to a `tree-sitter` CLI when one is on `PATH`,
 and `owner/repo` installs already default to `HEAD`. What is really missing:

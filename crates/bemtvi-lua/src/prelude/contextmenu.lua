@@ -4,7 +4,7 @@
 -- menu is built from GROUPS: each buffer has an ordered list of group names, each
 -- name refers to a registered group, and each group gives its rows. The groups that
 -- give no rows are dropped, and a separator goes between the rest. See
--- `docs/features/context-menu.md` and `docs/plans/2026-10-25-context-menu-groups.md`.
+-- `book/src/manual/context-menu.md` and `docs/plans/2026-10-25-context-menu-groups.md`.
 --
 -- The core does the click (it moves the caret, or keeps the selection the click
 -- landed in) and fires `MenuPopup`; everything after that is here, on top of

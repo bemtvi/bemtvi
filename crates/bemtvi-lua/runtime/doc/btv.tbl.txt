@@ -1,0 +1,137 @@
+*btv.tbl.txt*                                                          btv.tbl
+                                                                     *btv.tbl*
+
+==============================================================================
+Contents                                                    *btv.tbl-contents*
+
+1. btv.tbl.is_empty(t)                                    |btv.tbl.is_empty()|
+2. btv.tbl.contains(t, value)                             |btv.tbl.contains()|
+3. btv.tbl.keys(t)                                            |btv.tbl.keys()|
+4. btv.tbl.values(t)                                        |btv.tbl.values()|
+5. btv.tbl.count(t)                                          |btv.tbl.count()|
+6. btv.tbl.deep_equal(a, b)                             |btv.tbl.deep_equal()|
+7. btv.tbl.get(o, ...)                                         |btv.tbl.get()|
+8. btv.tbl.filter(f, t)                                     |btv.tbl.filter()|
+9. btv.tbl.map(f, t)                                           |btv.tbl.map()|
+10. btv.tbl.flatten(t)                                     |btv.tbl.flatten()|
+11. btv.tbl.deepcopy(orig)                                |btv.tbl.deepcopy()|
+12. btv.tbl.deep_extend(behavior, ...)                 |btv.tbl.deep_extend()|
+13. btv.tbl.extend(behavior, ...)                           |btv.tbl.extend()|
+14. btv.tbl.spairs(t)                                       |btv.tbl.spairs()|
+
+==============================================================================
+1. btv.tbl.is_empty(t)                                    *btv.tbl.is_empty()*
+
+‹btv.tbl.is_empty(t)› [alias ‹vim.tbl_isempty›]: does ‹t› have no entries?
+
+
+==============================================================================
+2. btv.tbl.contains(t, value)                             *btv.tbl.contains()*
+
+‹btv.tbl.contains(t, value)› [alias ‹vim.tbl_contains›]: is ‹value› one of ‹t›'s
+values?
+
+
+==============================================================================
+3. btv.tbl.keys(t)                                            *btv.tbl.keys()*
+
+‹btv.tbl.keys(t)› [alias ‹vim.tbl_keys›]: a list of ‹t›'s keys.
+
+
+==============================================================================
+4. btv.tbl.values(t)                                        *btv.tbl.values()*
+
+‹btv.tbl.values(t)› [alias ‹vim.tbl_values›]: a list of ‹t›'s values.
+
+
+==============================================================================
+5. btv.tbl.count(t)                                          *btv.tbl.count()*
+
+‹btv.tbl.count(t)› [alias ‹vim.tbl_count›]: number of entries in ‹t› (any keys, not
+just the sequence).
+
+
+==============================================================================
+6. btv.tbl.deep_equal(a, b)                             *btv.tbl.deep_equal()*
+
+‹btv.tbl.deep_equal(a, b)› [alias ‹vim.deep_equal›]: structural equality (recurses
+into tables, comparing keys and values). A general config/plugin helper.
+
+
+==============================================================================
+7. btv.tbl.get(o, ...)                                         *btv.tbl.get()*
+
+‹btv.tbl.get(o, ...)› [alias ‹vim.tbl_get›]: follow the ‹...› keys into nested table
+‹o›, returning the value reached or nil if any step is missing (or hits a
+non-table before the last key). The safe nested access ‹lsp/<server>.lua›
+configs use to read deep settings (e.g. ‹rust_analyzer›'s
+‹settings['rust-analyzer'].cargo.sysrootSrc›).
+
+
+==============================================================================
+8. btv.tbl.filter(f, t)                                     *btv.tbl.filter()*
+
+‹btv.tbl.filter(f, t)› [alias ‹vim.tbl_filter›]: Iterates with ‹pairs› (not ‹ipairs›)
+to match neovim: callers filter name-keyed maps too (a plugin manager filters
+its plugin set, keyed by plugin name), not just arrays. The result is always a
+fresh array.
+
+
+==============================================================================
+9. btv.tbl.map(f, t)                                           *btv.tbl.map()*
+
+‹btv.tbl.map(f, t)› [alias ‹vim.tbl_map›]: apply ‹f› to each value, keeping keys.
+
+
+==============================================================================
+10. btv.tbl.flatten(t)                                     *btv.tbl.flatten()*
+
+‹btv.tbl.flatten(t)› [alias ‹vim.tbl_flatten›]: a single list with every nested
+list flattened into it (depth-first). Deprecated in neovim but still called by
+‹lspconfig.util›.
+
+
+==============================================================================
+11. btv.tbl.deepcopy(orig)                                *btv.tbl.deepcopy()*
+
+‹btv.tbl.deepcopy(orig)› [alias ‹vim.deepcopy›]: a recursive copy of ‹orig›
+(metatables preserved).
+
+
+==============================================================================
+12. btv.tbl.deep_extend(behavior, ...)                 *btv.tbl.deep_extend()*
+
+‹btv.tbl.deep_extend(behavior, ...)› [alias ‹vim.tbl_deep_extend›]: Merge ‹...› maps
+into one. ‹behavior› is ‹"force"› | ‹"keep"› | ‹"error"›. Nested maps merge
+recursively; «lists are replaced whole»; scalar conflicts resolve per ‹behavior›.
+
+The list rule is neovim's, and it is load-bearing rather than cosmetic:
+merging a list index-by-index fuses two unrelated entries and leaves a stale
+tail, so a re-registered tool list (‹btv.lsp.config›'s ‹settings.languages.<ft>›)
+would keep the dropped tool's keys on entry 1 and its old entry 2 — a config
+nobody wrote.
+
+The JSON sentinels are values, not maps: ‹btv.json.null› and
+‹btv.json.empty_object()› REPLACE whatever they are merged over (and are
+replaced by a later real value), so "explicitly nothing" written over a
+preset's table means what it says.
+
+
+==============================================================================
+13. btv.tbl.extend(behavior, ...)                           *btv.tbl.extend()*
+
+‹btv.tbl.extend(behavior, ...)› [alias ‹vim.tbl_extend›]: Shallow variant of
+‹btv.tbl.deep_extend›.
+
+
+==============================================================================
+14. btv.tbl.spairs(t)                                       *btv.tbl.spairs()*
+
+‹btv.tbl.spairs(t)› [alias ‹vim.spairs›]: ‹pairs()› in sorted-key order. Neovim's
+stable-iteration helper — a custom ‹'tabline'›/‹str_join› uses it so output order
+is deterministic.
+
+Generated by panvimdoc <https://github.com/kdheepak/panvimdoc>
+
+bemtvi: inline-code=‹› bold=«» italic=⟨⟩
+vim:tw=78:ts=8:noet:ft=help:norl:

@@ -2158,6 +2158,7 @@ end
 vim.fn.reg_recording = btv.reg.recording
 vim.fn.reg_executing = btv.reg.executing
 
+btv.mark = btv.mark or {}
 -- `btv.mark.list`([opts]) -> the set marks, current-buffer-relative like `:marks`:
 -- the current buffer's automatic specials (`"`, `` ` ``, `.`, `^`, `[`, `]`, `<`,
 -- `>`) and lowercase `a`–`z`, then the global `A`–`Z`, then the numbered `0`–`9`.
@@ -2173,7 +2174,6 @@ vim.fn.reg_executing = btv.reg.executing
 -- ```
 --
 -- `opts.names` (a string) filters to just those mark names, like `:marks aB`.
-btv.mark = btv.mark or {}
 function btv.mark.list(opts)
   opts = opts or {}
   local names = opts.names

@@ -397,14 +397,14 @@ If you know vim, your muscle memory transfers. Concretely, what's wired today:
   (`"0`–`"9`), small-delete (`"-`), black-hole (`"_`), the read-only specials
   (`"%` `"/` `":` `".`), the system clipboard (`"+` `"*`), and the expression
   register (`"=` / `<C-r>=`), whose contents are a Lua expression the
-  [bounded sandbox](docs/features/expressions.md) evaluates.
+  [bounded sandbox](https://bemtvi.github.io/bemtvi/manual/expressions.html) evaluates.
 - **Marks & jumps** — `m` / `` ` `` / `'`, the automatic special marks, the
   jumplist (`<C-o>` / `<C-i>`), and the changelist (`g;` / `g,`).
 - **Insert mode** — `<C-r>` register insert (`<C-r><C-w>` for the word under the
   cursor), auto-indent, native completion (`<C-n>`/`<C-p>`/`<C-y>`), and
   snippets with tabstop navigation.
 - **Macros** — record with `<F2>{reg}`, replay with `{count}<F3>{reg}`
-  ([why not `q`/`@`](docs/features/macros.md)). A recording captures the keys you
+  ([why not `q`/`@`](https://bemtvi.github.io/bemtvi/manual/macros.html)). A recording captures the keys you
   *typed*, mappings included, and replays through the keymap matcher, so a macro
   over a Lua keymap re-fires it.
 - **Ex commands** — `:e :w :q` (and the split/tab variants), `:s` (with the
@@ -413,22 +413,21 @@ If you know vim, your muscle memory transfers. Concretely, what's wired today:
   `:set`/`:setlocal`/`:setglobal`, the listings (`:marks :registers :jumps
   :changes :messages :version`), and `:vimgrep`/`:lvimgrep`.
 
-Not yet wired (see the [roadmap](#not-yet-implemented-roadmap)): `%` match-pair,
-the paragraph/sentence motions (`{ } ( )`), the screen motions (`H M L`), the
-`gu`/`gU`/`g~` case operators, `gq` reflow, and HTML tag objects (in bemtvi
-`it`/`at` are the tree-sitter type/class object). Macros are wired, but on
-`<F2>`/`<F3>` rather than `q`/`@` — see
-[keyboard macros](docs/features/macros.md).
+Not yet wired (see the [roadmap](#not-yet-implemented-roadmap)): `gq` reflow
+and HTML tag objects (in bemtvi `it`/`at` are the tree-sitter type/class
+object). Macros are wired, but on `<F2>`/`<F3>` rather than `q`/`@`. See
+[keyboard macros](https://bemtvi.github.io/bemtvi/manual/macros.html).
 
 ---
 
 ## Notable additions
 
-Things bemtvi has that neovim doesn't. The full index — with a guide per feature —
-is [**Beyond vim: what bemtvi adds**](docs/features.md); the highlights:
+Things bemtvi has that neovim doesn't. Each is documented in
+[the manual](https://bemtvi.github.io/bemtvi/), and the full list is in
+[**Differences from vim and neovim**](https://bemtvi.github.io/bemtvi/reference/differences.html#what-bemtvi-adds). The highlights:
 
 - **Helix mode (selection-first editing).** An opt-in `noun→verb` model
-  ([`docs/features/helix-mode.md`](docs/features/helix-mode.md)) alongside the vim
+  ([Helix mode](https://bemtvi.github.io/bemtvi/manual/helix-mode.html)) alongside the vim
   grammar: `:helix` (or `btv.helix.enable()`) enters `HELIX`, where every cursor is
   a persistent `anchor..head` selection, motions re-select as you move (`w`
   selects the next word), and verbs act on the selection immediately with no
@@ -545,7 +544,7 @@ btv.plugins({
 })
 ```
 
-The first-party set — a statusline, a file tree, a which-key popup, `:help`,
+The first-party set — a statusline, a file tree, a which-key popup,
 lspconfig, snippets, a diff viewer, a DAP debugger, and more — is catalogued in
 [**Recommended plugins**](docs/recommended-plugins.md), each with the spec to
 paste into your config.
@@ -623,7 +622,7 @@ cargo clippy --all-targets -- -D warnings            # lint
 bemtvi tracks vim/neovim's **observable editing behavior**, but it is a fresh
 rust-native implementation, not a port — so some things differ by design and many
 things simply aren't built yet. The canonical, always-current list of gaps lives
-in **[docs/known-approximations.md](docs/known-approximations.md)** (and, more
+in **[Differences from vim and neovim](https://bemtvi.github.io/bemtvi/reference/differences.html)** (and, more
 precisely, in `INCOMPLETE:` comments and `btv._notimpl` raises in the code). The
 highlights:
 
@@ -665,27 +664,13 @@ highlights:
 
 ### Not yet implemented (roadmap)
 
-- **Some motions.** `%` match-pair, the paragraph/sentence motions
-  (`{` `}` `(` `)`), and the screen motions (`H` `M` `L`) aren't wired yet.
-- **More window-local options.** `wrap`, `number`/`relativenumber`,
-  `numberwidth`, `signcolumn`, `cursorline`, `colorcolumn`,
-  `breakindent`/`showbreak`, the fold options
-  (`foldenable`/`foldcolumn`/`foldlevel`), and the horizontal-scroll
-  options are honored; the rest (`cursorcolumn`, `list`, …) are not.
-- **A broad options surface.** `:set` knows just over 80 options — the search booleans,
-  the window options above, the buffer-local indentation options plus
-  `commentstring`, the fold / mouse / statusline / encoding families, the
-  editing-feedback pair `showcmd` / `report`, `undolevels`, and
-  more — and fails loud (`E518`) on anything else; the bulk of vim's hundreds
-  of options are missing. (The Lua surface is lenient instead: a `vim.o`/`btv.o`
-  write to an unmodeled name is recorded with a warning but inert.)
-- **The `gu`/`gU`/`g~` case operators and the `:map`-family ex-commands.** Case
-  is toggled via `~`; keymaps are set via `vim.keymap.set` / `nvim_set_keymap`.
-  Both intentionally postponed.
-- **LSP & treesitter edges** — semantic tokens and inlay hints are real but
-  approximate (one group per cell, whole-document only, no range requests);
-  Lua-driven treesitter indent (`indentexpr`) is deferred. Each approximation is
-  tagged at its call site.
+The editing pieces vim has and bemtvi doesn't yet include `gq` reflow (there is no
+`'textwidth'`), `'cursorcolumn'`, and HTML tag text objects. `:set` knows about
+a hundred options and fails loud (`E518`) on any other; the Lua surface is
+lenient instead, and a `vim.o`/`btv.o` write to an unmodeled name is recorded
+with a warning but inert. LSP semantic tokens and inlay hints are real but
+approximate. [Differences from vim and neovim](https://bemtvi.github.io/bemtvi/reference/differences.html#approximations-and-missing-features)
+has the whole list.
 
 ### No silent stubs
 

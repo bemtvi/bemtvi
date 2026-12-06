@@ -285,10 +285,10 @@ function btv.diagnostic.setloclist(opts)
   end
 end
 
--- `btv.diagnostic.open_float([opts])`: open a float listing the cursor line's
--- diagnostics in full (the multi-line messages with source/code that the inline
--- virtual text truncates). The server reads the cursor at apply time and routes
--- through the float surface (the bottom panel hover uses); a clean line opens
+-- `btv.diagnostic.open_float([opts])`: open a read-only `[Diagnostics]` window listing
+-- the cursor line's diagnostics in full (the multi-line messages with source/code
+-- that the inline virtual text truncates). Despite neovim's name it is a split, not
+-- a floating window. The server reads the cursor at apply time; a clean line opens
 -- nothing.
 --
 -- What bemtvi shows is exactly neovim's DEFAULT `scope = "line"`, so that value is
@@ -322,7 +322,7 @@ end
 -- ----- the built-in diagnostic-navigation keymaps (neovim's core defaults) ----
 -- `]d`/`[d` jump to the next/previous diagnostic; `]e`/`[e` to the next/previous
 -- *error* (severity ERROR only). `<C-w>d` (show the cursor's diagnostics in a
--- float) is the third upstream default, but it rides the native `<C-w>` window
+-- `[Diagnostics]` listing) is the third upstream default, but it rides the native `<C-w>` window
 -- grammar in core, not the keymap engine, so it is wired there — not here.
 -- Registered with `default = true` so a user/plugin map on any of these wins, and
 -- an empty-function map disables it; mirrors the cmdline defaults in keymap.lua.

@@ -3196,6 +3196,15 @@ impl EditHost {
     /// (daemon / web — placeholder until it lands, see [`apply_preview`]); a synchronous
     /// local read (native, on-tick).
     fn ensure_preview(&mut self, path: &str) {
+        // A built-in help file (`bemtvi://doc/…`, the `help` picker's rows) lives in the
+        // binary, not on any filesystem: no cwd to resolve against, nothing to fetch.
+        if let Some(text) = bemtvi_lua::builtin_docs::get_path(path) {
+            let p = std::path::Path::new(path);
+            if self.preview_cache.path.as_deref() != Some(p) {
+                self.store_preview(p, text.lines().map(str::to_string).collect(), true);
+            }
+            return;
+        }
         // Resolve a relative target against the effective cwd up front, so the cache key,
         // the in-memory lookup, the sync read, AND the async fetch/landing all agree on
         // ONE absolute path. `rg`/`grep` (and the btv.fs fallback) emit cwd-relative paths,
@@ -3333,8 +3342,20 @@ impl EditHost {
         let lang = self.preview_cache.lang.clone();
         let (spans, bg) = self.resolved_preview_highlights(&lang, &text, want.start, want.end);
         let mut highlights: HashMap<usize, Vec<bemtvi_core::Span>> = HashMap::new();
+        let marked = !self.preview_cache.inline.is_empty();
         for span in spans {
+            // A help file with its own inline marks (`bemtvi_core::helpdoc`) says
+            // where its code is; vimdoc's backtick spans over the shown text would
+            // only misread the backticks left in it (`` `< and `> `` as one span).
+            if marked && span.group == "markup.raw" {
+                continue;
+            }
             highlights.entry(span.line).or_default().push(span);
+        }
+        for span in &self.preview_cache.inline {
+            if want.contains(&span.line) {
+                highlights.entry(span.line).or_default().push(span.clone());
+            }
         }
         self.preview_cache.highlights = highlights;
         self.preview_cache.block_bg_lines = bg.into_iter().collect();
@@ -3344,7 +3365,24 @@ impl EditHost {
     /// Store the preview `lines` for `path` into [`preview_cache`](EditHost::preview_cache),
     /// resolving only its highlight *language* here — the spans themselves are
     /// extracted later, per visible band, by [`ensure_preview_highlights`](Self::ensure_preview_highlights).
-    fn store_preview(&mut self, p: &std::path::Path, lines: Vec<String>, ok: bool) {
+    fn store_preview(&mut self, p: &std::path::Path, mut lines: Vec<String>, ok: bool) {
+        // A help file that declares inline-style marks (bemtvi's built-in help) is
+        // shown as the help window shows it: marks hidden, their spans styled.
+        let inline: Vec<bemtvi_core::Span> = if ok {
+            let rows = bemtvi_core::helpdoc::code_block_rows(&lines);
+            bemtvi_core::helpdoc::strip_inline_marks(&mut lines, &rows)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|sp| bemtvi_core::Span {
+                    line: sp.line,
+                    start_byte: sp.start_byte,
+                    end_byte: sp.end_byte,
+                    group: sp.style.capture().to_string(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         // The highlight language: the extension's grammar, or — for a vim help
         // `doc/*.txt`, which no extension rule catches — `vimdoc`, decided from the
         // file's last non-blank line (where the `ft=help` modeline lives).
@@ -3359,14 +3397,26 @@ impl EditHost {
         } else {
             None
         };
+        // With no grammar to extract from, `ensure_preview_highlights` never runs, so
+        // the mark spans are the whole highlight, placed now for every line.
+        let (highlights, band) = if lang.is_none() && !inline.is_empty() {
+            let mut by_line: HashMap<usize, Vec<bemtvi_core::Span>> = HashMap::new();
+            for span in &inline {
+                by_line.entry(span.line).or_default().push(span.clone());
+            }
+            (by_line, 0..lines.len())
+        } else {
+            (HashMap::new(), 0..0)
+        };
         self.preview_cache = PreviewCache {
             path: Some(p.to_path_buf()),
             lines,
             ok,
-            highlights: HashMap::new(),
+            highlights,
             block_bg_lines: std::collections::HashSet::new(),
-            band: 0..0,
+            band,
             lang: lang.unwrap_or_default().to_string(),
+            inline,
         };
     }
 
@@ -3437,6 +3487,11 @@ pub(crate) struct PreviewCache {
     /// preview's `filetype`, mirroring a window's — and the seam that lets a help
     /// `doc/*.txt` resolve to `vimdoc` even though its extension alone wouldn't.
     lang: String,
+    /// For a help file that declares inline-style marks (`bemtvi_core::helpdoc`),
+    /// the code / bold / italic spans of its shown text (the marks are already gone
+    /// from [`lines`](Self::lines)), merged over each extracted band. Empty for any
+    /// other file.
+    inline: Vec<bemtvi_core::Span>,
 }
 
 /// Cap on the bytes pulled into a single preview read / fetch — a guard against a huge

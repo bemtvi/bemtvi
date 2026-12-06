@@ -36,7 +36,7 @@ btv.test.describe("examples/lspconfig", function()
 
   -- "1. Install the plugin, and enable ONE server." — `btv.plugins` is what the
   -- config declares, whether or not the clone has happened yet.
-  btv.test.it("the two plugins the tour needs are declared", function(t)
+  btv.test.it("the plugin the tour needs is declared", function(t)
     open(t)
     if not loaded then
       return
@@ -46,7 +46,6 @@ btv.test.describe("examples/lspconfig", function()
       declared[spec.name or spec[1]] = true
     end
     btv.test.expect(declared["bemtvi/bemtvi-lspconfig"] or declared["bemtvi-lspconfig"]).to_be(true)
-    btv.test.expect(declared["bemtvi/bemtvi-help"] or declared["bemtvi-help"]).to_be(true)
   end)
 
   -- "2. Override a bundled config. Your table is deep-merged OVER the bundled one."

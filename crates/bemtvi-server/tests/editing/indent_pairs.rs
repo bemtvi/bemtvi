@@ -38,6 +38,32 @@ async fn smartindent_indents_after_open_brace() {
 }
 
 #[tokio::test]
+async fn reindent_under_smartindent_lines_a_closer_up_with_its_opener() {
+    // `=` with 'smartindent': a line that starts with a closing bracket takes the
+    // indent of the line holding its matching opener, as typing the bracket does.
+    let (rpc, _i) = start(None).await;
+    feed(&rpc, ":set expandtab smartindent<CR>");
+    feed(&rpc, "iif x {<CR>b<CR>}<Esc>");
+    feed(&rpc, ":%normal! 0d^<CR>");
+    assert_eq!(
+        lines(&rpc).await,
+        vec!["if x {", "b", "}"],
+        "indent stripped"
+    );
+    feed(&rpc, "gg=G");
+    assert_eq!(lines(&rpc).await, vec!["if x {", "    b", "}"]);
+    // Nested blocks and other bracket kinds close at their own opener's level.
+    feed(
+        &rpc,
+        ":%d<CR>if(a, [<CR>1,<CR>2<CR>]<CR>)<Esc>:%normal! 0d^<CR>gg=G",
+    );
+    assert_eq!(
+        lines(&rpc).await,
+        vec!["f(a, [", "    1,", "    2", "]", ")"]
+    );
+}
+
+#[tokio::test]
 async fn smartindent_indents_after_open_paren_and_bracket() {
     let (rpc, _incoming) = start(None).await;
     feed(&rpc, ":set expandtab smartindent<CR>");
@@ -218,7 +244,8 @@ async fn reindent_leaves_blank_lines_empty_by_default() {
     // must instead leave it at column 0 (the reported bug added `    ` there).
     feed(&rpc, ":set smartindent<CR>");
     feed(&rpc, "gg=G");
-    assert_eq!(lines(&rpc).await, vec!["{", "", "    }"]);
+    // The closer lines up with its opener (smartindent's `}` rule).
+    assert_eq!(lines(&rpc).await, vec!["{", "", "}"]);
 }
 
 #[tokio::test]
@@ -228,7 +255,7 @@ async fn reindent_indents_blank_lines_when_indentemptylines_set() {
     // Opt in: `=` now fills the blank line to the enclosing block's indent.
     feed(&rpc, ":set smartindent indentemptylines<CR>");
     feed(&rpc, "gg=G");
-    assert_eq!(lines(&rpc).await, vec!["{", "    ", "    }"]);
+    assert_eq!(lines(&rpc).await, vec!["{", "    ", "}"]);
 }
 
 #[tokio::test]

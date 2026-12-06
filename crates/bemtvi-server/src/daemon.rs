@@ -2072,6 +2072,23 @@ pub trait HostFsAsync: Send + Sync {
         bytes: Vec<u8>,
     ) -> Pin<Box<dyn Future<Output = io::Result<Option<FileStat>>> + Send>>;
 
+    /// [`write`](Self::write), with `force` for a `:w!` that may replace a read-only
+    /// file. A backend with no file permissions has nothing to force, so the default
+    /// is a plain write; the daemon transport carries the flag to the daemon, which
+    /// refuses an unforced write to a read-only file with `E505`.
+    ///
+    /// `no_clobber` asks the daemon to refuse the write when the file already exists
+    /// (`E13`): an unforced `:w {file}` to a file other than the buffer's own.
+    fn write_with(
+        &self,
+        path: String,
+        bytes: Vec<u8>,
+        _force: bool,
+        _no_clobber: bool,
+    ) -> Pin<Box<dyn Future<Output = io::Result<Option<FileStat>>> + Send>> {
+        self.write(path, bytes)
+    }
+
     /// Recursively create a directory on the remote (the remote-shada mirror ensures its
     /// per-namespace dir before writing). The default fails loud — a backend with no
     /// remote mkdir must say so at runtime, not silently succeed (the no-silent-stub rule).
@@ -2197,6 +2214,16 @@ impl HostFsAsync for RemoteHostFs {
         path: String,
         bytes: Vec<u8>,
     ) -> Pin<Box<dyn Future<Output = io::Result<Option<FileStat>>> + Send>> {
+        self.write_with(path, bytes, false, false)
+    }
+
+    fn write_with(
+        &self,
+        path: String,
+        bytes: Vec<u8>,
+        force: bool,
+        no_clobber: bool,
+    ) -> Pin<Box<dyn Future<Output = io::Result<Option<FileStat>>> + Send>> {
         let rpc = self.rpc.clone();
         Box::pin(async move {
             // The bytes travel as one frame: past the wire's frame cap the peer's
@@ -2210,10 +2237,15 @@ impl HostFsAsync for RemoteHostFs {
                     MAX_FRAME_PAYLOAD
                 )));
             }
-            match rpc
-                .request(FS_WRITE, vec![Value::from(path), Value::Binary(bytes)])
-                .await
-            {
+            // `force` and `no_clobber` ride as optional third and fourth elements, sent
+            // only when one is set, so a daemon that predates them still reads the
+            // request it knows.
+            let mut params = vec![Value::from(path), Value::Binary(bytes)];
+            if force || no_clobber {
+                params.push(Value::from(force));
+                params.push(Value::from(no_clobber));
+            }
+            match rpc.request(FS_WRITE, params).await {
                 Ok(Value::Array(a)) => decode_fs_write(&a),
                 Ok(_) => Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -2720,6 +2752,20 @@ fn serve_write(fs: &dyn HostFs, params: &mut [Value]) -> Result<Value, Value> {
         Some(Value::Binary(b)) => b,
         _ => return Err(Value::from("fs_write: missing bytes")),
     };
+    // A `:w!` sends `true` third; without it a read-only file is refused, the same
+    // check a local save makes (the atomic rename would otherwise replace it).
+    let force = params.get(2).and_then(Value::as_bool) == Some(true);
+    if !force && fs.is_readonly(&path) {
+        return Err(Value::from(format!(
+            "E505: \"{}\" is read-only (add ! to override)",
+            path.display()
+        )));
+    }
+    // An unforced `:w {file}` to another file: refuse to replace one that exists.
+    let no_clobber = params.get(3).and_then(Value::as_bool) == Some(true);
+    if no_clobber && fs.exists(&path) {
+        return Err(Value::from("E13: File exists (add ! to override)"));
+    }
     match fs.write_atomic(&path, &bytes) {
         Ok(()) => {
             let stat = fs

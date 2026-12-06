@@ -814,6 +814,167 @@ async fn marker_folds_nest_by_counting() {
 }
 
 #[tokio::test]
+async fn typing_a_fold_marker_does_not_close_the_fold_around_the_cursor() {
+    // In Insert mode the folds containing the cursor line show open (vim), so a `{{{`
+    // you are typing doesn't fold away the text you're writing. It is display only:
+    // leaving Insert mode shows the fold as 'foldlevel' has it (closed, at level 0).
+    let (rpc, mut incoming) = indent_fixture(&["x", "y", "z"]).await;
+    feed(&rpc, ":set foldmethod=marker<CR>");
+    let map = redraw_after(&rpc, &mut incoming, "ggA {{{<CR>more").await;
+    assert_eq!(
+        visible_numbers(&map),
+        vec![1, 2, 3, 4],
+        "everything still shows"
+    );
+    let map = redraw_after(&rpc, &mut incoming, "<Esc>").await;
+    assert_eq!(
+        visible_numbers(&map),
+        vec![1],
+        "the new fold closes after <Esc>"
+    );
+}
+
+#[tokio::test]
+async fn sibling_marker_blocks_are_separate_folds() {
+    // Two blocks at the same level, one right after the other. Every line is level 1,
+    // so the levels alone can't tell where the first fold ends: the second `{{{`
+    // starts a new fold, as vim's marker rule has it.
+    let (rpc, mut incoming) =
+        indent_fixture(&["x {{{", "a", "b }}}", "y {{{", "c", "z }}}", "after"]).await;
+    let map = redraw_after(&rpc, &mut incoming, ":set foldmethod=marker<CR>").await;
+    assert_eq!(
+        visible_numbers(&map),
+        vec![1, 4, 7],
+        "each block folds on its own (1-3 and 4-6), got {:?}",
+        visible_numbers(&map)
+    );
+    let rendered = view_lines(&map);
+    assert!(
+        rendered[0].contains("3 lines") && rendered[1].contains("3 lines"),
+        "two 3-line folds, got {:?}",
+        &rendered[..2]
+    );
+}
+
+#[tokio::test]
+async fn foldexpr_start_value_begins_a_sibling_fold() {
+    // `>1` on each heading: a fold of level 1 starts there, ending the one before.
+    // Every line is level 1, so without the start the two sections merge.
+    let (rpc, mut incoming) = indent_fixture(&["# A", "a", "a2", "# B", "b", "b2"]).await;
+    feed(&rpc, ":set foldmethod=expr<CR>");
+    exec_lua(
+        &rpc,
+        r##"btv.bo.foldexpr = [[line:sub(1, 1) == "#" and ">1" or "="]] return true"##,
+    )
+    .await;
+    let map = redraw_after(&rpc, &mut incoming, "").await;
+    assert_eq!(
+        visible_numbers(&map),
+        vec![1, 4],
+        "each heading starts its own fold (1-3 and 4-6), got {:?}",
+        visible_numbers(&map)
+    );
+}
+
+#[tokio::test]
+async fn zr_zm_za_zx_and_zd_work() {
+    // Nested marker folds: 1-7 outer, 3-5 inner.
+    let (rpc, mut incoming) =
+        indent_fixture(&["a {{{", "b", "c {{{", "d", "e }}}", "f", "g }}}", "h"]).await;
+    feed(&rpc, ":set foldmethod=marker<CR>");
+    let level = |rpc: &Rpc| {
+        let rpc = rpc.clone();
+        async move {
+            exec_lua(&rpc, "return btv.wo.foldlevel")
+                .await
+                .as_i64()
+                .unwrap()
+        }
+    };
+    // zr / zm move 'foldlevel' (by a count too), and the folds follow it.
+    let map = redraw_after(&rpc, &mut incoming, "zr").await;
+    assert_eq!(level(&rpc).await, 1);
+    assert_eq!(
+        visible_numbers(&map),
+        vec![1, 2, 3, 6, 7, 8],
+        "level 1: the inner fold closed"
+    );
+    let map = redraw_after(&rpc, &mut incoming, "zr").await;
+    assert_eq!(
+        visible_numbers(&map),
+        (1..=8).collect::<Vec<_>>(),
+        "level 2: all open"
+    );
+    feed(&rpc, "2zm");
+    assert_eq!(level(&rpc).await, 0, "2zm takes it back down");
+    // zA toggles recursively, over the folds that contain the cursor line (vim's zO /
+    // zC): on line 1 that is the outer fold; the inner one (3-5) keeps its state.
+    let map = redraw_after(&rpc, &mut incoming, "ggzA").await;
+    assert_eq!(
+        visible_numbers(&map),
+        vec![1, 2, 3, 6, 7, 8],
+        "zA opened the outer fold"
+    );
+    let map = redraw_after(&rpc, &mut incoming, "zA").await;
+    assert_eq!(
+        visible_numbers(&map),
+        vec![1, 8],
+        "a second zA closes it all"
+    );
+    // zX re-applies 'foldlevel' over a manual zO.
+    feed(&rpc, "zO");
+    let map = redraw_after(&rpc, &mut incoming, "zX").await;
+    assert_eq!(visible_numbers(&map), vec![1, 8], "zX undoes the zO");
+    // zD deletes every fold at the cursor; manual folds make the effect stick.
+    feed(&rpc, ":set foldmethod=manual<CR>zE3Gzf2jggzf6j");
+    let map = redraw_after(&rpc, &mut incoming, "3GzD").await;
+    assert_eq!(
+        visible_numbers(&map),
+        (1..=8).collect::<Vec<_>>(),
+        "zD removed both"
+    );
+}
+
+#[tokio::test]
+async fn a_count_on_zo_opens_that_many_levels() {
+    // Two folds start on line 1 (1-4 and 1-3), both closed. `zo` opens the outer one,
+    // which leaves the inner one closed on the same line; `2zo` opens both.
+    let (rpc, mut incoming) = indent_fixture(&["a {{{{{{", "b", "c }}}", "d }}}", "e"]).await;
+    feed(&rpc, ":set foldmethod=marker<CR>");
+    let map = redraw_after(&rpc, &mut incoming, "zMggzo").await;
+    assert_eq!(visible_numbers(&map), vec![1, 4, 5], "zo opens one level");
+    let map = redraw_after(&rpc, &mut incoming, "zMgg2zo").await;
+    assert_eq!(visible_numbers(&map), vec![1, 2, 3, 4, 5], "2zo opens both");
+}
+
+#[tokio::test]
+async fn bracket_z_moves_to_the_edges_of_the_open_fold() {
+    // Nested marker folds, all open: 1-7 outer, 3-5 inner.
+    let (rpc, _incoming) =
+        indent_fixture(&["a {{{", "b", "c {{{", "d", "e }}}", "f", "g }}}", "h"]).await;
+    feed(&rpc, ":set foldmethod=marker<CR>zR4G");
+    feed(&rpc, "[z");
+    assert_eq!(cursor(&rpc).await.0, 3, "[z goes to the inner fold's start");
+    feed(&rpc, "[z");
+    assert_eq!(
+        cursor(&rpc).await.0,
+        1,
+        "on a fold's start, [z goes to the enclosing one"
+    );
+    feed(&rpc, "4G]z");
+    assert_eq!(cursor(&rpc).await.0, 5, "]z goes to the inner fold's end");
+    feed(&rpc, "4G2]z");
+    assert_eq!(cursor(&rpc).await.0, 7, "a count steps outward");
+    // The key after `[z` is a command of its own, not swallowed.
+    feed(&rpc, "4G[zx");
+    assert_eq!(
+        lines(&rpc).await[2],
+        " {{{",
+        "x after [z deletes on the fold's first line"
+    );
+}
+
+#[tokio::test]
 async fn numbered_marker_sets_absolute_level() {
     // `{{{1` opens a level-1 fold regardless of nesting; a later `{{{2` nests one
     // deeper. The `}}}` end markers close them.

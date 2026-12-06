@@ -80,7 +80,7 @@ lives in Rust, written once, and the plugin only supplies data.
 The same applies to the UI itself. In neovim, plugin UIs are **bespoke** — a file
 tree, a popup, a dashboard is each hand-built from buffer and window primitives, so
 every plugin reinvents rendering, navigation, and input handling. bemtvi ships those
-as **first-class APIs**: [`btv.view`](features/ui-primitives.md) (dockable content
+as **first-class APIs**: [`btv.view`](../book/src/plugins/ui-primitives.md) (dockable content
 surfaces), floating windows, the `btv.ui` widgets, and the reactive `btv.component` —
 so a plugin *describes* a UI instead of drawing one.
 

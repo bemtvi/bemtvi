@@ -1419,8 +1419,8 @@ async fn a_user_command_name_that_cannot_be_dispatched_is_rejected() {
     );
 }
 
-// Lowercase names stay legal: bemtvi dispatches plugin-provided `:help` / `:h`
-// (bemtvi-help registers exactly those), so the check rejects undispatchable
+// Lowercase names stay legal: bemtvi dispatches lowercase Lua commands (the prelude
+// registers `:help` and `:connect` that way), so the check rejects undispatchable
 // characters only — never vim's uppercase-initial convention.
 #[tokio::test]
 async fn a_lowercase_command_name_is_still_accepted() {

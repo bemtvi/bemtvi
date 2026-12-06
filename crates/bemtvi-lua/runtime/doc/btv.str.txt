@@ -1,0 +1,166 @@
+*btv.str.txt*                                                          btv.str
+                                                                     *btv.str*
+
+==============================================================================
+Contents                                                    *btv.str-contents*
+
+1. btv.str.trim(text, mask, dir)                              |btv.str.trim()|
+2. btv.str.startswith(s, prefix)                        |btv.str.startswith()|
+3. btv.str.endswith(s, suffix)                            |btv.str.endswith()|
+4. btv.str.split(s, sep, opts)                               |btv.str.split()|
+5. btv.str.to_list(s, _utf8)                               |btv.str.to_list()|
+6. btv.str.from_char(nr, _utf8)                          |btv.str.from_char()|
+7. btv.str.chars(s, skipcc)                                  |btv.str.chars()|
+8. btv.str.displaywidth(s, col, tabstop)              |btv.str.displaywidth()|
+9. btv.str.utfindex(s, a, b)                              |btv.str.utfindex()|
+10. btv.str.byteindex(s, a, b)                           |btv.str.byteindex()|
+11. btv.str.grapheme_floor(s, byte)                 |btv.str.grapheme_floor()|
+12. btv.str.grapheme_next(s, byte)                   |btv.str.grapheme_next()|
+13. btv.str.charpart(s, start, len)                       |btv.str.charpart()|
+14. btv.str.trans(s)                                         |btv.str.trans()|
+15. btv.str.substitute(str, pat, sub, flags)            |btv.str.substitute()|
+
+==============================================================================
+1. btv.str.trim(text, mask, dir)                              *btv.str.trim()*
+
+⟨No documentation comment in the prelude.⟩
+
+
+==============================================================================
+2. btv.str.startswith(s, prefix)                        *btv.str.startswith()*
+
+‹btv.str.startswith(s, prefix)› [alias ‹vim.startswith›]: does ‹s› begin with
+‹prefix›?
+
+
+==============================================================================
+3. btv.str.endswith(s, suffix)                            *btv.str.endswith()*
+
+‹btv.str.endswith(s, suffix)› [alias ‹vim.endswith›]: does ‹s› end with ‹suffix›?
+
+
+==============================================================================
+4. btv.str.split(s, sep, opts)                               *btv.str.split()*
+
+‹btv.str.split(s, sep, opts)› [alias ‹vim.split›]: split ‹s› on ‹sep›.
+
+
+==============================================================================
+5. btv.str.to_list(s, _utf8)                               *btv.str.to_list()*
+
+‹btv.str.to_list(s[, utf8])› [alias ‹vim.fn.str2list›]: the codepoint of each
+character in ‹s›, as a list of numbers (‹str2list("AB") == { 65, 66 }›). bemtvi is
+always UTF-8, so the ‹utf8› flag is accepted and ignored (the result is the same
+either way). A plugin's key parser round-trips a keymap's lhs through this and
+‹nr2char›.
+
+
+==============================================================================
+6. btv.str.from_char(nr, _utf8)                          *btv.str.from_char()*
+
+‹btv.str.from_char(nr[, utf8])› [alias ‹vim.fn.nr2char›]: the string for codepoint
+‹nr› (‹nr2char(65) == "A"›). The inverse of one ‹btv.str.to_list› element; bemtvi is
+always UTF-8 so ‹utf8› is accepted and ignored.
+
+
+==============================================================================
+7. btv.str.chars(s, skipcc)                                  *btv.str.chars()*
+
+‹btv.str.chars(s[, skipcc])› [alias ‹vim.fn.strchars›]: number of characters
+(codepoints) in ‹s›. With ‹skipcc› (any value but ‹nil›, ‹false› or ‹0›, as in vim),
+composing characters aren't counted: the count is of grapheme clusters, the
+unit the cursor moves by, so a letter with its combining accents, a ZWJ emoji
+sequence or a flag counts once. (A ‹"\r\n"› pair is one cluster too.) A
+malformed UTF-8 sequence counts as one character either way.
+
+
+==============================================================================
+8. btv.str.displaywidth(s, col, tabstop)              *btv.str.displaywidth()*
+
+‹btv.str.displaywidth(s[, col[, tabstop]])› [alias ‹vim.fn.strdisplaywidth›]: the
+display cells ‹s› occupies, measured as the window paints it: tabs expand to the
+next tab stop, wide characters count as two, combining marks as none, and a
+control character as its ‹^X› / ‹<xx>› substitution (‹"\0"› is drawn ‹^@›, two cells).
+‹col› is the starting screen column used for tab-stop math (default 0; a
+negative one counts as 0, a fractional one is floored); the return value is
+the width of ‹s› itself (cells consumed beyond ‹col›). Text that isn't UTF-8 is
+read as the U+FFFD replacement character, one cell, for each malformed
+sequence (a stray byte, or a truncated multi-byte character).
+
+Tab stops are the current buffer's ‹'tabstop'›, as in vim. ‹tabstop› names another
+(a bemtvi extension), for text bound for a buffer that isn't current, such as
+the one a decoration provider is painting: ‹btv.str.displaywidth(s, 0,›
+‹btv.bo[buf].tabstop)›.
+
+
+==============================================================================
+9. btv.str.utfindex(s, a, b)                              *btv.str.utfindex()*
+
+⟨No documentation comment in the prelude.⟩
+
+
+==============================================================================
+10. btv.str.byteindex(s, a, b)                           *btv.str.byteindex()*
+
+⟨No documentation comment in the prelude.⟩
+
+
+==============================================================================
+11. btv.str.grapheme_floor(s, byte)                 *btv.str.grapheme_floor()*
+
+‹btv.str.grapheme_floor(s, byte)›: the 0-based byte offset of the
+grapheme-cluster boundary at or before offset ‹byte› in ‹s›, so cutting ‹s› there
+never splits a character: a letter from its combining accent, a ZWJ emoji
+sequence, a flag. These are the boundaries the cursor moves by. ‹byte› is
+clamped into ‹0›..‹#s› (and floored), and ‹#s› is itself a boundary. A malformed
+UTF-8 sequence is a character of its own.
+
+>lua
+    local s = "e\u{301}x"            -- "é" as e + combining acute, then x
+    btv.str.grapheme_floor(s, 2)     --> 0  (inside "é")
+    btv.str.grapheme_floor(s, 3)     --> 3  (between "é" and "x")
+<
+
+
+==============================================================================
+12. btv.str.grapheme_next(s, byte)                   *btv.str.grapheme_next()*
+
+‹btv.str.grapheme_next(s, byte)›: the 0-based byte offset of the first
+grapheme-cluster boundary after offset ‹byte› in ‹s›, which is the end of the
+character ‹byte› falls in. Returns ‹#s› when there is no following character, so
+stepping from ‹0› until the result is ‹#s› visits each character once. ‹byte› is
+clamped as in ‹btv.str.grapheme_floor›.
+
+
+==============================================================================
+13. btv.str.charpart(s, start, len)                       *btv.str.charpart()*
+
+‹btv.str.charpart(s, start[, len])› [alias ‹vim.fn.strcharpart›]: the substring of
+‹s› starting at character index ‹start› (0-based), spanning ‹len› characters
+(default: to the end). A negative ‹start› drops that many leading characters off
+the count (vim's behavior) and clamps the start to 0.
+
+
+==============================================================================
+14. btv.str.trans(s)                                         *btv.str.trans()*
+
+‹btv.str.trans(s)› [alias ‹vim.fn.strtrans›]: ‹s› with unprintable characters shown
+as printable text — control chars ‹0x00›–‹0x1F› as ‹^@›…‹^_›, ‹0x7F› as ‹^?› — matching
+vim, so a key label built from raw bytes displays readably. Multibyte UTF-8 is
+left intact.
+
+
+==============================================================================
+15. btv.str.substitute(str, pat, sub, flags)            *btv.str.substitute()*
+
+‹btv.str.substitute(str, pat, sub, flags)› [alias ‹vim.fn.substitute›]: a real
+vim-regex substitution, backed by the Rust engine (‹btv._substitute›) so plugins
+that rely on vim's magic dialect + replacement syntax (‹\(\)›, ‹\{-}›, ‹&›, ‹\1›,
+‹\U…\E›, …) get the same result neovim gives. This is a DIFFERENT dialect from
+bemtvi's ‹/› search (canonical regex); the divergence is intentional and lives
+in the compat layer. An invalid / unsupported pattern raises (fail loud).
+
+Generated by panvimdoc <https://github.com/kdheepak/panvimdoc>
+
+bemtvi: inline-code=‹› bold=«» italic=⟨⟩
+vim:tw=78:ts=8:noet:ft=help:norl:

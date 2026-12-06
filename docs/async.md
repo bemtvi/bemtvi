@@ -87,7 +87,7 @@ on the result.
 
 > `btv.await` must be called **inside** an `btv.async` function (there's nothing to
 > suspend otherwise — it errors loudly). It's also what `setup` / `render` run
-> inside on an [`btv.component`](features/ui-primitives.md#components--reactive-uis),
+> inside on an [`btv.component`](../book/src/plugins/ui-primitives.md#components--reactive-uis),
 > so you can `btv.await(...)` straight inside those too.
 
 ## The async APIs you get
@@ -233,7 +233,7 @@ files, the daemon on wasm); only the *shape* is promises.
 ## See also
 
 - [Writing bemtvi plugins](plugin-authoring.md) — where this fits in a plugin.
-- [UI primitives](features/ui-primitives.md) — `btv.component`'s `setup`/`render` are
+- [UI primitives](../book/src/plugins/ui-primitives.md) — `btv.component`'s `setup`/`render` are
   `btv.async` contexts; widgets return promises.
 - [ADR 0002 — native plugin system](decisions/0002-native-plugin-system.md) — why
   promise-only, and the `vim.*` alias whitelist.

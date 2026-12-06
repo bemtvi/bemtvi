@@ -510,9 +510,10 @@ async fn ctrl_f_and_ctrl_b_scroll_full_page_in_helix() {
     assert_eq!(scroll_u64(&back, "to_top"), 0, "full page back to the top");
 }
 
-/// PageDown scrolls a half page in Helix, like `<C-d>` (matching vim).
+/// PageDown / PageUp scroll a full page in Helix, like `<C-f>` / `<C-b>` (as in vim,
+/// and in Helix itself).
 #[tokio::test]
-async fn page_down_scrolls_in_helix() {
+async fn page_down_and_page_up_scroll_full_page_in_helix() {
     let path = write_n_lines("hxpg", 100);
     let (rpc, mut incoming) = start(Some(path)).await;
     feed(&rpc, ":helix<CR>");
@@ -520,10 +521,18 @@ async fn page_down_scrolls_in_helix() {
     let map = scroll_after(&rpc, &mut incoming, "<PageDown>").await;
     assert_eq!(
         scroll_u64(&map, "to_top"),
-        12,
-        "PageDown scrolled a half page"
+        22,
+        "PageDown scrolled a full page"
     );
-    assert_eq!(scroll_u64(&map, "to_cursor"), 12);
+    assert_eq!(scroll_u64(&map, "to_cursor"), 22);
+
+    let back = scroll_after(&rpc, &mut incoming, "<PageUp>").await;
+    assert_eq!(scroll_u64(&back, "from_top"), 22);
+    assert_eq!(
+        scroll_u64(&back, "to_top"),
+        0,
+        "PageUp scrolled a full page back"
+    );
 }
 
 // ----- the view menu (`z` — `zt`/`zz`/`zb`) ----------------------------------

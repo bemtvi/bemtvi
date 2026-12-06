@@ -884,6 +884,135 @@ async fn a_save_that_cannot_be_made_atomic_leaves_the_original_intact() {
     );
 }
 
+/// `:[range]w {file}` writes only the range's lines, and leaves the buffer as it was:
+/// still named after its own file, still clean.
+#[tokio::test]
+async fn ranged_write_to_another_file_writes_only_those_lines() {
+    let path = temp_file("rangew", "a\nb\nc\n");
+    let other = path.with_extension("part");
+    let (rpc, _incoming) = start().await;
+    command(&rpc, &format!("e {}", name(&path))).await;
+    command(&rpc, &format!("2,3w {}", name(&other))).await;
+
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "b\nc\n");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\nb\nc\n");
+    let bufname = exec_lua(&rpc, "return vim.api.nvim_buf_get_name(0)").await;
+    assert_eq!(
+        bufname.as_str(),
+        Some(name(&path).as_str()),
+        "the buffer keeps its name"
+    );
+    assert_eq!(
+        exec_lua(&rpc, "return vim.bo.modified").await.as_bool(),
+        Some(false)
+    );
+
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_file(&other).ok();
+}
+
+/// `:w !{cmd}` (pipe the buffer to a command) and `:w >> {file}` (append) aren't
+/// supported: each fails loud and writes nothing, rather than saving to a file named
+/// `!cmd` or `>> file`.
+#[tokio::test]
+async fn write_to_a_command_or_appending_fails_loud() {
+    let dir = std::env::temp_dir().join(format!("bemtvi-wpipe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("f.txt");
+    std::fs::write(&path, "x\n").unwrap();
+    let (rpc, mut incoming) = start().await;
+    command(&rpc, &format!("e {}", name(&path))).await;
+    command(&rpc, &format!("cd {}", name(&dir))).await;
+    feed(&rpc, ":w !cat<CR>");
+    let msg = message(&rpc, &mut incoming).await;
+    assert!(msg.contains("not supported"), "got {msg:?}");
+    feed(&rpc, ":w >> other.txt<CR>");
+    let msg = message(&rpc, &mut incoming).await;
+    assert!(msg.contains("not supported"), "got {msg:?}");
+    let mut entries: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    entries.sort();
+    assert_eq!(entries, vec!["f.txt"], "nothing else was written");
+    let bufname = exec_lua(&rpc, "return vim.api.nvim_buf_get_name(0)").await;
+    assert_eq!(bufname.as_str(), Some(name(&path).as_str()));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Writing part of a buffer over its own file needs `!` (vim's `E140`); with it the
+/// file holds just those lines and the buffer still holds all of them.
+#[tokio::test]
+async fn ranged_write_to_the_own_file_needs_a_bang() {
+    let path = temp_file("rangeown", "a\nb\nc\n");
+    let (rpc, mut incoming) = start().await;
+    command(&rpc, &format!("e {}", name(&path))).await;
+    feed(&rpc, ":1,2w<CR>");
+    let msg = message(&rpc, &mut incoming).await;
+    assert!(msg.contains("E140"), "got {msg:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\nb\nc\n");
+
+    command(&rpc, "1,2w!").await;
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\nb\n");
+    assert_eq!(lines(&rpc).await, vec!["a", "b", "c"]);
+
+    std::fs::remove_file(&path).ok();
+}
+
+/// `:w {file}` over a file that already exists, other than the buffer's own, is refused
+/// (`E13`) and changes nothing; `:w! {file}` overwrites it.
+#[tokio::test]
+async fn write_to_an_existing_other_file_needs_a_bang() {
+    let path = temp_file("e13a", "mine\n");
+    let other = temp_file("e13b", "theirs\n");
+    let (rpc, mut incoming) = start().await;
+    command(&rpc, &format!("e {}", name(&path))).await;
+    feed(&rpc, &format!(":w {}<CR>", name(&other)));
+    let msg = message(&rpc, &mut incoming).await;
+    assert!(msg.contains("E13"), "got {msg:?}");
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "theirs\n");
+    let bufname = exec_lua(&rpc, "return vim.api.nvim_buf_get_name(0)").await;
+    assert_eq!(bufname.as_str(), Some(name(&path).as_str()));
+    // The partial form is refused the same way.
+    feed(&rpc, &format!(":1w {}<CR>", name(&other)));
+    let msg = message(&rpc, &mut incoming).await;
+    assert!(msg.contains("E13"), "got {msg:?}");
+
+    command(&rpc, &format!("w! {}", name(&other))).await;
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "mine\n");
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_file(&other).ok();
+}
+
+/// A file with no write permission is refused (`E505`), since the atomic save would
+/// otherwise replace it through its directory; `:w!` writes it anyway, keeping its mode.
+#[cfg(unix)]
+#[tokio::test]
+async fn write_refuses_a_read_only_file_without_a_bang() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = temp_file("ro", "x\n");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let (rpc, mut incoming) = start().await;
+    command(&rpc, &format!("e {}", name(&path))).await;
+    feed(&rpc, "oMORE<Esc>:w<CR>");
+    let msg = message(&rpc, &mut incoming).await;
+    assert!(msg.contains("E505"), "got {msg:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "x\n");
+    assert_eq!(
+        exec_lua(&rpc, "return vim.bo.modified").await.as_bool(),
+        Some(true)
+    );
+
+    command(&rpc, "w!").await;
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "x\nMORE\n");
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o444, "the forced write keeps the file read-only");
+
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).ok();
+    std::fs::remove_file(&path).ok();
+}
+
 /// An atomic save writes a fresh temp file and renames it over the target, so it
 /// must carry the existing file's permissions onto the replacement — otherwise a
 /// `:w` would silently downgrade a `0600` secret to the default `0644`.
@@ -1333,4 +1462,53 @@ async fn buf_attach_callback_effects_drain_in_the_same_batch() {
         "ATTACH-DRAINED",
         "an on_lines-style callback's queued output drains in the batch that fired it"
     );
+}
+
+/// `:{N}b` goes to buffer N, the same as `:b N`.
+#[tokio::test]
+async fn a_leading_count_names_the_buffer() {
+    let a = temp_file("cnta", "a\n");
+    let b = temp_file("cntb", "b\n");
+    let (rpc, _incoming) = start().await;
+    command(&rpc, &format!("e {}", name(&a))).await;
+    let first = exec_lua(&rpc, "return vim.api.nvim_get_current_buf()")
+        .await
+        .as_u64()
+        .unwrap();
+    command(&rpc, &format!("e {}", name(&b))).await;
+    command(&rpc, &format!("{first}b")).await;
+    let cur = exec_lua(&rpc, "return vim.api.nvim_get_current_buf()")
+        .await
+        .as_u64()
+        .unwrap();
+    assert_eq!(cur, first, ":{first}b went to buffer {first}");
+    std::fs::remove_file(&a).ok();
+    std::fs::remove_file(&b).ok();
+}
+
+/// `#{N}` in a file argument is buffer N's file name (vim's `:e #2`), not the alternate
+/// file with `N` stuck on; a buffer with no such name fails loud.
+#[tokio::test]
+async fn hash_n_expands_to_buffer_n() {
+    let a = temp_file("hasha", "aaa\n");
+    let b = temp_file("hashb", "bbb\n");
+    let (rpc, mut incoming) = start().await;
+    command(&rpc, &format!("e {}", name(&a))).await;
+    let first = exec_lua(&rpc, "return vim.api.nvim_get_current_buf()")
+        .await
+        .as_u64()
+        .unwrap();
+    command(&rpc, &format!("e {}", name(&b))).await;
+    command(&rpc, &format!("e #{first}")).await;
+    let bufname = exec_lua(&rpc, "return vim.api.nvim_buf_get_name(0)").await;
+    assert_eq!(
+        bufname.as_str(),
+        Some(name(&a).as_str()),
+        ":e #{first} edits buffer {first}"
+    );
+    feed(&rpc, ":e #99<CR>");
+    let msg = message(&rpc, &mut incoming).await;
+    assert!(msg.contains("E194"), "got {msg:?}");
+    std::fs::remove_file(&a).ok();
+    std::fs::remove_file(&b).ok();
 }

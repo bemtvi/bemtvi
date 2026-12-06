@@ -37,7 +37,6 @@ worth studying it for.
 | [**bemtvi-workspaces**](https://github.com/bemtvi/bemtvi-workspaces) | Per-project config as a committable `.bemtvi/config.json` | Configuration as data, never code: JSON decoded with `btv.json` and applied through `btv.lsp.enable`, `btv.o` and keymaps, located by `btv.workspace.dir`. |
 | [**bemtvi-remotes**](https://github.com/bemtvi/bemtvi-remotes) | `:connect` to `ssh://` and `container://` remotes | Registering a connector (`btv.connect.register`), provisioning with the local-side `btv.run_local` / `btv.fs_local` / `btv.http.fetch_local` while a session may already be remote, and moving the window onto the remote's daemon (`btv.session.reconnect`). |
 | [**catppuccin-bemtvi**](https://github.com/bemtvi/catppuccin-bemtvi) | The Catppuccin colorscheme, four flavours | A colorscheme as a plugin: `colors/` files found on the runtimepath, groups defined directly with `btv.hl.define`, no compile step. |
-| [**bemtvi-help**](https://github.com/bemtvi/bemtvi-help) | Vim-style `:help` | A navigable read-only `btv.view` split, a tag index merged across the runtimepath (`btv.runtime_file`), files read with the promise `btv.fs` API, and fuzzy topic search through the picker. |
 | [**bemtvi-editorconfig**](https://github.com/bemtvi/bemtvi-editorconfig) | `.editorconfig` support (port of neovim's built-in `editorconfig.lua`) | The smallest *behavioral* plugin: an async upward directory walk on `btv.fs` inside `btv.async` / `btv.await` (`btv.utils.ancestors` + `btv.fname.modify`), option application through `btv.bo[bufnr]`, and a whole feature driven by four `btv.on` autocmds — including live reload off `BufWritePost`. |
 
 Every one ships its own integration-test suite (most run a real server over the
@@ -46,7 +45,7 @@ those tests double as worked, runnable usage examples for the surfaces above.
 
 ## Bundled in the editor
 
-A plugin that ships *inside* bemtvi and loads by default — also pure `btv.*`, and
+Plugins that ship *inside* bemtvi and load by default — also pure `btv.*`, and
 browsable in this repository under
 [`crates/bemtvi-lua/src/prelude/`](../crates/bemtvi-lua/src/prelude):
 
@@ -55,6 +54,11 @@ browsable in this repository under
   `btv.plugins` package manager and its dashboard: declarative specs, async `git`
   over `btv.process`, lazy-loading on command/event/filetype/keys, and a full
   floating UI.
+- [`help.lua`](../crates/bemtvi-lua/src/prelude/help.lua) — `:help`: a navigable
+  read-only `btv.view` split, a tag index merged across the runtimepath
+  (`btv.runtime_file`), files read with the promise `btv.fs` API, extmark highlighting
+  with tree-sitter tokens in code blocks, and topic search as a `btv.picker` source.
+  It was the `bemtvi-help` plugin until it moved in.
 
 ## See also
 

@@ -1,0 +1,329 @@
+*helix-mode.txt*                                  Helix mode (selection-first)
+                                                                  *helix-mode*
+
+==============================================================================
+Contents                                                 *helix-mode-contents*
+
+1. Turning it on                                    |helix-mode-turning-it-on|
+2. The two modes                                    |helix-mode-the-two-modes|
+3. Motions                                                |helix-mode-motions|
+4. Verbs act now — no operator-pending |helix-mode-verbs-act-now-no-operator-pending|
+5. Selection verbs                                |helix-mode-selection-verbs|
+6. Multiple selections                        |helix-mode-multiple-selections|
+7. Match mode (m) — brackets, text objects, surround |helix-mode-match-mode-m-brackets-text-objects-surround|
+8. Regex selection (s / S / K / Alt-K) |helix-mode-regex-selection-s-s-k-alt-k|
+9. Registers, view, and more              |helix-mode-registers-view-and-more|
+10. Menus (the plugin layer)               |helix-mode-menus-the-plugin-layer|
+  - which-key                                           |helix-mode-which-key|
+11. Rebinding                                           |helix-mode-rebinding|
+12. Try it                                                 |helix-mode-try-it|
+13. How it works (in brief)                 |helix-mode-how-it-works-in-brief|
+
+An opt-in «selection-first» editing model, alongside — not replacing — bemtvi's
+vim grammar. Where vim is ⟨verb→noun⟩ on a point cursor (‹d› waits for a motion),
+Helix is ⟨noun→verb⟩ on a persistent ‹anchor..head› «range»: a motion re-selects on
+every keystroke, and a verb acts on the current selection immediately, with no
+operator-pending wait. Every cursor «is» a selection; a bare cursor is a width-1
+selection, and multi-selection is the always-on default.
+
+This is the Helix <https://helix-editor.com/> ⟨editing model⟩ ported natively —
+not its keybindings bolted on. The hard part isn't rebinding keys; it's that a
+motion ⟨means something different⟩: ‹w› moves «and re-selects» the next word on
+every selection, so ‹wd› deletes a word with no motion-wait in between. That
+semantic change is why the model is native Rust (a genuine core-grammar
+change), while the «key layout» ships as the bundled ‹btv.helix› plugin.
+
+Vim behavior is untouched. Helix is per-session and off by default.
+
+
+==============================================================================
+1. Turning it on                                    *helix-mode-turning-it-on*
+
+>lua
+    -- ~/.config/bemtvi/init.lua
+    btv.helix.enable()          -- enter Helix normal mode at startup
+<
+
+Or interactively: ‹:helix› toggles it (and ‹btv.helix.disable()› turns it off).
+Both are idempotent. The status line reads ‹HELIX› (normal) or ‹HELIX-SEL›
+(select); the mode codes are ‹hn› / ‹hs›, distinct from vim's ‹n›/‹v› so plugins and
+‹ModeChanged› can tell them apart.
+
+Search defaults to «smart-case» in Helix without touching the global
+‹ignorecase›/‹smartcase›; opt out with ‹btv.helix.enable{ smart_case = false }›.
+
+
+==============================================================================
+2. The two modes                                    *helix-mode-the-two-modes*
+
+  ---------------------------------------------------------------------------
+  Mode        Status    What motions do
+  ----------- --------- -----------------------------------------------------
+  «Helix»       ‹HELIX›     word/find motions ⟨move and re-select⟩; plain char/line
+  «normal» (‹hn›)           motions collapse to a point at the target
+
+  «Helix»       ‹HELIX-SEL› every motion moves only the «head», extending the
+  «select» (‹hs›)           selection (anchor held)
+  ---------------------------------------------------------------------------
+
+‹v› toggles between them (keeping the selection and its shape). ‹<Esc>› in select
+drops to normal; in normal it collapses to a point and drops secondary
+selections.
+
+
+==============================================================================
+3. Motions                                                *helix-mode-motions*
+
+Motions return a range, so the selection follows the cursor as you move.
+
+  ---------------------------------------------------------------------------
+  Keys          Selection
+  ------------- -------------------------------------------------------------
+  ‹w› / ‹W›         the next word / WORD «plus trailing whitespace», stopping
+                before the next word (vim's ‹w› lands ⟨on⟩ it)
+
+  ‹b› / ‹B›, ‹e› / ‹E›  back to the previous word start / forward to the next word
+                end
+
+  ‹h› ‹j› ‹k› ‹l›, ‹0› ‹^›  plain moves — collapse to a point at the target (in normal),
+  ‹$›, ‹G›, arrows  extend (in select)
+
+  ‹f{c}› / ‹t{c}› / select forward/backward to (or till) ‹{c}› — and, unlike vim,
+  ‹F{c}› / ‹T{c}›   they scan the «whole document», matching the next occurrence on
+                any line
+
+  ‹;› ‹,› (after a  repeat / reverse the last find
+  find)
+  ---------------------------------------------------------------------------
+
+Word motions are Helix-semantic (a line's leading indentation is its own word;
+blank lines are skipped; a selection never spans a newline). ‹W›/‹B›/‹E› collapse
+the word/punct classes so a run of any non-blank chars is one WORD.
+
+
+==============================================================================
+                                *helix-mode-verbs-act-now-no-operator-pending*
+4. Verbs act now — no operator-pending
+
+A verb operates on the «current selection» immediately, across every selection,
+as one undo group:
+
+  ---------------------------------------------------------------------------
+  Key  Effect
+  ---- ----------------------------------------------------------------------
+  ‹d›    delete the selection
+
+  ‹c›    delete and enter (multi-cursor) Insert — ‹<Esc>› resumes Helix normal
+
+  ‹y›    yank (the selection stays highlighted, Helix-style)
+
+  ‹>› /  indent / unindent
+  ‹<›
+
+  ‹=›    reindent
+
+  ‹~›    switch case (keeps the selection)
+
+  ‹r{c}› replace every selected character with ‹{c}›
+
+  ‹R›    replace the selection with the yank
+
+  ‹J›    join the lines the selection spans
+
+  ‹p› /  paste «after» / «before» the selection (not the cursor char); with
+  ‹P›    multiple selections each pastes its own slice of the last multi-yank
+  ---------------------------------------------------------------------------
+
+So ‹wd› = select a word, delete it. ‹wcXyz<Esc>› = change a word to "Xyz". No
+motion-wait ever.
+
+
+==============================================================================
+5. Selection verbs                                *helix-mode-selection-verbs*
+
+Transforms on the selection «set» itself — these have no direct vim analog:
+
+  ---------------------------------------------------------------------------
+  Key         Effect
+  ----------- ---------------------------------------------------------------
+  ‹x› / ‹X›       extend the selection to whole lines; repeat grows one line down
+              / up
+
+  ‹%›           select the whole file
+
+  ‹_›           trim each selection to its non-whitespace content
+
+  ‹;›           collapse each selection to its head (a caret)
+
+  ‹,› / ‹Alt-,›   keep only the primary selection / drop the primary, keep the
+              rest
+
+  ‹Alt-;›       flip anchor and head
+
+  ‹(› / ‹)›       rotate which selection is «primary» through document order
+
+  ‹Alt-(› /     rotate the «contents» (text moves between selections; ranges stay
+  ‹Alt-)›       put)
+
+  ‹&›           align every selection's start onto the same column ("align the
+              ‹=› signs")
+  ---------------------------------------------------------------------------
+
+
+==============================================================================
+6. Multiple selections                        *helix-mode-multiple-selections*
+
+Multi-selection is the default, so most verbs already fan out. To ⟨grow⟩ a
+selection set:
+
+- ‹C› / ‹Alt-C› — copy the primary selection onto the next / previous line(s),
+    each copy becoming the new primary (walk it down/up with repeats).
+- The regex spawners below (‹s› / ‹S›).
+
+Insert entry fans out too: ‹i› ‹a› ‹I› ‹A› collapse each selection to its insert point
+and open a «multi-cursor» Insert at all of them; ‹o› / ‹O› open a fresh line at
+every selection.
+
+
+==============================================================================
+                      *helix-mode-match-mode-m-brackets-text-objects-surround*
+7. Match mode (m) — brackets, text objects, surround
+
+‹m› opens a sub-grammar:
+
+  ---------------------------------------------------------------------------
+  Keys         Effect
+  ------------ --------------------------------------------------------------
+  ‹mm›           jump to the matching bracket (like vim's ‹%›)
+
+  ‹mi{o}› /      select the «inner» / «around» text object ‹{o}› at each selection
+  ‹ma{o}›
+
+  ‹ms{c}›        surround each selection with the ‹{c}› delimiter pair
+
+  ‹md{c}›        delete the ‹{c}› pair surrounding each selection
+
+  ‹mr{from}{to}› replace the ‹{from}› surrounding pair with ‹{to}› (two-stage, with
+               a live preview)
+  ---------------------------------------------------------------------------
+
+The text-object alphabet is the full shared set — vim objects (‹w› ‹W› ‹p› ‹s›, pairs
+‹(› ‹{› ‹[› ‹<›, quotes ‹"› ‹'› ‹`›) «and the tree-sitter captures» ‹f› function / ‹a› argument /
+‹c› comment / ‹t› class — so ‹mif› selects the enclosing function body, ‹maf› the
+whole function, ‹mia› the argument. (Requires a grammar with ‹textobjects.scm›;
+‹btv.textobject.map› keys work here too.)
+
+
+==============================================================================
+                                      *helix-mode-regex-selection-s-s-k-alt-k*
+8. Regex selection (s / S / K / Alt-K)
+
+Each opens a ‹/›-style prompt that transforms the selection set; the would-be
+result previews live as you type:
+
+  ---------------------------------------------------------------------------
+  Key      Effect
+  -------- ------------------------------------------------------------------
+  ‹s›        select each regex match «within» the selection (one selection per
+           match)
+
+  ‹S›        split the selection «on» the regex
+
+  ‹K› /      keep / remove selections that contain a match
+  ‹Alt-K›
+  ---------------------------------------------------------------------------
+
+‹s› over ‹%› (whole file) then a verb is the "change every occurrence" workflow —
+e.g. ‹%sfoo<CR>c…›.
+
+
+==============================================================================
+9. Registers, view, and more              *helix-mode-registers-view-and-more*
+
+- «Register select» ‹"{reg}› — target register ‹{reg}› for the next ‹y›/‹d›/‹c›/‹p›/‹P›/‹R›
+    (one-shot), reusing vim's registers.
+- «View menu» ‹z› — ‹zt› / ‹zz› / ‹zb› reposition the viewport around the cursor line,
+    leaving the selection put.
+- «Search» ‹/› ‹?› ‹n› ‹N› — a match becomes the selection in normal mode; in «select»
+    mode each search / ‹n› ⟨adds⟩ the match as a new selection (growing a
+    multi-selection).
+- «Undo / redo» — ‹u› / ‹U›.
+
+
+==============================================================================
+10. Menus (the plugin layer)               *helix-mode-menus-the-plugin-layer*
+
+The bundled ‹btv.helix› plugin binds the keys a bare grammar key can't reach:
+
+- «Insert entry» — ‹i› ‹a› ‹I› ‹A› ‹o› ‹O› (all per-selection).
+- «Goto menu» ‹g› — ‹gg› file start, ‹ge› last line, ‹gh› / ‹gl› line start/end, ‹gs›
+    first non-blank, plus LSP ‹gd›/‹gy›/‹gr›/‹gi› (definition / type / references /
+    implementation).
+- «Space menu» ‹<Space>› — the picker + LSP leader: find files, global search,
+    buffers, document/workspace symbols, diagnostics, hover, rename, code
+    action, jumplist, marks.
+
+
+which-key                                               *helix-mode-which-key*
+
+The native which-key (‹btv.on_key_pending›, see UI primitives
+<https://bemtvi.github.io/bemtvi/plugins/ui-primitives.html>) lights up for
+Helix too — both the plugin menus (‹g›, ‹<Space>›) and the native sub-grammars: ‹m›
+match mode, ‹mi›/‹ma› (the object alphabet, tree-sitter captures included), ‹z›
+view, ‹f›/‹t› find, ‹r› replace, and ‹"› register.
+
+
+==============================================================================
+11. Rebinding                                           *helix-mode-rebinding*
+
+Both Helix modes share one keymap bucket, ‹helix›, which «falls through» to the
+native grammar on no match (so Helix stays fully usable with no config — the
+plugin only ⟨adds⟩ keys). Every verb is exposed by name through
+‹btv.helix.actions.<name>›, so any key is rebindable:
+
+>lua
+    -- alias X to "extend line" (x); user maps win over defaults
+    btv.keymap.set("helix", "X", btv.helix.actions.extend_line_below)
+
+    -- add a goto entry: gm -> last line (a count typed before it still applies)
+    btv.keymap.set("helix", "gm", btv.helix.actions.goto_last_line, { desc = "Last line" })
+<
+
+The action names mirror Helix's own command names (‹extend_line_below›,
+‹select_regex›, ‹flip_selections›, ‹rotate_selection_contents_forward›, …), so a
+Helix user's muscle memory carries over. An unknown name fails loud.
+
+
+==============================================================================
+12. Try it                                                 *helix-mode-try-it*
+
+The ‹examples/helix›
+<https://github.com/bemtvi/bemtvi/blob/main/examples/helix/init.lua> config is
+a runnable, annotated walkthrough:
+
+>sh
+    BEMTVI_CONFIG=examples/helix cargo run -p bemtvi -- examples/helix/sample.txt
+<
+
+
+==============================================================================
+13. How it works (in brief)                 *helix-mode-how-it-works-in-brief*
+
+Helix reuses vim's machinery rather than forking it. A ‹Range { anchor, head }›
+/ ‹Selections› vocabulary projects over the «existing» stores — the primary lives
+in the vim cursor + visual anchor, secondaries in the same ‹CURSOR_NS› /
+‹ANCHOR_NS› extmarks the multi-cursor mode |multicursor| uses — so selections
+ride the buffer's edit choke point and undo for free. ‹Mode::HelixNormal› /
+‹HelixSelect› have their own parse step (‹handle_helix›) but share the operator /
+multi-cursor engine; the one predicate ‹Mode::shows_selection()› (visual «or»
+Helix) lets Helix reuse the visual selection's rendering and multi-cursor
+sweep wholesale.
+
+For the full design — the projection seam, the grammar, the named-action
+registry, and every verb — see the Helix editing model design record
+<https://github.com/bemtvi/bemtvi/blob/main/docs/plans/2026-07-21-helix-editing-model.md>.
+
+Generated by panvimdoc <https://github.com/kdheepak/panvimdoc>
+
+bemtvi: inline-code=‹› bold=«» italic=⟨⟩
+vim:tw=78:ts=8:noet:ft=help:norl:

@@ -557,7 +557,7 @@ impl Editor {
 
     /// Compile and call one expression-register line, with the cursor's own line,
     /// 1-based line number and 1-based column in scope.
-    fn eval_expr_register(&mut self, src: &str) -> Result<String, SandboxError> {
+    pub(crate) fn eval_expr_register(&mut self, src: &str) -> Result<String, SandboxError> {
         let handle = self.sandbox_compile(src, &["line", "lnum", "col"])?;
         let line = self.buffer().line_cow(self.cursor.line).to_string();
         let lnum = self.cursor.line as i64 + 1;

@@ -22,7 +22,9 @@
 //! - [`convert`] — the Lua↔`rmpv`/`serde_json` value bridges and opts readers.
 //! - [`host`] — filesystem / process / glob / standard-path host primitives.
 //! - [`luafs`] — the project-facing Lua filesystem seam ([`LuaFs`]).
+//! - [`builtin_docs`] — the built-in `:help` files, compiled in.
 
+pub mod builtin_docs;
 mod convert;
 mod fileassoc;
 mod fswire;

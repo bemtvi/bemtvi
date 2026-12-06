@@ -5120,3 +5120,38 @@ async fn a_trigger_command_name_that_cannot_be_typed_is_reported() {
         "a bad trigger name must not drop the rest of the spec list"
     );
 }
+
+// ----- a plugin that became part of bemtvi is left out ----------------------
+
+/// `:help` was the bemtvi-help plugin until it moved into the prelude. A config that
+/// still declares it must not install it: its auto-loader would register `:help` over
+/// the built-in one, which shows bemtvi's own docs and the plugin's copy doesn't. The
+/// spec is left out with one notice saying why, however often it is declared.
+#[tokio::test]
+async fn a_spec_for_bemtvi_help_is_left_out_with_a_notice() {
+    let (rpc, _i) = start().await;
+    let _root = setup_root(&rpc, "builtin_help").await;
+    capture_notifies(&rpc).await;
+    exec_lua(
+        &rpc,
+        "btv.plugins({ { 'bemtvi/bemtvi-help', tag = 'v1.0.1' } })",
+    )
+    .await;
+    exec_lua(&rpc, "btv.plugins('bemtvi/bemtvi-help')").await;
+    assert_eq!(
+        lua_bool(&rpc, "return btv.plugins._specs['bemtvi-help'] == nil").await,
+        Some(true),
+        "the spec must not be registered"
+    );
+    assert_eq!(
+        lua_bool(
+            &rpc,
+            "local n = 0 for _, m in ipairs(_G.notes) do \
+             if m:find('bemtvi-help', 1, true) and m:find('built into bemtvi', 1, true) then n = n + 1 end \
+             end return n == 1"
+        )
+        .await,
+        Some(true),
+        "exactly one notice naming the plugin"
+    );
+}

@@ -4368,3 +4368,52 @@ async fn option_set_is_quiet_at_startup_and_when_idle() {
         "frames with no option change schedule nothing"
     );
 }
+
+/// `:au!` outside any `:augroup` clears the current (default) group, as vim's does:
+/// an ungrouped autocmd goes, a grouped one and bemtvi's own built-in autocmds stay.
+#[tokio::test]
+async fn bang_autocmd_without_a_group_clears_only_ungrouped_autocmds() {
+    let dir = temp_dir("au_bang_default");
+    let (rpc, _incoming) = start_with_config(
+        &dir,
+        "btv.autocmd.create('User', { pattern = 'Loose', command = 'echo 1' })\n\
+         local g = btv.augroup.create('Mine', {})\n\
+         btv.autocmd.create('User', { pattern = 'Kept', command = 'echo 2', group = g })\n",
+    )
+    .await;
+    let count = |q: &'static str| {
+        let rpc = rpc.clone();
+        async move {
+            exec_lua(
+                &rpc,
+                &format!(
+                    "local n = 0 for _, au in ipairs(btv._autocmds) do if {q} then n = n + 1 end end return n"
+                ),
+            )
+            .await
+            .as_i64()
+            .unwrap()
+        }
+    };
+    let builtin_before = count("au.group == btv._augroups['bemtvi']").await;
+    assert!(
+        builtin_before > 0,
+        "bemtvi's own autocmds live in the `bemtvi` group"
+    );
+    command(&rpc, "au!").await;
+    assert_eq!(
+        count("au.opts.pattern == 'Loose'").await,
+        0,
+        "the ungrouped one is gone"
+    );
+    assert_eq!(
+        count("au.opts.pattern == 'Kept'").await,
+        1,
+        "the grouped one stays"
+    );
+    assert_eq!(
+        count("au.group == btv._augroups['bemtvi']").await,
+        builtin_before,
+        "the built-in autocmds stay"
+    );
+}

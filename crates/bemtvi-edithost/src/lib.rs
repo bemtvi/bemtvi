@@ -388,6 +388,10 @@ struct Sink {
     /// [`WasmClipboard`] (the editor owns it).
     clipboard_get: Option<(String, bool)>,
     clipboard_writes: Vec<String>,
+    /// `:reconnect` / `:disconnect` ops for the Worker's daemon supervisor
+    /// ([`daemon_control`](HostEffects::daemon_control)), drained by
+    /// [`eh_take_daemon_control`].
+    daemon_control: Vec<&'static str>,
     /// `btv.clipboard.read` / `write` ops the editor enqueued this convergence, recorded by
     /// [`clipboard_op`](HostEffects::clipboard_op). Drained by [`eh_take_clipboard_ops`]; the
     /// Worker hands each to the page (only it can reach `navigator.clipboard`), which answers
@@ -1254,6 +1258,11 @@ impl HostEffects for WasmEffects {
         self.lsp.take_events()
     }
 
+    fn daemon_control(&mut self, op: &'static str) -> bool {
+        self.sink.borrow_mut().daemon_control.push(op);
+        true
+    }
+
     fn has_remote_lsp(&self) -> bool {
         // A language server needs a process host — the daemon, or a local in-browser Worker
         // host (basedpyright's JS langserver). Same gate the proc leg uses. The Worker flips
@@ -1819,6 +1828,23 @@ pub unsafe extern "C" fn eh_take_clipboard_writes(h: *mut WasmEditHost) -> *mut 
     }
     let writes: Vec<String> = std::mem::take(&mut handle.sink.borrow_mut().clipboard_writes);
     into_owned_cstr(serde_json::to_string(&writes).unwrap_or_else(|_| "[]".into()))
+}
+
+/// Drain the `:reconnect` / `:disconnect` ops the editor queued for the Worker's daemon
+/// reconnect supervisor, as a JSON `["reconnect" | "disconnect", …]` array. The Worker owns
+/// the WebTransport link: `disconnect` retires the supervisor and closes the link,
+/// `reconnect` re-dials the session's daemon. Caller frees the result with
+/// [`eh_free_string`].
+///
+/// # Safety
+/// `h` must come from [`eh_new`] and not yet be freed.
+#[no_mangle]
+pub unsafe extern "C" fn eh_take_daemon_control(h: *mut WasmEditHost) -> *mut c_char {
+    let Some(handle) = h.as_mut() else {
+        return into_owned_cstr("[]".into());
+    };
+    let ops: Vec<&'static str> = std::mem::take(&mut handle.sink.borrow_mut().daemon_control);
+    into_owned_cstr(serde_json::to_string(&ops).unwrap_or_else(|_| "[]".into()))
 }
 
 /// Push the host clipboard's current contents into the mirror a `"+` / `"*` paste reads.

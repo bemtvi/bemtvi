@@ -1,6 +1,6 @@
 //! Per-window code folds.
 //!
-//! Phase 1 implements **manual** folds: ranges created with `zf` / `:fold` and
+//! Phase 1 implements **manual** folds: ranges created with `zf` / `zF` and
 //! opened/closed/deleted with the `z` family (`zo`/`zc`/`za`/`zR`/`zM`/`zd`/…).
 //! The fold *structure* is a flat set of inclusive buffer-line ranges nested by
 //! containment, and each window owns its own [`FoldState`] — vim's per-window
@@ -330,9 +330,24 @@ impl FoldState {
     /// hidden). This is what the renderer walks to drop hidden lines and emit one
     /// placeholder row per region.
     pub(crate) fn collapsed_regions(&self, line_count: usize) -> Vec<Fold> {
+        self.collapsed_regions_except(line_count, None)
+    }
+
+    /// [`collapsed_regions`](Self::collapsed_regions), drawing every fold that contains
+    /// `open_line` open: the cursor line in Insert mode, where vim never shows the folds
+    /// around the cursor closed. Display only: the folds keep their closed state.
+    pub(crate) fn collapsed_regions_except(
+        &self,
+        line_count: usize,
+        open_line: Option<usize>,
+    ) -> Vec<Fold> {
         let mut out: Vec<Fold> = Vec::new();
         let mut covered_end: Option<usize> = None;
-        for f in self.folds.iter().filter(|f| f.closed) {
+        for f in self
+            .folds
+            .iter()
+            .filter(|f| f.closed && !open_line.is_some_and(|l| f.contains(l)))
+        {
             if f.start >= line_count {
                 continue;
             }
@@ -431,6 +446,21 @@ impl FoldState {
         }
     }
 
+    /// `zD`: delete the folds at `line` and every fold nested inside them — everything
+    /// within the outermost fold that contains `line`.
+    fn delete_all_at(&mut self, line: usize) {
+        let Some((lo, hi)) = self
+            .folds
+            .iter()
+            .filter(|f| f.contains(line))
+            .max_by_key(|f| f.line_count())
+            .map(|f| (f.start, f.end))
+        else {
+            return;
+        };
+        self.folds.retain(|f| !(f.start >= lo && f.end <= hi));
+    }
+
     /// Delete every fold in the window (`zE`).
     fn delete_all(&mut self) {
         self.folds.clear();
@@ -469,6 +499,25 @@ impl FoldState {
             .iter()
             .map(|f| f.start)
             .filter(|&s| s > line)
+            .min()
+    }
+
+    /// `[z`: the start of the innermost open fold around `line` that begins above it.
+    /// On a fold's own first line that is the enclosing fold's start, as in vim.
+    fn open_fold_start(&self, line: usize) -> Option<usize> {
+        self.folds
+            .iter()
+            .filter(|f| !f.closed && f.contains(line) && f.start < line)
+            .map(|f| f.start)
+            .max()
+    }
+
+    /// `]z`: the end of the innermost open fold around `line` that ends below it.
+    fn open_fold_end(&self, line: usize) -> Option<usize> {
+        self.folds
+            .iter()
+            .filter(|f| !f.closed && f.contains(line) && f.end > line)
+            .map(|f| f.end)
             .min()
     }
 
@@ -722,6 +771,26 @@ impl Editor {
         }
     }
 
+    /// `[z` / `]z` (`count` times): move to the start / end of the open fold around
+    /// the cursor, then of the one around that. A no-op outside any open fold.
+    fn fold_open_edge(&mut self, end: bool, count: usize) {
+        let mut line = self.cursor.line;
+        for _ in 0..count.max(1) {
+            let next = if end {
+                self.folds().open_fold_end(line)
+            } else {
+                self.folds().open_fold_start(line)
+            };
+            match next {
+                Some(l) => line = l,
+                None => break,
+            }
+        }
+        if line != self.cursor.line {
+            self.settle_on_fold_line(self.fold_line_start(line));
+        }
+    }
+
     /// `zF` / `{count}zF` — create a fold over `count` lines from the cursor
     /// (default 1, which is a degenerate single-line span and so a no-op, as in
     /// vim). The fold spans `[cursor, cursor + count - 1]`.
@@ -736,7 +805,15 @@ impl Editor {
     /// `zF`.
     pub(crate) fn execute_fold(&mut self, cmd: FoldCmd, count: usize) {
         match cmd {
-            FoldCmd::Open => self.fold_open(),
+            // `{count}zo` opens that many levels.
+            FoldCmd::Open => {
+                for _ in 0..count.max(1) {
+                    let line = self.cursor.line;
+                    if !self.folds_mut().open_one(line) {
+                        break;
+                    }
+                }
+            }
             FoldCmd::Close => self.fold_close(),
             FoldCmd::Toggle => self.fold_toggle(),
             FoldCmd::OpenRecursive => self.fold_open_recursive(),
@@ -746,6 +823,33 @@ impl Editor {
             FoldCmd::Delete => self.fold_delete(),
             FoldCmd::DeleteAll => self.fold_delete_all(),
             FoldCmd::CreateLines => self.create_fold_lines(count),
+            FoldCmd::ToggleRecursive => {
+                if self.cursor_collapsing_fold().is_some() {
+                    self.fold_open_recursive();
+                } else {
+                    self.fold_close_recursive();
+                }
+            }
+            FoldCmd::Reduce => {
+                let level = self.windows.cur().options.foldlevel;
+                self.set_foldlevel(level.saturating_add(count.max(1)));
+            }
+            FoldCmd::More => {
+                let level = self.windows.cur().options.foldlevel;
+                self.set_foldlevel(level.saturating_sub(count.max(1)));
+            }
+            FoldCmd::Reapply(reveal) => {
+                self.reapply_foldlevel();
+                if reveal {
+                    self.fold_open_recursive();
+                }
+            }
+            FoldCmd::DeleteRecursive => {
+                let line = self.cursor.line;
+                self.folds_mut().delete_all_at(line);
+            }
+            FoldCmd::OpenStart => self.fold_open_edge(false, count),
+            FoldCmd::OpenEnd => self.fold_open_edge(true, count),
             FoldCmd::Enable(on) => self.set_foldenable(on),
             FoldCmd::Next => self.fold_next(),
             FoldCmd::Prev => self.fold_prev(),
@@ -937,6 +1041,15 @@ impl Editor {
             return;
         }
         // Make sure the structure is current before re-deriving closed state.
+        self.refresh_folds();
+        self.windows.cur_mut().folds.apply_foldlevel(level);
+        self.snap_cursor_to_fold_header();
+    }
+
+    /// `zX` (and the first half of `zx`): throw away every manual `zo` / `zc` and
+    /// re-derive which folds show closed from `'foldlevel'`, for manual folds too.
+    fn reapply_foldlevel(&mut self) {
+        let level = self.windows.cur().options.foldlevel;
         self.refresh_folds();
         self.windows.cur_mut().folds.apply_foldlevel(level);
         self.snap_cursor_to_fold_header();
@@ -1376,7 +1489,7 @@ impl Editor {
         // that keeps an interior blank inside its block but drops a trailing blank
         // out of the fold above it.
         resolve_masked_levels(&mut levels, &blank);
-        ranges_from_levels(&levels, foldminlines)
+        ranges_from_levels(&levels, None, foldminlines)
     }
 
     /// Bring the focused buffer's cached per-line fold inputs up to date under
@@ -1461,20 +1574,23 @@ impl Editor {
         // kept uncapped so deeply-nested markers still *pair* correctly; only the
         // recorded per-line level is clamped to `'foldnestmax'` (as vim does).
         let mut run = 0usize;
+        let mut starts = vec![0usize; per_line.len()];
         let levels: Vec<usize> = per_line
             .iter()
-            .map(|toks| {
+            .enumerate()
+            .map(|(i, toks)| {
                 // A line with no markers is the identity transition, which is almost
                 // every line — the reason the cache stores `None` for it.
                 let Some(toks) = toks else {
                     return run.min(nestmax);
                 };
-                let (lvl, next) = marker_levels_from(toks, run);
+                let (lvl, next, start) = marker_levels_from(toks, run);
                 run = next;
+                starts[i] = start.min(nestmax);
                 lvl.min(nestmax)
             })
             .collect();
-        ranges_from_levels(&levels, foldminlines)
+        ranges_from_levels(&levels, Some(&starts), foldminlines)
     }
 
     /// The focused buffer's effective `'foldmarker'` — its `(start, end)` override or
@@ -1635,7 +1751,7 @@ fn ranges_from_containment(
             *level = (*level + 1).min(foldnestmax);
         }
     }
-    ranges_from_levels(&levels, foldminlines)
+    ranges_from_levels(&levels, None, foldminlines)
 }
 
 /// One parsed vim `'foldexpr'` value (`:h fold-expr`). The expression returns one
@@ -1695,6 +1811,7 @@ fn ranges_from_foldexpr_values(
 ) -> Vec<(usize, usize, usize)> {
     let n = line_count;
     let mut levels = vec![0usize; n];
+    let mut starts = vec![0usize; n];
     let mut undefined = vec![false; n];
     // `run` is the running fold level carried into the next line (what `=`/`aN`/`sN`
     // are relative to, and where a `<N` end drops back to).
@@ -1716,6 +1833,9 @@ fn ranges_from_foldexpr_values(
         }
         .min(foldnestmax);
         levels[i] = lvl;
+        if let FoldExprValue::Start(_) = value {
+            starts[i] = lvl;
+        }
         // A `<N` end leaves the *following* lines one level shallower; everything
         // else carries this line's level forward.
         run = match value {
@@ -1726,7 +1846,7 @@ fn ranges_from_foldexpr_values(
     // Resolve `-1` lines to `min(prev_defined, next_defined)` — the rule that keeps
     // an undefined line inside the shallower of the blocks bracketing it.
     resolve_masked_levels(&mut levels, &undefined);
-    ranges_from_levels(&levels, foldminlines)
+    ranges_from_levels(&levels, Some(&starts), foldminlines)
 }
 
 /// Fold a per-line fold-level array into nested `(start, end, level)` ranges
@@ -1736,7 +1856,17 @@ fn ranges_from_foldexpr_values(
 /// the previous line. Only folds spanning more than `foldminlines` lines (and at
 /// least two, the model's minimum) are emitted, and duplicate ranges produced by a
 /// level jumping by more than one are collapsed to their shallowest level.
-fn ranges_from_levels(levels: &[usize], foldminlines: usize) -> Vec<(usize, usize, usize)> {
+///
+/// Levels alone can't separate two sibling folds of the same level that touch
+/// (every line of both is level 1). `starts[i] = s` says a fold of level `s` begins
+/// at line `i` (a `'foldexpr'` `>s`, a start marker), which ends every open fold of
+/// depth `s` or deeper first, as vim does. Sources with no notion of a start (indent,
+/// containment) pass `None`.
+fn ranges_from_levels(
+    levels: &[usize],
+    starts: Option<&[usize]>,
+    foldminlines: usize,
+) -> Vec<(usize, usize, usize)> {
     let mut out: Vec<(usize, usize, usize)> = Vec::new();
     // `open[k]` is the start line of the currently-open depth-`(k+1)` fold.
     let mut open: Vec<usize> = Vec::new();
@@ -1748,6 +1878,17 @@ fn ranges_from_levels(levels: &[usize], foldminlines: usize) -> Vec<(usize, usiz
         }
     };
     for (i, &cur) in levels.iter().enumerate() {
+        // A fold of level `s` starting here ends every open fold at that depth or
+        // deeper first, so a block right after a sibling of the same level is a
+        // fold of its own rather than a continuation of it.
+        let start = starts.and_then(|s| s.get(i).copied()).unwrap_or(0);
+        if start > 0 {
+            while open.len() >= start {
+                let level = open.len();
+                let from = open.pop().expect("len checked");
+                push(from, i.saturating_sub(1), level);
+            }
+        }
         while open.len() > cur {
             let level = open.len();
             let start = open.pop().expect("len checked");
@@ -1924,20 +2065,29 @@ fn marker_toks_of(line: &str, open: &str, close: &str) -> Option<Box<[MarkerTok]
 /// A start marker raises the level at its own line, an end marker lowers it only
 /// *after* its line (so the marker line stays in the fold), and a number after
 /// either sets an absolute level.
-fn marker_levels_from(toks: &[MarkerTok], start_lvl: usize) -> (usize, usize) {
+fn marker_levels_from(toks: &[MarkerTok], start_lvl: usize) -> (usize, usize, usize) {
     let mut lvl = start_lvl;
     let mut next = start_lvl;
+    // The shallowest fold level a start marker on this line opens (0: none).
+    let mut start = 0usize;
+    let mut opened = |level: usize| {
+        if start == 0 || level < start {
+            start = level;
+        }
+    };
     for &(is_open, num) in toks {
         match (is_open, num) {
             // `{{{N` — absolute open to level N.
             (true, Some(n)) if n > 0 => {
                 lvl = n;
                 next = n;
+                opened(n);
             }
             // `{{{` — nest one deeper.
             (true, _) => {
                 lvl += 1;
                 next += 1;
+                opened(lvl);
             }
             // `}}}N` — close down to level N (next line N-1); never opens a fold.
             (false, Some(n)) if n > 0 => {
@@ -1948,7 +2098,7 @@ fn marker_levels_from(toks: &[MarkerTok], start_lvl: usize) -> (usize, usize) {
             (false, _) => next = next.saturating_sub(1),
         }
     }
-    (lvl, next)
+    (lvl, next, start)
 }
 
 impl Editor {

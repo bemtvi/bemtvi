@@ -2636,6 +2636,7 @@ btv.autocmd.create("VimEnter", {
       { "<leader>fg", "live_grep_git", "Live grep" },
       { "<leader>fG", "live_grep", "Live grep all files (ignored too)" },
       { "<leader>fb", "buffers", "Find buffers" },
+      { "<leader>fh", "help", "Find help" },
       { "<leader>fk", "keymaps", "Find keymaps" },
       { "<leader>fd", "diagnostics", "Find diagnostics" },
       { "<leader>fi", "pickers", "Find pickers" },

@@ -288,6 +288,10 @@ impl Editor {
         // action) names the register whose text is inserted at the command cursor. A
         // non-register key cancels, inserting nothing (vim).
         if self.awaiting_register {
+            // `<C-r><C-r>{reg}` / `<C-r><C-o>` / `<C-r><C-p>`: stay armed for the name.
+            if super::insert::is_literal_register_key(key) {
+                return;
+            }
             self.awaiting_register = false;
             if key.ctrl && key.code == KeyCode::Char('w') {
                 // `<C-r><C-w>`: the word under the buffer cursor, not a register.

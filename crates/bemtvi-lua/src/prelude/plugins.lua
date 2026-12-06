@@ -926,6 +926,82 @@ end
 
 -- ----- declaration ------------------------------------------------------------
 
+-- Plugins that are now part of bemtvi, by name, with what replaced them. A spec that
+-- still declares one is left out with a notice (`M.add`).
+local BUILT_IN = {
+  ["bemtvi-help"] = "`:help` is built into bemtvi now",
+}
+local built_in_told = {}
+
+-- Store one normalized spec and arm it (`M.add`'s per-spec step).
+local function register(spec)
+  -- The FIRST declaration of a name arms it; a re-declaration (the config re-sourced,
+  -- or a shared dependency re-added through a second plugin — `normalize` re-enters
+  -- `M.add` for every dependent) must NOT re-arm: `arm_lazy` registers triggers
+  -- (autocmds / commands / keymaps) and re-runs `init` unconditionally, so a second
+  -- pass would double-fire every trigger and re-run `init`. First-declaration-wins for
+  -- arming; the re-declared spec still replaces the stored definition (so an edited
+  -- spec updates what a later `M.load` runs), just without a second arm.
+  local fresh = not M._specs[spec.name]
+  local old = fresh and nil or M._specs[spec.name]
+  if fresh then
+    M._order[#M._order + 1] = spec.name
+  end
+  M._specs[spec.name] = spec
+  -- A re-declaration that changes the armed-ness-relevant fields is dead on
+  -- arrival: the plugin is already registered, so neither its triggers
+  -- (cmd/event/ft/keys) nor its `init` will re-register/rerun. Compare the
+  -- *outcome* of `enabled` (not the predicate's identity — a re-sourced
+  -- config rebuilds the closure every time), the resolved `lazy`, and the
+  -- trigger sets, and flag a difference loud instead of silently storing an
+  -- enabled-but-never-armed spec.
+  if not fresh and (enabled(old) ~= enabled(spec) or old.lazy ~= spec.lazy) then
+    btv.notify(
+      "btv.plugins["
+        .. spec.name
+        .. "]: re-declared with changed enablement or laziness — "
+        .. "the plugin is already registered and will not re-arm; restart the session "
+        .. "(or drop the earlier declaration) for the change to take effect",
+      4
+    )
+  elseif not fresh then
+    local changed
+    for _, k in ipairs({ "cmd", "event", "ft", "keys" }) do
+      local a, b = old._triggers[k], spec._triggers[k]
+      if #a ~= #b then
+        changed = true
+        break
+      end
+      for i = 1, #a do
+        if a[i] ~= b[i] then
+          changed = true
+          break
+        end
+      end
+      if changed then
+        break
+      end
+    end
+    if changed then
+      btv.notify(
+        "btv.plugins["
+          .. spec.name
+          .. "]: re-declared with changed triggers — the plugin "
+          .. "is already registered and will not re-arm them; restart the session (or drop "
+          .. "the earlier declaration) for the change to take effect",
+        4
+      )
+    end
+  end
+  if fresh and enabled(spec) then
+    if spec.lazy then
+      arm_lazy(spec)
+    else
+      arm_lazy({ name = spec.name, init = spec.init, _triggers = aslist_triggers() }) -- run init only
+    end
+  end
+end
+
 -- Register one or more plugin specs. Accepts a single spec (string or table) or a
 -- list of them. Each is normalized and stored; a lazy spec's triggers are armed
 -- (and its `init` run) immediately, while an enabled eager spec that is already on
@@ -958,71 +1034,20 @@ function M.add(specs)
   local last
   for _, raw in ipairs(list) do
     local spec = normalize(raw)
-    -- The FIRST declaration of a name arms it; a re-declaration (the config re-sourced,
-    -- or a shared dependency re-added through a second plugin — `normalize` re-enters
-    -- `M.add` for every dependent) must NOT re-arm: `arm_lazy` registers triggers
-    -- (autocmds / commands / keymaps) and re-runs `init` unconditionally, so a second
-    -- pass would double-fire every trigger and re-run `init`. First-declaration-wins for
-    -- arming; the re-declared spec still replaces the stored definition (so an edited
-    -- spec updates what a later `M.load` runs), just without a second arm.
-    local fresh = not M._specs[spec.name]
-    local old = fresh and nil or M._specs[spec.name]
-    if fresh then
-      M._order[#M._order + 1] = spec.name
-    end
-    M._specs[spec.name] = spec
-    last = spec.name
-    -- A re-declaration that changes the armed-ness-relevant fields is dead on
-    -- arrival: the plugin is already registered, so neither its triggers
-    -- (cmd/event/ft/keys) nor its `init` will re-register/rerun. Compare the
-    -- *outcome* of `enabled` (not the predicate's identity — a re-sourced
-    -- config rebuilds the closure every time), the resolved `lazy`, and the
-    -- trigger sets, and flag a difference loud instead of silently storing an
-    -- enabled-but-never-armed spec.
-    if not fresh and (enabled(old) ~= enabled(spec) or old.lazy ~= spec.lazy) then
-      btv.notify(
-        "btv.plugins["
-          .. spec.name
-          .. "]: re-declared with changed enablement or laziness — "
-          .. "the plugin is already registered and will not re-arm; restart the session "
-          .. "(or drop the earlier declaration) for the change to take effect",
-        4
-      )
-    elseif not fresh then
-      local changed
-      for _, k in ipairs({ "cmd", "event", "ft", "keys" }) do
-        local a, b = old._triggers[k], spec._triggers[k]
-        if #a ~= #b then
-          changed = true
-          break
-        end
-        for i = 1, #a do
-          if a[i] ~= b[i] then
-            changed = true
-            break
-          end
-        end
-        if changed then
-          break
-        end
-      end
-      if changed then
+    local why = BUILT_IN[spec.name]
+    if why and spec.url then
+      -- A plugin that became part of bemtvi: installing it too would load a second,
+      -- older copy over the built-in one. Say so once and leave it out.
+      if not built_in_told[spec.name] then
+        built_in_told[spec.name] = true
         btv.notify(
-          "btv.plugins["
-            .. spec.name
-            .. "]: re-declared with changed triggers — the plugin "
-            .. "is already registered and will not re-arm them; restart the session (or drop "
-            .. "the earlier declaration) for the change to take effect",
-          4
+          "btv.plugins[" .. spec.name .. "]: " .. why .. "; remove it from your plugins",
+          3
         )
       end
-    end
-    if fresh and enabled(spec) then
-      if spec.lazy then
-        arm_lazy(spec)
-      else
-        arm_lazy({ name = spec.name, init = spec.init, _triggers = aslist_triggers() }) -- run init only
-      end
+    else
+      register(spec)
+      last = spec.name
     end
   end
   -- Kick eager activation for anything already installed (no-op for the not-yet-
@@ -2317,11 +2342,6 @@ M._default_recommended = {
     tag = "v1.0.1",
     desc = "Popup of available keybindings as you type (which-key)",
     config = [[ require("bemtvi-keys-helper").setup() ]],
-  },
-  {
-    "bemtvi/bemtvi-help",
-    tag = "v1.0.1",
-    desc = "Vim-style :help, with the plugins' own docs",
   },
   {
     "bemtvi/bemtvi-lspconfig",

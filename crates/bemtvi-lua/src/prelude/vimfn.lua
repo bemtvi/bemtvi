@@ -174,6 +174,7 @@ function btv.pum.visible()
 end
 vim.fn.pumvisible = btv.pum.visible
 
+btv.jumplist = btv.jumplist or {}
 -- `btv.jumplist.get([winnr [, tabnr]])` [alias `vim.fn.getjumplist`]: the window's jumplist as
 -- `{ list, curidx }`. `list` is an array of `{ bufnr, lnum, col, coladd }` dicts
 -- oldest-first (lnum 1-based, col 0-based byte); `curidx` is the navigation
@@ -182,7 +183,6 @@ vim.fn.pumvisible = btv.pum.visible
 -- 1-based window number (default: the current window). `tabnr` is accepted but
 -- only the current tab's windows are mirrored, so an off-tab window yields
 -- `{ {}, 0 }`. Reads the window mirror the server pushes (`btv._wins`).
-btv.jumplist = btv.jumplist or {}
 function btv.jumplist.get(winnr, _tabnr)
   local id
   if winnr == nil or winnr == 0 then

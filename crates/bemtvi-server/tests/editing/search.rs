@@ -1301,6 +1301,39 @@ async fn huge_search_offsets_clamp_without_hanging() {
     assert_eq!(cursor(&rpc).await, (1, 0));
 }
 
+#[tokio::test]
+async fn gn_selects_and_operates_on_the_next_match() {
+    let (rpc, _i) = start(None).await;
+    feed(&rpc, "ifoo bar foo baz foo<Esc>");
+    feed(&rpc, "/foo<CR>gg0");
+    // `cgn` on the match under the cursor, then `.` on the next one.
+    feed(&rpc, "cgnX<Esc>");
+    assert_eq!(lines(&rpc).await, vec!["X bar foo baz foo"]);
+    feed(&rpc, ".");
+    assert_eq!(
+        lines(&rpc).await,
+        vec!["X bar X baz foo"],
+        "`.` repeats on the next match"
+    );
+    // `gn` in Normal mode selects the match; `d` then deletes it.
+    feed(&rpc, "0gn");
+    assert_eq!(mode(&rpc).await, "v");
+    feed(&rpc, "d");
+    assert_eq!(lines(&rpc).await, vec!["X bar X baz "]);
+    // `gN` works backward; with no previous search, `gn` fails loud.
+    feed(&rpc, "Sone two one<Esc>/one<CR>$dgN");
+    assert_eq!(lines(&rpc).await, vec!["one two "]);
+}
+
+#[tokio::test]
+async fn gn_without_a_search_is_an_error() {
+    let (rpc, mut incoming) = start(None).await;
+    feed(&rpc, "iabc<Esc>");
+    let map = redraw_after(&rpc, &mut incoming, "gn").await;
+    assert!(message(&map).contains("E35"), "got {:?}", message(&map));
+    assert_eq!(mode(&rpc).await, "n");
+}
+
 /// A large file whose only `needle` sits on line 40001 (1-based), column 5 — far
 /// enough from either end that a search walks across many rope chunks to reach it.
 fn far_needle_file() -> String {

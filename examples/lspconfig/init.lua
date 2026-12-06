@@ -60,8 +60,7 @@
 --   8. `:lua print(#require("bemtvi-lspconfig").available())`.  →  `407`. And
 --      `:lua print(table.concat(require("bemtvi-lspconfig").for_filetype("lua"), ", "))`
 --      →  every bundled server that serves Lua, this config's override included.
---   9. `:help bemtvi-lspconfig`.  →  the full reference. (Needs the bemtvi-help
---      plugin, declared below, and `:BtvHelptags ALL` once.)
+--   9. `:help bemtvi-lspconfig`.  →  the full reference, from the plugin's `doc/`.
 
 ------------------------------------------------------------------------------
 -- 1. Install the plugin, and enable ONE server.
@@ -73,7 +72,6 @@
 ------------------------------------------------------------------------------
 btv.plugins({
   { "bemtvi/bemtvi-lspconfig" },
-  { "bemtvi/bemtvi-help" }, -- so step 9's `:help bemtvi-lspconfig` works
 })
 
 btv.lsp.enable("lua_ls")

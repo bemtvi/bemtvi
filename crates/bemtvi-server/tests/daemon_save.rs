@@ -272,6 +272,61 @@ async fn write_pushes_edited_bytes_over_the_wire_and_clears_modified_on_ack() {
     );
 }
 
+/// `:[range]w {file}` over the daemon writes only the range's lines, and the buffer keeps
+/// its own name and its clean state when the ack lands.
+#[tokio::test]
+async fn ranged_write_over_the_wire_writes_only_those_lines() {
+    let fake = DaemonFs::with("/virtual/note.txt", "a\nb\nc\n");
+    let (rpc, _incoming) = spawn_with_daemon_fs(fake.clone(), "/virtual/note.txt").await;
+    await_lines(&rpc, &["a", "b", "c"]).await;
+    feed(&rpc, ":2,3w /virtual/part.txt<CR>");
+    await_daemon_content(&fake, "/virtual/part.txt", "b\nc\n").await;
+    assert_eq!(
+        fake.content("/virtual/note.txt").as_deref(),
+        Some("a\nb\nc\n")
+    );
+    let name = exec_lua(&rpc, "return vim.api.nvim_buf_get_name(0)").await;
+    assert_eq!(
+        name.as_str(),
+        Some("/virtual/note.txt"),
+        "the buffer keeps its name"
+    );
+    assert!(!modified(&rpc).await);
+}
+
+/// `:w {file}` over another file that exists on the daemon is refused (`E13`), and
+/// `:w! {file}` overwrites it.
+#[tokio::test]
+async fn daemon_refuses_to_clobber_another_file_without_a_bang() {
+    let fake =
+        DaemonFs::with_files(&[("/virtual/a.txt", "mine\n"), ("/virtual/b.txt", "theirs\n")]);
+    let (rpc, mut incoming) = spawn_with_daemon_fs(fake.clone(), "/virtual/a.txt").await;
+    await_lines(&rpc, &["mine"]).await;
+    feed(&rpc, ":w /virtual/b.txt<CR>");
+    await_message_containing(&mut incoming, "E13").await;
+    assert_eq!(fake.content("/virtual/b.txt").as_deref(), Some("theirs\n"));
+    let name = exec_lua(&rpc, "return vim.api.nvim_buf_get_name(0)").await;
+    assert_eq!(name.as_str(), Some("/virtual/a.txt"));
+    feed(&rpc, ":w! /virtual/b.txt<CR>");
+    await_daemon_content(&fake, "/virtual/b.txt", "mine\n").await;
+}
+
+/// The daemon refuses an unforced write to a read-only file (`E505`), as a local save
+/// does, and the buffer stays modified; `:w!` carries the override over the wire.
+#[tokio::test]
+async fn daemon_refuses_a_read_only_file_without_a_bang() {
+    let fake = DaemonFs::with("/virtual/ro.txt", "x\n");
+    fake.set_readonly("/virtual/ro.txt");
+    let (rpc, mut incoming) = spawn_with_daemon_fs(fake.clone(), "/virtual/ro.txt").await;
+    await_lines(&rpc, &["x"]).await;
+    feed(&rpc, "oMORE<Esc>:w<CR>");
+    await_message_containing(&mut incoming, "E505").await;
+    assert_eq!(fake.content("/virtual/ro.txt").as_deref(), Some("x\n"));
+    assert!(modified(&rpc).await);
+    feed(&rpc, ":w!<CR>");
+    await_daemon_content(&fake, "/virtual/ro.txt", "x\nMORE\n").await;
+}
+
 /// An edit made **while the write is in flight** survives the ack: the buffer stays
 /// `modified`, because what reached the daemon is the *snapshot*, not what the buffer now
 /// holds.

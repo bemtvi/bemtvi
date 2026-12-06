@@ -1999,6 +1999,21 @@ impl Editor {
                 return true;
             }
         }
+        // The enumerated mouse strings and `'switchbuf'`: a value bemtvi wouldn't
+        // understand fails loud rather than being stored and quietly ignored.
+        if let Err(e) = crate::options::check_enumerated(name, value) {
+            self.echo_err(e);
+            return true;
+        }
+        // A status or tab line that doesn't parse is refused here, rather than stored
+        // and its error drawn on the line itself. (A `%{…}` expression can only fail
+        // when it runs, so that error stays a render-time one.)
+        if matches!(name, "statusline" | "tabline") {
+            if let Err(why) = crate::statusline::parse(value) {
+                self.echo_err(format!("E474: Invalid argument: {name}: {why}"));
+                return true;
+            }
+        }
         // The window options likewise: only what they accept, stored canonical.
         let canon;
         let value = match crate::gui_window::check(name, value) {
@@ -3114,6 +3129,15 @@ impl Editor {
     /// and any *focusable* floats (in z-order, appended after); non-focusable
     /// floats are skipped, as neovim does. (`nvim_set_current_win` can still focus
     /// a non-focusable float explicitly — only the `<C-w>` cycle excludes it.)
+    /// `{N}<C-w>w`: focus window `n` (1-based, in layout order); past the last, the
+    /// last one, as in vim.
+    pub(crate) fn focus_window_number(&mut self, n: usize) {
+        let order = self.windows.leaves();
+        if let Some(&id) = order.get(n.saturating_sub(1)).or(order.last()) {
+            self.focus_window(id);
+        }
+    }
+
     pub(crate) fn focus_cycle(&mut self, forward: bool) {
         let mut order = self.windows.leaves();
         order.extend(self.windows.floats.iter().copied().filter(|f| {

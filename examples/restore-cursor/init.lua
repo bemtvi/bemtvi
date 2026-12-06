@@ -17,7 +17,8 @@
 -- this one line is the whole feature:
 vim.o.restorecursor = true
 
--- It's a plain option, so you can flip it from the command line too:
+-- It's a Lua-side setting rather than a `:set` option (`:set restorecursor` is
+-- E518), so flip it from the command line through Lua:
 --     :lua vim.o.restorecursor = false
 --
 -- Under the hood the jump runs through bemtvi's `:normal` command. You can use

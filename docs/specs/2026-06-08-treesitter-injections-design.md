@@ -42,7 +42,7 @@ pattern, and the deepest: it extends the
 further (`injections`, alongside `highlights`/`indents`) and then teaches the
 native engine to *act* on the resolved query — parse injected sub-languages and
 paint them. It closes the gap recorded in
-[known-approximations.md](../known-approximations.md): *"A buffer's root tree
+[known-approximations.md](../../book/src/reference/differences.md): *"A buffer's root tree
 parses; `LanguageTree` child languages / `language_for_range` are not wired, so an
 injected-language query returns only the root tree."*
 
@@ -400,4 +400,4 @@ last so it can double as the directive-vocabulary drift oracle.
   this extends)
 - [In-process treesitter + indentation](2026-06-06-in-process-treesitter-and-indentation-design.md)
 - [The `vim.treesitter` Lua platform](2026-06-07-vim-treesitter-lua-platform.md)
-- [known-approximations.md](../known-approximations.md) — the injection gap this closes
+- [known-approximations.md](../../book/src/reference/differences.md) — the injection gap this closes

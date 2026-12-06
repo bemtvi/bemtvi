@@ -23,9 +23,11 @@
 -- Under the defaults nothing changes: saving `a\nb` writes `a\nb\n`. Turn
 -- `fixendofline` off and the file round-trips byte for byte instead.
 
--- 1. OPT OUT GLOBALLY. These are buffer-local options, so `vim.o` routes the
---    write to the buffer that is current as the config runs. Pair it with an
---    autocmd so every buffer opened later gets the same treatment.
+-- 1. OPT OUT GLOBALLY. These are buffer-local options with a global value:
+--    `vim.o` writes both the buffer that is current as the config runs and the
+--    global value every buffer opened later starts from, so this one line covers
+--    them all. The autocmd after it isn't needed; it shows how a per-buffer rule
+--    (`vim.bo[buf]`) would look, e.g. to opt out for one filetype only.
 vim.o.fixendofline = false
 
 vim.api.nvim_create_autocmd("BufReadPost", {

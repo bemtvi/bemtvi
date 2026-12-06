@@ -280,7 +280,7 @@ impl Editor {
     /// `self.windows` always the active layout means the whole editing machine is
     /// untouched. Acts on whatever layer holds focus (so `gt` in a dock cycles only
     /// that dock's tabs). A no-op for the current tab or an out-of-range index.
-    fn switch_tab(&mut self, target: usize) {
+    pub(crate) fn switch_tab(&mut self, target: usize) {
         let layer = self.focused_layer;
         let (cur, len) = {
             let stack = self.focused_stack();
@@ -605,7 +605,7 @@ impl Editor {
     /// bare `N` → the 1-based tab number. `None` for a malformed or out-of-range
     /// argument. (Shared by the argument forms of `:tabclose`; `:tabmove` has its
     /// own "after tab N" placement rule and parses inline.)
-    fn resolve_tab_arg(&self, arg: &str) -> Option<usize> {
+    pub(crate) fn resolve_tab_arg(&self, arg: &str) -> Option<usize> {
         let arg = arg.trim();
         let stack = self.focused_stack();
         let n = stack.tabs.len();

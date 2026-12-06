@@ -59,7 +59,7 @@ btv.keymap.set("modeless", "<C-e>", "<S-End>", { desc = "Select to the end of th
 --     showing its key. Click Cut and `quick` is gone. Right-click on line 2 instead
 --     and the caret moves there first; click `Duplicate Line` (the row added below)
 --     and line 2 is doubled. A click anywhere else, or `<Esc>`, dismisses the menu.
---     The menu is made of groups (see docs/features/context-menu.md): this adds one,
+--     The menu is made of groups (see book/src/manual/context-menu.md): this adds one,
 --     `lines`, at the end of the list every editable buffer starts from.
 btv.contextmenu.groups.lines = {
   items = { { label = "Duplicate Line", action = btv.modeless.actions.duplicate_line } },

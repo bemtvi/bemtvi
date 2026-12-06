@@ -54,6 +54,14 @@ pub trait HostFs {
     /// daemon-side equivalent) is the implementation's concern.
     fn write_atomic(&self, path: &Path, contents: &[u8]) -> io::Result<()>;
 
+    /// Whether `path` is an existing file its permissions say can't be written (no
+    /// write bit). A save refuses such a file without `!` (vim's `E505`): the atomic
+    /// save replaces the file through its directory, so the file's own mode wouldn't
+    /// stop it. A backend with no permissions (the browser's OPFS) keeps the default.
+    fn is_readonly(&self, _path: &Path) -> bool {
+        false
+    }
+
     /// List `dir`'s immediate entries, unsorted (the caller sorts).
     fn read_dir(&self, dir: &Path) -> io::Result<Vec<DirEntry>>;
 
@@ -121,6 +129,10 @@ impl HostFs for StdHostFs {
 
     fn write_atomic(&self, path: &Path, contents: &[u8]) -> io::Result<()> {
         write_atomic(path, contents)
+    }
+
+    fn is_readonly(&self, path: &Path) -> bool {
+        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().readonly())
     }
 
     fn read_dir(&self, dir: &Path) -> io::Result<Vec<DirEntry>> {

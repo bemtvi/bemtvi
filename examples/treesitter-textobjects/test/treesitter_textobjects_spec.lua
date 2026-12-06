@@ -60,8 +60,7 @@ btv.test.describe("examples/treesitter-textobjects", function()
   btv.test.it("vif takes the function body, vaf the whole function", function(t)
     open(t)
     if not has_grammar(t) then
-      print("skip: no rust treesitter grammar installed")
-      return
+      return t:skip("no rust treesitter grammar installed")
     end
     t:feed("13G")
     t:feed("vif")
@@ -82,7 +81,7 @@ btv.test.describe("examples/treesitter-textobjects", function()
   btv.test.it("a count reaches the enclosing function", function(t)
     open(t)
     if not has_grammar(t) then
-      return
+      return t:skip("no rust treesitter grammar installed")
     end
     t:feed("17G")
     t:feed("f*")
@@ -101,7 +100,7 @@ btv.test.describe("examples/treesitter-textobjects", function()
   btv.test.it("dia deletes one argument", function(t)
     open(t)
     if not has_grammar(t) then
-      return
+      return t:skip("no rust treesitter grammar installed")
     end
     t:feed("36G")
     t:feed("/target<CR>")
@@ -115,7 +114,7 @@ btv.test.describe("examples/treesitter-textobjects", function()
   btv.test.it("vit selects the type and dat deletes it", function(t)
     open(t)
     if not has_grammar(t) then
-      return
+      return t:skip("no rust treesitter grammar installed")
     end
     t:feed("6G")
     t:feed("vit")
@@ -132,7 +131,7 @@ btv.test.describe("examples/treesitter-textobjects", function()
   btv.test.it("vic selects the comment under the cursor", function(t)
     open(t)
     if not has_grammar(t) then
-      return
+      return t:skip("no rust treesitter grammar installed")
     end
     t:feed("10G")
     t:feed("vic")
@@ -146,7 +145,7 @@ btv.test.describe("examples/treesitter-textobjects", function()
   btv.test.it("the custom loop and call objects select", function(t)
     open(t)
     if not has_grammar(t) then
-      return
+      return t:skip("no rust treesitter grammar installed")
     end
     t:feed("27G")
     t:feed("vil")

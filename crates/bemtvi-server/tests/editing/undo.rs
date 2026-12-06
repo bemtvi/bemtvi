@@ -1148,3 +1148,41 @@ async fn undo_of_an_older_branch_lands_at_its_own_change() {
     feed(&rpc, "u");
     assert_eq!(cursor(&rpc).await, (2, 1));
 }
+
+// ----- counts on `u` / `<C-r>` ------------------------------------------------
+
+#[tokio::test]
+async fn a_count_on_u_undoes_that_many_changes() {
+    let (rpc, _i) = start(None).await;
+    feed(&rpc, "iabc<Esc>0xxx");
+    assert_eq!(lines(&rpc).await, vec![""]);
+    feed(&rpc, "2u");
+    assert_eq!(
+        lines(&rpc).await,
+        vec!["bc"],
+        "2u takes back two of the three x"
+    );
+}
+
+#[tokio::test]
+async fn a_count_on_ctrl_r_redoes_that_many_changes() {
+    let (rpc, _i) = start(None).await;
+    feed(&rpc, "iabc<Esc>0xxx3u");
+    assert_eq!(lines(&rpc).await, vec!["abc"]);
+    feed(&rpc, "2<C-r>");
+    assert_eq!(
+        lines(&rpc).await,
+        vec!["c"],
+        "2<C-r> redoes two of the three x"
+    );
+}
+
+#[tokio::test]
+async fn redo_takes_no_argument() {
+    // vim's `:redo` redoes one change and takes no count; an argument fails loud.
+    let (rpc, mut incoming) = start(None).await;
+    feed(&rpc, "iabc<Esc>0xxu");
+    let map = redraw_after(&rpc, &mut incoming, ":redo 3<CR>").await;
+    assert!(message(&map).contains("E488"), "got {:?}", message(&map));
+    assert_eq!(lines(&rpc).await, vec!["bc"], "nothing was redone");
+}

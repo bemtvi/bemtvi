@@ -2028,34 +2028,104 @@ async fn changelist_navigation_animates_the_scroll() {
     );
 }
 
-#[tokio::test]
-async fn page_down_acts_like_ctrl_d() {
-    let path = write_n_lines("pgdn", 100);
+/// The scroll gesture `keys` produces in a fresh 100-line buffer after `setup`, as
+/// `(from_top, to_top, from_cursor, to_cursor)`.
+async fn scroll_of(tag: &str, setup: &str, keys: &str) -> (u64, u64, u64, u64) {
+    let path = write_n_lines(tag, 100);
     let (rpc, mut incoming) = start(Some(path)).await;
-
-    let map = scroll_after(&rpc, &mut incoming, "<PageDown>").await;
-
-    // Identical to <C-d>: viewport height 24 → half page = 12.
-    assert_eq!(scroll_u64(&map, "from_top"), 0);
-    assert_eq!(scroll_u64(&map, "to_top"), 12);
-    assert_eq!(scroll_u64(&map, "from_cursor"), 0);
-    assert_eq!(scroll_u64(&map, "to_cursor"), 12);
+    if !setup.is_empty() {
+        let _ = redraw_after(&rpc, &mut incoming, setup).await;
+    }
+    let map = scroll_after(&rpc, &mut incoming, keys).await;
+    (
+        scroll_u64(&map, "from_top"),
+        scroll_u64(&map, "to_top"),
+        scroll_u64(&map, "from_cursor"),
+        scroll_u64(&map, "to_cursor"),
+    )
 }
 
 #[tokio::test]
-async fn page_up_acts_like_ctrl_u() {
-    let path = write_n_lines("pgup", 100);
-    let (rpc, mut incoming) = start(Some(path)).await;
+async fn page_down_scrolls_a_full_page_like_ctrl_f() {
+    // vim's <PageDown> is <C-f>: a full page (height 24 - 2 = 22), not <C-d>'s half.
+    let pgdn = scroll_of("pgdn", "", "<PageDown>").await;
+    assert_eq!((pgdn.0, pgdn.1), (0, 22), "a full page down");
+    assert_eq!(
+        pgdn,
+        scroll_of("pgdn_cf", "", "<C-f>").await,
+        "identical to <C-f>"
+    );
+}
 
-    // Scroll down a full page first so there's room to scroll back up.
-    let _ = redraw_after(&rpc, &mut incoming, "<C-f>").await; // top 0 -> 22
-    let map = scroll_after(&rpc, &mut incoming, "<PageUp>").await; // top 22 -> 10
+#[tokio::test]
+async fn page_up_scrolls_a_full_page_like_ctrl_b() {
+    // vim's <PageUp> is <C-b>. From a page down, it goes back to the top.
+    let pgup = scroll_of("pgup", "<C-f>", "<PageUp>").await;
+    assert_eq!((pgup.0, pgup.1), (22, 0), "a full page up");
+    assert_eq!(
+        pgup,
+        scroll_of("pgup_cb", "<C-f>", "<C-b>").await,
+        "identical to <C-b>"
+    );
+}
 
-    // Identical to <C-u>: half page = 12.
-    assert_eq!(scroll_u64(&map, "from_top"), 22);
-    assert_eq!(scroll_u64(&map, "to_top"), 10);
-    assert_eq!(scroll_u64(&map, "from_cursor"), 22);
-    assert_eq!(scroll_u64(&map, "to_cursor"), 10);
+/// The window's topline and cursor (both 1-based) after feeding `keys` to a fresh
+/// 100-line buffer. Insert mode draws no scroll animation (the view snaps while you
+/// type), so the Insert-mode keys are compared by where they leave the window.
+async fn view_after(tag: &str, keys: &str) -> (i64, i64) {
+    let path = write_n_lines(tag, 100);
+    let (rpc, _incoming) = start(Some(path)).await;
+    feed(&rpc, keys);
+    let v = exec_lua(
+        &rpc,
+        "local v = btv.win.saveview() return { v.topline, btv.cursor.get()[1] }",
+    )
+    .await;
+    let a = v.as_array().expect("a { topline, line } pair");
+    (a[0].as_i64().unwrap(), a[1].as_i64().unwrap())
+}
+
+#[tokio::test]
+async fn page_down_and_page_up_in_insert_mode_scroll_a_full_page() {
+    // vim's i_<PageDown> / i_<PageUp> scroll a page like <C-f> / <C-b>, without
+    // leaving Insert mode.
+    let pgdn = view_after("pgdn_i", "i<PageDown>").await;
+    assert_eq!(pgdn.0, 23, "a full page down (height 24 - 2)");
+    assert_eq!(
+        pgdn,
+        view_after("pgdn_i_cf", "<C-f>").await,
+        "i_<PageDown> is <C-f>"
+    );
+    let pgup = view_after("pgup_i", "<C-f>i<PageUp>").await;
+    assert_eq!(pgup.0, 1, "a full page back up");
+    assert_eq!(
+        pgup,
+        view_after("pgup_i_cb", "<C-f><C-b>").await,
+        "i_<PageUp> is <C-b>"
+    );
+}
+
+#[tokio::test]
+async fn typing_after_insert_mode_page_down_inserts_at_the_new_cursor() {
+    let path = write_n_lines("pgdn_i_type", 100);
+    let (rpc, _incoming) = start(Some(path)).await;
+    feed(&rpc, "i<PageDown>X");
+    assert_eq!(mode(&rpc).await, "i", "still in Insert mode");
+    let (line, _) = cursor(&rpc).await;
+    let after = lines(&rpc).await;
+    assert!(line >= 23, "the cursor followed the page, at line {line}");
+    assert!(
+        after[line - 1].starts_with('X'),
+        "X lands where the page left the cursor (line {line}), got {:?}",
+        after[line - 1]
+    );
+}
+
+#[tokio::test]
+async fn page_down_in_visual_mode_scrolls_a_full_page() {
+    // The same keys in Visual mode, extending the selection.
+    let pgdn = scroll_of("pgdn_v", "v", "<PageDown>").await;
+    assert_eq!((pgdn.0, pgdn.1), (0, 22), "a full page down in Visual mode");
 }
 
 #[tokio::test]

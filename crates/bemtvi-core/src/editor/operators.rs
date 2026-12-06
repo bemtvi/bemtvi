@@ -411,6 +411,17 @@ impl Editor {
     /// single empty line where the deleted block was, and park the cursor there for
     /// insert. Shared by `apply_operator` and `visual_operate`.
     fn linewise_change(&mut self, lo: usize, hi: usize, first_line: usize) {
+        // Under 'autoindent' (or 'smartindent', which implies it) the reopened line keeps
+        // the first changed line's indent, as vim's `cc` / `S` do.
+        let indent = {
+            let o = self.buffer().options;
+            if o.autoindent || o.smartindent {
+                let text = self.buffer().line(first_line);
+                text[..text.len() - text.trim_start_matches([' ', '\t']).len()].to_string()
+            } else {
+                String::new()
+            }
+        };
         // Did the change consume the whole buffer? If so, `normalize` below leaves
         // exactly one empty line, which *is* the reopened line — adding another
         // would leave a stray blank.
@@ -422,8 +433,13 @@ impl Editor {
             // change keeps the line it reopens (vim writes it as one byte), so leave
             // that state as the insert below would have.
             self.buffer_mut().no_lines = false;
+            if !indent.is_empty() {
+                self.buffer_mut().insert(0, &indent);
+            }
             self.cursor.line = 0;
-            self.cursor.col = 0;
+            self.cursor.col = indent.len();
+            // An indent nothing gets typed after is scrubbed on <Esc> (vim's did_ai).
+            self.ai_open_line = (!indent.is_empty()).then_some(0);
             return;
         }
         // Reopen the empty line at `first_line`. When the block was the buffer's
@@ -433,10 +449,11 @@ impl Editor {
         // surviving last line.
         let target = first_line.min(self.buffer().line_count());
         let at = self.buffer().line_start(target);
-        self.buffer_mut().insert_char(at, '\n');
+        self.buffer_mut().insert(at, &format!("{indent}\n"));
         self.buffer_mut().normalize();
         self.cursor.line = target;
-        self.cursor.col = 0;
+        self.cursor.col = indent.len();
+        self.ai_open_line = (!indent.is_empty()).then_some(target);
     }
 
     pub(crate) fn visual_operate(&mut self, op: char) {
@@ -1074,6 +1091,23 @@ impl Editor {
             return;
         }
         self.push_undo();
+        if c == '\n' {
+            // `r<CR>`: the `count` characters become one line break, and under
+            // 'autoindent' the new line takes this one's indent (vim's `nv_replace`).
+            let indent = if self.buffer().options.autoindent {
+                let line = self.buffer().line(self.cursor.line);
+                line[..line.len() - line.trim_start_matches([' ', '\t']).len()].to_string()
+            } else {
+                String::new()
+            };
+            self.buffer_mut().remove(lo..hi);
+            self.buffer_mut().insert(lo, &format!("\n{indent}"));
+            self.buffer_mut().modified = true;
+            self.cursor.line += 1;
+            self.cursor.col = indent.len();
+            self.clamp_cursor();
+            return;
+        }
         self.buffer_mut().remove(lo..hi);
         let repl: String = std::iter::repeat_n(c, count).collect();
         self.buffer_mut().insert(lo, &repl);
@@ -1611,7 +1645,14 @@ impl Editor {
                 .last()
                 .map(|cmd| (cmd.clone(), RegKind::Char)),
             Some('.') => {
-                (!self.insert_text.is_empty()).then(|| (self.insert_text.clone(), RegKind::Char))
+                // The last finished insert: while inserting, the one before this
+                // session; otherwise this one, unless it typed nothing.
+                let text = if self.mode.is_insert() || self.insert_text.is_empty() {
+                    &self.last_insert_text
+                } else {
+                    &self.insert_text
+                };
+                (!text.is_empty()).then(|| (text.clone(), RegKind::Char))
             }
             Some('+') | Some('*') => None,
             _ => self.registers.get(reg).map(|c| (c.text.clone(), c.kind)),

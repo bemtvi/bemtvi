@@ -84,8 +84,8 @@ async fn an_editor_started_with_no_file_shows_the_intro() {
         row_with(&rows, "modified Vim regex engine").is_some(),
         "{rows:#?}"
     );
-    // `:help` is only advertised when the help plugin provides it.
-    assert!(row_with(&rows, ":help").is_none(), "{rows:#?}");
+    // `:help` is built in, so the intro always offers it.
+    assert!(row_with(&rows, ":help<Enter>").is_some(), "{rows:#?}");
     // The buffer itself is untouched: one empty, unmodified line.
     assert_eq!(lines(&rpc).await, vec![String::new()]);
     assert_eq!(

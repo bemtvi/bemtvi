@@ -641,6 +641,32 @@ async fn cc_and_cnext_navigate_entries() {
 }
 
 #[tokio::test]
+async fn a_leading_count_steps_like_the_argument() {
+    // `:3cc` is `:cc 3` and `:2cnext` is `:cnext 2`: the number is a count, not a line,
+    // so it works from a one-line buffer too.
+    let (rpc, mut incoming) = start().await;
+    let path = write_temp("qf_lead", "txt", "1\n2\n3\n4\n5\n6\n");
+    exec_lua(
+        &rpc,
+        &format!(
+            r#"vim.fn.setqflist({{
+                 {{ filename = [[{path}]], lnum = 1, text = "a" }},
+                 {{ filename = [[{path}]], lnum = 3, text = "b" }},
+                 {{ filename = [[{path}]], lnum = 5, text = "c" }},
+                 {{ filename = [[{path}]], lnum = 6, text = "d" }},
+               }}, " ")"#
+        ),
+    )
+    .await;
+    message_after(&rpc, &mut incoming, ":3cc<CR>").await;
+    assert_eq!(cursor(&rpc).await.0, 5, ":3cc jumps to the third entry");
+    message_after(&rpc, &mut incoming, ":2cprev<CR>").await;
+    assert_eq!(cursor(&rpc).await.0, 1, ":2cprev steps back two");
+    message_after(&rpc, &mut incoming, ":2cnext<CR>").await;
+    assert_eq!(cursor(&rpc).await.0, 5, ":2cnext steps forward two");
+}
+
+#[tokio::test]
 async fn cnext_past_the_end_reports_e553() {
     let (rpc, mut incoming) = start().await;
     let path = write_temp("qf_e553", "txt", "1\n2\n3\n");

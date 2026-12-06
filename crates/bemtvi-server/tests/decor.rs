@@ -825,7 +825,7 @@ async fn line_hl_group_survives_the_mirror_refresh_in_get_extmarks() {
     // mirror from the core store — not just from the same-chunk write-through. The
     // server's `ExtmarkMirror` push dropped `line_hl_group` (only `sign_text` /
     // `line_fill` round-tripped), so a details read in a *later* chunk lost it — which
-    // broke, e.g., bemtvi-help's async code-block token overlay (it reads the code row's
+    // broke, e.g., the help window's async code-block token overlay (it reads the code row's
     // marks a tick after placing them). Set the mark in one chunk, read it in another.
     let dir = temp_dir("decor_line_hl_roundtrip");
     let file = dir.join("a.txt");

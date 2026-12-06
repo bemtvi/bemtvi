@@ -1639,6 +1639,10 @@ impl EditHost {
     /// re-syncs the remote seams ([`resync_after_reconnect`](Self::resync_after_reconnect)) before
     /// settling. The native-only `:reconnect` hint on give-up is echoed by the caller, not here.
     pub fn apply_daemon_phase(&mut self, phase: &str, reconnected: bool) {
+        #[cfg(not(feature = "native"))]
+        {
+            self.daemon_phase = Some(phase.to_string());
+        }
         // `phase` is one of three fixed literals from the supervisor, so the formatted chunk is
         // injection-safe.
         if let Err(e) = self.lua.exec(&format!("btv._set_daemon_status('{phase}')")) {

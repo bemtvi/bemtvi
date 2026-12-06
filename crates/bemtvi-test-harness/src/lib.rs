@@ -1227,6 +1227,7 @@ struct DaemonFsTree {
     files: std::collections::HashMap<PathBuf, Vec<u8>>,
     dirs: std::collections::HashMap<PathBuf, Vec<(bool, String)>>,
     fail_writes: bool,
+    readonly: std::collections::HashSet<PathBuf>,
     hold: Option<Arc<WriteGate>>,
     read_hold: Option<Arc<WriteGate>>,
     dir_hold: Option<Arc<WriteGate>>,
@@ -1435,6 +1436,17 @@ impl DaemonFs {
         self
     }
 
+    /// Mark `path` read-only, as a file with no write permission: the daemon then
+    /// refuses an unforced write to it (`E505`). Chainable.
+    pub fn set_readonly(&self, path: &str) -> &Self {
+        self.inner
+            .lock()
+            .unwrap()
+            .readonly
+            .insert(PathBuf::from(path));
+        self
+    }
+
     /// The bytes currently stored at `path`, as a string — the daemon's view of
     /// what the editor wrote across the wire. `None` if nothing is stored there.
     pub fn content(&self, path: &str) -> Option<String> {
@@ -1448,6 +1460,10 @@ impl DaemonFs {
 }
 
 impl bemtvi_core::HostFs for DaemonFs {
+    fn is_readonly(&self, path: &std::path::Path) -> bool {
+        self.inner.lock().unwrap().readonly.contains(path)
+    }
+
     fn exists(&self, path: &std::path::Path) -> bool {
         let t = self.inner.lock().unwrap();
         t.files.contains_key(path) || t.dirs.contains_key(path)

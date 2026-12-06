@@ -2998,6 +2998,15 @@ impl Editor {
             self.finish_change_marks(false);
         }
 
+        // A key that only adds to a pending command — a count, a `"x` register, an
+        // operator, the `g` of `gj` — moves nothing, so it keeps `curswant` for the
+        // command it leads into. Recomputed here, `j`'s remembered column on a short
+        // line would be lost to a following `1j`, and `gj`'s wanted screen column
+        // under the `'showbreak'` marker to a following `gk`.
+        if !self.pending.is_clean() {
+            self.preserve_desired = true;
+        }
+
         self.settle_after_edit(pre_tick);
 
         // Leaving insert mode (the `<Esc>` that just processed) ends an open signature

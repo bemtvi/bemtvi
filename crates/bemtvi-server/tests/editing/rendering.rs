@@ -880,6 +880,26 @@ async fn displaymotion_keeps_the_screen_column_past_the_showbreak_marker() {
 }
 
 #[tokio::test]
+async fn gj_gk_from_column_zero_round_trip_under_a_linebreak_showbreak() {
+    // The word-wrap example's settings: words broken at 'linebreak', a one-cell
+    // `↪` marker folded into the hanging indent by `briopt=sbr`. `gj` from column
+    // 0 lands on row 2's first text cell, but the column it wants is still screen
+    // column 0, so `gk` returns to column 0, not one cell right of it.
+    let body = format!("{}\nsecond\n", "word ".repeat(60));
+    let (rpc, _incoming) = wrapped("gjsbr", &body).await;
+    feed(
+        &rpc,
+        ":set linebreak breakindent showbreak=↪ breakindentopt=sbr<CR>gg0",
+    );
+    feed(&rpc, "gj");
+    let (line, col) = cursor(&rpc).await;
+    assert_eq!(line, 1, "gj stays on the wrapped line");
+    assert!(col > 0, "gj moved onto row 2");
+    feed(&rpc, "gk");
+    assert_eq!(cursor(&rpc).await, (1, 0), "gk back to screen column 0");
+}
+
+#[tokio::test]
 async fn displaymotion_keeps_counts_and_operators_on_buffer_lines() {
     // A count stays a buffer-line count (so a `relativenumber` jump lands where the
     // gutter says), and an operator keeps `j`/`k` linewise.

@@ -1050,6 +1050,22 @@ async fn vertical_motion_preserves_desired_column() {
 }
 
 #[tokio::test]
+async fn a_count_or_register_prefix_keeps_the_remembered_column() {
+    // The prefix keys move nothing, so the column `j` remembered on the short line
+    // carries through `1` or `"a` into the next vertical move, as in vim.
+    let (rpc, _incoming) = start(None).await;
+    feed(&rpc, "ihello world<Esc>ohi<Esc>ogoodbye world<Esc>");
+    feed(&rpc, "gg8lj");
+    assert_eq!(cursor(&rpc).await, (2, 1));
+    feed(&rpc, "1j");
+    assert_eq!(cursor(&rpc).await, (3, 8), "a count after j");
+    feed(&rpc, "gg08lj");
+    assert_eq!(cursor(&rpc).await, (2, 1));
+    feed(&rpc, "\"aj");
+    assert_eq!(cursor(&rpc).await, (3, 8), "a register after j");
+}
+
+#[tokio::test]
 async fn dollar_sticks_to_end_of_line_through_j() {
     let (rpc, _incoming) = start(None).await;
     feed(&rpc, "ialpha<Esc>");

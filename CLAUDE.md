@@ -41,7 +41,7 @@ A pre-commit hook (`.pre-commit-config.yaml`) runs `cargo fmt --check` + `cargo 
 
 Release notes are written by hand, one file per release, and nothing generates them. A release is a signed tag the maintainer pushes; `.github/workflows/release.yml` does the rest.
 
-1. Bump the version: `[workspace.package]`'s `version` in the root `Cargo.toml`, and `version` in `crates/bemtvi-edithost/Cargo.toml` (outside the workspace, so it's bumped on its own). Any cargo command then updates `Cargo.lock`; refresh the edit-host's lock too (`cargo metadata --manifest-path crates/bemtvi-edithost/Cargo.toml`).
+1. Bump the version: `[workspace.package]`'s `version` in the root `Cargo.toml`, the `version` on each `bemtvi-*` entry in `[workspace.dependencies]` (what the published crates depend on), and `version` in `crates/bemtvi-edithost/Cargo.toml` (outside the workspace, so it's bumped on its own). Any cargo command then updates `Cargo.lock`; refresh the edit-host's lock too (`cargo metadata --manifest-path crates/bemtvi-edithost/Cargo.toml`).
 2. Write `docs/release-notes/vX.Y.Z.md`: a one-line summary ("bemtvi 0.2.0 adds …"), then a section per area (`## Editing`, `## LSP`, `## GUI`, `## Plugins API`, …) with a bullet per change: a bold sentence saying what users get, then why. Name every `btv.*` break under its own `## Breaking changes`. Leave out the site link, the verify-a-download block and the Full Changelog line, which the workflow adds.
 3. Commit both as `chore(release): vX.Y.Z` and push `main`.
 4. Validate: `gh workflow run test.yml --ref main` (fmt, clippy, `cargo test --workspace` and every example's spec, on Linux) and `gh workflow run edge.yml`, which builds every release artifact. Tag only once both are green.

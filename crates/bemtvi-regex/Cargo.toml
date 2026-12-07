@@ -10,7 +10,6 @@ edition.workspace = true
 authors.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-publish = false
 
 [build-dependencies]
 cc.workspace = true

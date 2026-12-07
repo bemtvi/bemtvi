@@ -37,32 +37,36 @@ repository = "https://github.com/bemtvi/bemtvi"
 rust-version = "1.95"
 
 [workspace.dependencies]
-bemtvi-core = { path = "crates/bemtvi-core" }
-bemtvi-rpc = { path = "crates/bemtvi-rpc" }
+# The workspace's own crates: `path` for building here, `version` for crates.io, where
+# a published crate's dependencies resolve. Keep each `version` equal to
+# `[workspace.package]`'s and bump them together on a release. The test harness is
+# never published (only dev-dependencies use it, and those drop it), so it has none.
+bemtvi-core = { path = "crates/bemtvi-core", version = "0.1.0" }
+bemtvi-rpc = { path = "crates/bemtvi-rpc", version = "0.1.0" }
 # bemtvi-server is `default-features = false` so the `native` feature is off by
 # default (the wasm edit-host builds without it); native binaries re-enable it
 # via `features = ["native"]`. (There is no Lua-backend toggle to thread — see
 # the mlua note below; PUC lua54 is baked into the shared mlua dep.)
-bemtvi-server = { path = "crates/bemtvi-server", default-features = false }
-bemtvi-lua = { path = "crates/bemtvi-lua" }
-bemtvi-git = { path = "crates/bemtvi-git" }
-bemtvi-tui = { path = "crates/bemtvi-tui" }
-bemtvi-gui = { path = "crates/bemtvi-gui" }
+bemtvi-server = { path = "crates/bemtvi-server", version = "0.1.0", default-features = false }
+bemtvi-lua = { path = "crates/bemtvi-lua", version = "0.1.0" }
+bemtvi-git = { path = "crates/bemtvi-git", version = "0.1.0" }
+bemtvi-tui = { path = "crates/bemtvi-tui", version = "0.1.0" }
+bemtvi-gui = { path = "crates/bemtvi-gui", version = "0.1.0" }
 # The GUI client with no toolkit (renderer, sessions, the IO thread): `bemtvi-gui` and
 # the mitsuami view build on it.
-bemtvi-gpu = { path = "crates/bemtvi-gpu" }
+bemtvi-gpu = { path = "crates/bemtvi-gpu", version = "0.1.0" }
 # The editor as a mitsuami view an app embeds; `bemtvi-gui`'s window is one.
-bemtvi-mitsuami = { path = "crates/bemtvi-mitsuami" }
-bemtvi-ts = { path = "crates/bemtvi-ts" }
+bemtvi-mitsuami = { path = "crates/bemtvi-mitsuami", version = "0.1.0" }
+bemtvi-ts = { path = "crates/bemtvi-ts", version = "0.1.0" }
 # `default-features = false` so the wasm build (`bemtvi-server --no-default-features`)
 # drops bemtvi-lsp's `native` (tokio + async-lsp); native consumers turn it back on
 # via `bemtvi-server`'s `native` feature → `bemtvi-lsp/native` (feature unification).
-bemtvi-lsp = { path = "crates/bemtvi-lsp", default-features = false }
-bemtvi-view = { path = "crates/bemtvi-view" }
-bemtvi-regex = { path = "crates/bemtvi-regex" }
+bemtvi-lsp = { path = "crates/bemtvi-lsp", version = "0.1.0", default-features = false }
+bemtvi-view = { path = "crates/bemtvi-view", version = "0.1.0" }
+bemtvi-regex = { path = "crates/bemtvi-regex", version = "0.1.0" }
 # The bounded compute sandbox: a second, pure, deadline-bounded Lua VM the
 # synchronous core paths call into (`:s` replacement expressions).
-bemtvi-sandbox = { path = "crates/bemtvi-sandbox" }
+bemtvi-sandbox = { path = "crates/bemtvi-sandbox", version = "0.1.0" }
 # Test-only harness (a single Lua backend, PUC lua54, baked in via mlua).
 bemtvi-test-harness = { path = "crates/bemtvi-test-harness" }
 

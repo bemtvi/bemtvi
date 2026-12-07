@@ -40,6 +40,12 @@ targets = [
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
 
-# `publish = false` crates are bemtvi's own (the edit-host, the test harness,
-# bemtvi-regex). bemtvi-regex's vendored C is listed by gen-licenses.sh.
+# `publish = false` crates are bemtvi's own (the edit-host, the test harness).
 private = { ignore = true }
+
+# bemtvi-regex is published, so it is listed like bemtvi's other crates. Its
+# vendored C (neovim's regexp engines) is Vim-licensed: accepted for this crate
+# alone, not added to the list above. gen-licenses.sh also lists that code with
+# its own LICENSE.txt and where the modified source is, as the Vim license asks.
+[bemtvi-regex]
+accepted = ["Vim"]

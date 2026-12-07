@@ -194,11 +194,29 @@ impl OscCap {
     }
 }
 
+/// A grid dimension as vt100 takes it. Every caller clamps to at least 1 first
+/// (`.max(1)`), so the fallback is never hit; it only keeps a zero from panicking.
+fn nz(n: u16) -> std::num::NonZeroU16 {
+    std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN)
+}
+
+/// The emulator's `(rows, cols)` as plain integers, the unit the projection does
+/// its row and column arithmetic in.
+fn screen_size(screen: &vt100::Screen) -> (u16, u16) {
+    let (rows, cols) = screen.size();
+    (rows.get(), cols.get())
+}
+
 impl TermEmu {
     fn new(rows: u16, cols: u16, scrollback: usize) -> Self {
         let (rows, cols) = (rows.max(1), cols.max(1));
         TermEmu {
-            parser: vt100::Parser::new_with_callbacks(rows, cols, scrollback, TermSink::default()),
+            parser: vt100::Parser::new_with_callbacks(
+                nz(rows),
+                nz(cols),
+                scrollback,
+                TermSink::default(),
+            ),
             last_size: (rows, cols),
             history: Vec::new(),
             history_styles: Vec::new(),
@@ -266,7 +284,7 @@ impl EditHost {
         if emu.last_size == (rows, cols) {
             return false;
         }
-        emu.parser.screen_mut().set_size(rows, cols);
+        emu.parser.screen_mut().set_size(nz(rows), nz(cols));
         emu.last_size = (rows, cols);
         // A reflow can rewrite the scrollback; force a full re-read on the next project.
         emu.last_held = usize::MAX;
@@ -301,7 +319,7 @@ impl EditHost {
         let Some(emu) = self.terminals.get_mut(&buf) else {
             return;
         };
-        let (rows, cols) = emu.parser.screen().size();
+        let (rows, cols) = screen_size(emu.parser.screen());
         // Materialize the scrollback history's colors — a paged read over the retained
         // rows, done once here (never on the live flood path). Mirrors the browse-time
         // `sync_terminal_styles` capture, but unconditional: the buffer is going cold.
@@ -366,7 +384,7 @@ impl EditHost {
         let Some(emu) = self.terminals.get(&buf) else {
             return;
         };
-        let (rows, cols) = emu.parser.screen().size();
+        let (rows, cols) = screen_size(emu.parser.screen());
         let scrollback = emu.scrollback;
         // The full current mirror: scrollback history followed by the live screen.
         let mut all: Vec<String> = emu.history.clone();
@@ -380,7 +398,7 @@ impl EditHost {
         // Re-seed: marker line, then each kept line on its own (`\r\n` so the parser
         // scrolls them exactly as the child's output would have).
         let mut parser =
-            vt100::Parser::new_with_callbacks(rows, cols, scrollback, TermSink::default());
+            vt100::Parser::new_with_callbacks(nz(rows), nz(cols), scrollback, TermSink::default());
         let mut seed: Vec<u8> = marker.into_bytes();
         for line in &all[dropped..] {
             seed.extend_from_slice(b"\r\n");
@@ -418,7 +436,7 @@ impl EditHost {
         let Some(emu) = self.terminals.get_mut(&buf) else {
             return;
         };
-        let (rows, cols) = emu.parser.screen().size();
+        let (rows, cols) = screen_size(emu.parser.screen());
 
         // Re-read the scrollback mirror only when it actually scrolled since the last
         // frame. The length alone can't tell: once the scrollback saturates at the cap
@@ -537,7 +555,7 @@ impl EditHost {
         if emu.history_styles.len() == emu.history.len() {
             return; // already materialized for the current scrollback
         }
-        let (rows, cols) = emu.parser.screen().size();
+        let (rows, cols) = screen_size(emu.parser.screen());
         let held = {
             let screen = emu.parser.screen_mut();
             screen.set_scrollback(usize::MAX);
@@ -572,7 +590,7 @@ impl EditHost {
         // the same span shape.
         if let Some(emu) = self.terminals.get(&buf) {
             let screen = emu.parser.screen();
-            let (rows, cols) = screen.size();
+            let (rows, cols) = screen_size(screen);
             let hist_len = emu.history.len();
             let out = numbers
                 .iter()

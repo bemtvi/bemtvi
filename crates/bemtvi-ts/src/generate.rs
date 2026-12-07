@@ -129,6 +129,10 @@ pub(crate) fn generate(grammar_root: &Path, root: &Path) -> Result<()> {
         std::fs::write(&json_path, json)
             .with_context(|| format!("write {}", json_path.display()))?;
     }
+    // Lint about the grammar (unnecessary conflicts, unary choices, ...) that
+    // tree-sitter's CLI prints as warnings; generation succeeds regardless, and
+    // `:TSInstall` builds a grammar for use, not authoring, so they're not shown.
+    let mut diagnostics = Vec::new();
     tree_sitter_generate::generate_parser_in_directory(
         grammar_root,
         None::<PathBuf>,
@@ -138,6 +142,7 @@ pub(crate) fn generate(grammar_root: &Path, root: &Path) -> Result<()> {
         None,
         true,
         tree_sitter_generate::OptLevel::default(),
+        &mut diagnostics,
     )
     .map_err(|e| anyhow::anyhow!("generate a parser from {}: {e}", json_path.display()))?;
     if !src_dir.join("parser.c").exists() {

@@ -445,9 +445,29 @@ fn reset_worktree_to_tree(repo: &gix::Repository, tree_id: gix::ObjectId) -> Res
     )
     .map_err(|e| egit("checkout worktree", e))?;
 
-    // Persist the new index so `status`/`diff` see a clean tree afterwards.
+    // Persist the new index so `status`/`diff` see a clean tree afterwards, with
+    // the file mode `core.sharedRepository` asks for. gix keeps its own copy of that
+    // policy private, so read the key the way gix does (the last value in a plain
+    // `[core]` section; a bare key means `true`, absent means umask) and leave the
+    // parsing to gix. A value gix rejects is an error, not a silent umask.
+    let snapshot = repo.config_snapshot();
+    let shared_value = snapshot
+        .plumbing()
+        .sections_by_name("core")
+        .and_then(|sections| {
+            sections
+                .filter(|s| s.header().subsection_name().is_none())
+                .filter_map(|s| s.value_implicit("sharedRepository"))
+                .last()
+        });
+    let shared = match shared_value {
+        None => Default::default(), // umask
+        Some(value) => gix::config::tree::Core::SHARED_REPOSITORY
+            .try_into_shared_repository(value)
+            .map_err(|e| egit("core.sharedRepository", e))?,
+    };
     new_index
-        .write(Default::default())
+        .write(Default::default(), shared)
         .map_err(|e| egit("write index", e))?;
     Ok(())
 }
@@ -1568,7 +1588,16 @@ fn clone_at(
 ) -> Result<gix::Repository, GitError> {
     use gix::remote::fetch::Shallow;
 
-    let mut prep = gix::prepare_clone(url, dir).map_err(|e| egit("prepare clone", e))?;
+    // A clone keeps the full `+refs/heads/*:refs/remotes/origin/*` refspec, shallow or
+    // not. gix (since 0.91, matching `git clone --depth`) otherwise gives a shallow clone
+    // of one branch or tag a refspec for that ref alone, and every later fetch asks for
+    // it only — so a plugin cloned at `tag = "v1"` could never reach `v2`, nor deepen to
+    // an older pinned commit on another branch. Configuring the remote at all is what
+    // turns gix's single-branch shortcut off; it has added the wildcard refspec for the
+    // remote by the time this runs, so the remote itself is left as it is.
+    let mut prep = gix::prepare_clone(url, dir)
+        .map_err(|e| egit("prepare clone", e))?
+        .configure_remote(|remote| Ok(remote));
     if let Some(nz) = depth.and_then(NonZeroU32::new) {
         prep = prep.with_shallow(Shallow::DepthAtRemote(nz));
     }

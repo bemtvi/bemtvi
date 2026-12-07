@@ -319,7 +319,7 @@ impl ShadaStore for RedbFileStore {
             .create(true)
             .truncate(false)
             .open(&my_path)?;
-        let backend = Arc::new(FileBackend::new(file).map_err(std::io::Error::other)?);
+        let backend = Arc::new(FileBackend::new(file));
         let db = Database::builder()
             .create_with_backend(SharedFileBackend(backend.clone()))
             .map_err(std::io::Error::other)?;
@@ -480,27 +480,27 @@ impl StorageBackend for SharedFileBackend {
         self.0.query_lock_range(start, end)
     }
 
-    fn len(&self) -> std::io::Result<u64> {
+    fn len(&self) -> Result<u64, BackendError> {
         self.0.len()
     }
 
-    fn read(&self, offset: u64, out: &mut [u8]) -> std::io::Result<()> {
+    fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), BackendError> {
         self.0.read(offset, out)
     }
 
-    fn set_len(&self, len: u64) -> std::io::Result<()> {
+    fn set_len(&self, len: u64) -> Result<(), BackendError> {
         self.0.set_len(len)
     }
 
-    fn sync_data(&self) -> std::io::Result<()> {
+    fn sync_data(&self) -> Result<(), BackendError> {
         self.0.sync_data()
     }
 
-    fn write(&self, offset: u64, data: &[u8]) -> std::io::Result<()> {
+    fn write(&self, offset: u64, data: &[u8]) -> Result<(), BackendError> {
         self.0.write(offset, data)
     }
 
-    fn close(&self) -> std::io::Result<()> {
+    fn close(&self) -> Result<(), BackendError> {
         self.0.close()
     }
 }

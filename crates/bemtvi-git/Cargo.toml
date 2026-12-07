@@ -11,14 +11,15 @@ rust-version.workspace = true
 [dependencies]
 # gix feature set (default-features off, so we opt in explicitly): `sha1` is
 # mandatory — git's object hashing; without it gix-hash's `Kind` enum has no
-# variants and won't compile. `max-performance-safe` gets the pure-Rust parallel +
-# fast-zlib backends (no unsafe/C). Read verbs need `status`/`dirwalk`/`blob-diff`/
+# variants and won't compile. `max-performance` gets parallel pack
+# work and the pack caches (pure Rust since gix 0.91, which folded the old
+# `max-performance-safe` into it). Read verbs need `status`/`dirwalk`/`blob-diff`/
 # `revision`; `blame` is `btv.git.blame`; Phase-2 clone/fetch/pull need `blocking-network-client` + a
 # bundled-TLS http transport (rust-tls, no system OpenSSL); checkout needs
 # `worktree-mutation`.
 gix = { workspace = true, features = [
     "sha1",
-    "max-performance-safe",
+    "max-performance",
     "blocking-network-client",
     "blocking-http-transport-reqwest-rust-tls",
     "status",
@@ -31,7 +32,7 @@ gix = { workspace = true, features = [
 # gix sub-crates for the hand-rolled `reset --hard` (checkout / ff-pull worktree
 # update): build a fresh index from the target tree, then write it over the worktree.
 # gix has no high-level reset, and its internal `gix_worktree_state::checkout` isn't
-# re-exported — so we call it directly, at the exact versions gix 0.86 uses.
+# re-exported — so we call it directly, at the versions gix itself uses (one copy each in the lock).
 gix-index.workspace = true
 gix-worktree-state.workspace = true
 # The typed GitJob / GitValue / GitError this executor runs (wasm-safe plain data,

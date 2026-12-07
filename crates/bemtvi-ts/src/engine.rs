@@ -2423,7 +2423,7 @@ impl Engine {
         let mut cursor = QueryCursor::new();
         let mut caps = cursor.captures(query, root, node_text_provider(rope));
         while let Some((m, idx)) = caps.next() {
-            let cap = m.captures[*idx];
+            let cap = m.captures()[*idx];
             // `@fold` defines the foldable nodes; any other capture (a predicate
             // helper) is ignored.
             if names[cap.index as usize] != "fold" {
@@ -2484,7 +2484,7 @@ impl Engine {
             // match's `capture` nodes rather than treating each as its own range.
             let mut lo = usize::MAX;
             let mut hi = 0usize;
-            for cap in m.captures {
+            for cap in m.captures() {
                 if names[cap.index as usize] != capture {
                     continue;
                 }
@@ -2628,12 +2628,12 @@ impl Engine {
         while let Some(m) = matches.next() {
             // Counted in captures, not matches: one quantified capture (`(_)* @c`) can
             // hold every node in the file in a single match.
-            captured += m.captures.len();
+            captured += m.captures().len();
             if captured > MAX_QUERY_CAPTURES {
                 return Err(QueryError::TooManyCaptures(MAX_QUERY_CAPTURES));
             }
             let captures = m
-                .captures
+                .captures()
                 .iter()
                 .map(|cap| {
                     let (start, end) = (cap.node.start_position(), cap.node.end_position());
@@ -2708,7 +2708,7 @@ fn build_indent_maps(query: &Query, root: &Node, rope: &Rope, line: usize) -> In
     cursor.set_byte_range(0..end_byte);
     let mut caps = cursor.captures(query, *root, node_text_provider(rope));
     while let Some((m, idx)) = caps.next() {
-        let cap = m.captures[*idx];
+        let cap = m.captures()[*idx];
         let name = names[cap.index as usize];
         if name.starts_with('_') {
             continue; // internal/predicate capture, not an indent role
@@ -3050,7 +3050,7 @@ fn match_satisfies_lua_predicates(query: &Query, m: &QueryMatch, shadow: &Rope) 
         // Apply to every node this capture matched in the match; like the standard
         // `#match?`, all must satisfy. A capture absent from the match is vacuously
         // satisfied (nothing to test).
-        for c in m.captures.iter().filter(|c| c.index == *cap_id) {
+        for c in m.captures().iter().filter(|c| c.index == *cap_id) {
             let text = node_bytes(shadow, c.node.byte_range());
             if crate::lua_pattern::lua_match(&text, pat.as_bytes()) == negate {
                 return false;
@@ -3378,7 +3378,7 @@ fn extract_spans(
             node_text_provider(shadow),
         );
         while let Some((m, idx)) = caps.next() {
-            let cap = m.captures[*idx];
+            let cap = m.captures()[*idx];
             let name = names[cap.index as usize];
             if name.starts_with('_') || is_metadata_capture(name) {
                 // `_`-prefixed captures are internal/predicate; `spell` / `nospell`
@@ -3678,7 +3678,7 @@ fn collect_injection_regions_in(
         // Every captured node, content or not — the text this match's result depends
         // on, and therefore the span an edit invalidates it through.
         let mut extent: Option<Range<usize>> = None;
-        for cap in m.captures {
+        for cap in m.captures() {
             let (cs, ce) = (cap.node.start_byte(), cap.node.end_byte());
             extent = Some(match extent {
                 Some(e) => e.start.min(cs)..e.end.max(ce),

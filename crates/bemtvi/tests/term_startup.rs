@@ -126,7 +126,11 @@ impl FakeTerminal {
             Arc::new(Mutex::new(pair.master.take_writer().expect("writer")));
         let answers = writer.clone();
 
-        let screen = Arc::new(Mutex::new(vt100::Parser::new(24, 80, 0)));
+        let screen = Arc::new(Mutex::new(vt100::Parser::new(
+            vt100::Parser::DEFAULT_ROWS,
+            vt100::Parser::DEFAULT_COLS,
+            0,
+        )));
         let sink = screen.clone();
         let late_queries = Arc::new(Mutex::new(Vec::new()));
         let late_sink = late_queries.clone();

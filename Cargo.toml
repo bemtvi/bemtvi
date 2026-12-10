@@ -96,7 +96,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 # `metric_lines_lf` on top of the defaults: the editor counts rows by `\n` alone
 # (`bemtvi_core::buffer::LINE_TYPE`), while the LSP shadow keeps the default
 # `metric_lines_lf_cr`, the protocol's line ends.
-ropey = { version = "=2.0.0-beta.1", features = ["metric_lines_lf"] }
+ropey = { package = "bemtvi-ropey", version = "=2.0.0-beta.2", features = ["metric_lines_lf"] }
 # Fuzzy matcher (nucleo-class) shared by every static-source widget consumer —
 # completion, `btv.ui.select`, and static pickers. The matcher-only sub-crate:
 # pure Rust, no async/IO, so it lives inside the synchronous `bemtvi-core`. Pure

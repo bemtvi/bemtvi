@@ -53,13 +53,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bemtvi-regex",
+ "bemtvi-ropey",
  "encoding_rs",
  "getrandom 0.4.3",
  "globset",
  "nucleo-matcher",
  "pulldown-cmark",
  "regex",
- "ropey",
  "serde",
  "unicode-segmentation",
  "unicode-width",
@@ -72,9 +72,9 @@ dependencies = [
  "bemtvi-core",
  "bemtvi-lsp",
  "bemtvi-lua",
+ "bemtvi-ropey",
  "bemtvi-server",
  "rmpv",
- "ropey",
  "serde_json",
 ]
 
@@ -83,8 +83,8 @@ name = "bemtvi-lsp"
 version = "0.1.0"
 dependencies = [
  "bemtvi-core",
+ "bemtvi-ropey",
  "lsp-types",
- "ropey",
  "serde",
  "serde_json",
 ]
@@ -122,6 +122,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bemtvi-ropey"
+version = "2.0.0-beta.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f45d7f54b4a39ea0994d5069e8048612ba53762a0de16daeacc1b3f2a804907c"
+dependencies = [
+ "str_indices",
+]
+
+[[package]]
 name = "bemtvi-sandbox"
 version = "0.1.0"
 dependencies = [
@@ -151,9 +160,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bemtvi-core",
+ "bemtvi-ropey",
  "flate2",
  "libloading",
- "ropey",
  "rquickjs",
  "serde_json",
  "sha2",
@@ -999,15 +1008,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a4e1d4b9b938a26d2996af33229f0ca0956c652c1375067f0b45291c1df8417"
 dependencies = [
  "rmp",
-]
-
-[[package]]
-name = "ropey"
-version = "2.0.0-beta.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4045a00dc327d084a2bbf126976e14125b54f23bd30511d45b842eba76c52d74"
-dependencies = [
- "str_indices",
 ]
 
 [[package]]

@@ -37,6 +37,13 @@ enum Heard {
         node: u64,
         user: String,
     },
+    Answered {
+        request: u64,
+        user: String,
+        outcome: MimiRequestOutcome,
+        result: Option<serde_json::Value>,
+        message: Option<String>,
+    },
 }
 
 thread_local! {
@@ -68,6 +75,25 @@ unsafe extern "C" fn on_event(event: *const MimiEventDataBaseHeader, _user: *mut
                 Heard::Exited {
                     node: e.node.0,
                     user: c_text(e.nodeUserData as *const c_char),
+                }
+            }
+            MIMI_TYPE_EVENT_DATA_EDITOR_LUA_ANSWERED_BTV => {
+                let e = &*(event as *const MimiEventDataEditorLuaAnsweredBTV);
+                // The core reads an answer's header from any event, as a binding does.
+                let mut header: MimiEventDataRequestHeader = std::mem::zeroed();
+                assert_eq!(mimiGetEventRequest(event, &mut header), MIMI_SUCCESS);
+                assert_eq!(
+                    (header.request, header.userData, header.outcome),
+                    (e.request, e.userData, e.outcome)
+                );
+                let optional = |text: *const c_char| (!text.is_null()).then(|| c_text(text));
+                Heard::Answered {
+                    request: e.request.0,
+                    user: c_text(e.userData as *const c_char),
+                    outcome: e.outcome,
+                    result: optional(e.resultJson)
+                        .map(|json| serde_json::from_str(&json).expect("the result is JSON")),
+                    message: optional(e.message),
                 }
             }
             MIMI_TYPE_EVENT_DATA_NODE_DESTROYED => {
@@ -479,6 +505,7 @@ async fn destroying_the_node_stops_the_editor(app: TestApp) {
             Heard::Message { node, .. }
             | Heard::Exited { node, .. }
             | Heard::Destroyed { node, .. } => *node == editor.0,
+            Heard::Answered { .. } => false,
         })
         .collect();
     assert_eq!(
@@ -584,6 +611,239 @@ async fn refuses_what_it_cant_take(app: TestApp) {
         MIMI_ERROR_FUNCTION_UNSUPPORTED
     );
     assert_eq!(last_id(), "MIMI-CreateEditorBTV-not-enabled");
+}
+
+/// `mimiExecuteEditorLuaBTV(editor, code, args)`, its `userData` the string `user`:
+/// the request's handle, or the call's result if it failed.
+fn execute(
+    editor: MimiNode,
+    code: &str,
+    args: Option<&str>,
+    user: &'static CStr,
+) -> std::result::Result<MimiRequest, MimiResult> {
+    let code = CString::new(code).unwrap();
+    let args = args.map(|a| CString::new(a).unwrap());
+    let mut request = MimiRequest(0);
+    let result = unsafe {
+        mimiExecuteEditorLuaBTV(
+            editor,
+            code.as_ptr(),
+            args.as_ref().map_or(std::ptr::null(), |a| a.as_ptr()),
+            user.as_ptr() as *mut c_void,
+            &mut request,
+        )
+    };
+    if result == MIMI_SUCCESS {
+        assert_ne!(request, MimiRequest(0), "a request has a handle");
+        Ok(request)
+    } else {
+        assert_eq!(request, MimiRequest(0), "a refused call makes no request");
+        Err(result)
+    }
+}
+
+/// The answers to `request`.
+fn answers(request: MimiRequest) -> Vec<Heard> {
+    heard()
+        .into_iter()
+        .filter(|h| matches!(h, Heard::Answered { request: r, .. } if *r == request.0))
+        .collect()
+}
+
+async fn answer(app: &TestApp, request: MimiRequest) -> Heard {
+    until(app, "the answer", || !answers(request).is_empty()).await;
+    answers(request).remove(0)
+}
+
+/// Lua runs in the editor with the JSON arguments as its `...`, and its value comes
+/// back as JSON in the request's one answer, with the request's `userData`.
+#[mitsuami_test::test]
+async fn executes_lua_and_answers_with_its_value(app: TestApp) {
+    let instance = Instance::attach(app.ui(), true);
+    let editor = create(&instance, &info(c"lua"));
+    app.mount(move || Adopt(editor));
+    app.settle().await;
+
+    let request = execute(
+        editor,
+        "local t, n, s, none = ...; return { sum = t.x + n, list = { t.x, n }, s = s .. '!', none = none == nil }",
+        Some(r#"[{"x": 2}, 3, "olá", null]"#),
+        c"sum",
+    )
+    .unwrap();
+    // Never inside the call.
+    assert!(answers(request).is_empty());
+    assert_eq!(
+        answer(&app, request).await,
+        Heard::Answered {
+            request: request.0,
+            user: "sum".into(),
+            outcome: MIMI_REQUEST_OUTCOME_COMPLETED,
+            result: Some(
+                serde_json::json!({ "sum": 5, "list": [2, 3], "s": "olá!", "none": true })
+            ),
+            message: None,
+        }
+    );
+    // A chunk that returns a promise is answered with what it settles to, ticks later.
+    let later = execute(
+        editor,
+        "return btv.promise.new(function(resolve) btv.timer(function() resolve('later') end, 20) end)",
+        None,
+        c"later",
+    )
+    .unwrap();
+    let Heard::Answered {
+        outcome, result, ..
+    } = answer(&app, later).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (outcome, result),
+        (
+            MIMI_REQUEST_OUTCOME_COMPLETED,
+            Some(serde_json::json!("later"))
+        )
+    );
+    // The chunk is the editor's: it edits the buffer the app's commands see, and its
+    // answer waits for the edit to land.
+    let edit = execute(
+        editor,
+        "return btv.buf.set_lines(0, 0, -1, false, { 'from lua' })",
+        None,
+        c"edit",
+    )
+    .unwrap();
+    let Heard::Answered {
+        outcome, result, ..
+    } = answer(&app, edit).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (outcome, result),
+        (
+            MIMI_REQUEST_OUTCOME_COMPLETED,
+            Some(serde_json::Value::Null)
+        )
+    );
+    assert_eq!(lines(&app, editor).await, serde_json::json!(["from lua"]));
+
+    // What the chunk raises is the answer's message, the request FAILED.
+    let raised = execute(editor, "error('boom')", Some("[]"), c"raised").unwrap();
+    let Heard::Answered {
+        outcome,
+        result,
+        message,
+        user,
+        ..
+    } = answer(&app, raised).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (outcome, result, user.as_str()),
+        (MIMI_REQUEST_OUTCOME_FAILED, None, "raised")
+    );
+    assert!(
+        message.as_deref().unwrap_or_default().contains("boom"),
+        "{message:?}"
+    );
+
+    // One answer each, and a request that has answered can't be cancelled.
+    for _ in 0..5 {
+        app.settle().await;
+    }
+    assert_eq!(answers(request).len(), 1);
+    assert_eq!(mimiCancelRequest(request), MIMI_ERROR_HANDLE_INVALID);
+}
+
+/// A request the app cancels, or whose editor goes first, is answered `CANCELLED`, and
+/// only so.
+#[mitsuami_test::test]
+async fn a_request_ends_with_the_app_or_the_editor(app: TestApp) {
+    let instance = Instance::attach(app.ui(), true);
+    let editor = create(&instance, &info(c"cancel"));
+    let doomed = create(&instance, &info(c"doomed"));
+    app.mount(move || {
+        mitsuami::prelude::Column::new()
+            .child(Adopt(editor))
+            .child(Adopt(doomed))
+    });
+    app.settle().await;
+
+    let cancelled = execute(editor, "return 1", None, c"by the app").unwrap();
+    assert_eq!(mimiCancelRequest(cancelled), MIMI_SUCCESS);
+    let gone = execute(doomed, "return 1", None, c"by the node").unwrap();
+    assert_eq!(mimiDestroyNode(doomed), MIMI_SUCCESS);
+    for request in [cancelled, gone] {
+        let Heard::Answered {
+            outcome,
+            result,
+            message,
+            ..
+        } = answer(&app, request).await
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            (outcome, result, message),
+            (MIMI_REQUEST_OUTCOME_CANCELLED, None, None)
+        );
+    }
+    for _ in 0..5 {
+        app.settle().await;
+    }
+    assert_eq!((answers(cancelled).len(), answers(gone).len()), (1, 1));
+    // The editor whose request was cancelled still answers the next.
+    let next = execute(editor, "return 'still here'", None, c"next").unwrap();
+    let Heard::Answered { result, .. } = answer(&app, next).await else {
+        unreachable!()
+    };
+    assert_eq!(result, Some(serde_json::json!("still here")));
+}
+
+/// Lua the app can get wrong is refused before anything runs.
+#[mitsuami_test::test]
+async fn refuses_lua_it_cant_take(app: TestApp) {
+    let instance = Instance::attach(app.ui(), true);
+    let editor = create(&instance, &info(c"refusing"));
+    app.mount(move || Adopt(editor));
+    app.settle().await;
+
+    let refused = |code: &str, args: Option<&str>, id: &str| {
+        assert_eq!(
+            execute(editor, code, args, c"x"),
+            Err(MIMI_ERROR_VALIDATION_FAILURE)
+        );
+        assert_eq!(last_id(), id);
+    };
+    refused(" ", None, "MIMI-ExecuteEditorLuaBTV-code-empty");
+    refused(
+        "return 1",
+        Some("[1,"),
+        "MIMI-ExecuteEditorLuaBTV-argsJson-json",
+    );
+    refused(
+        "return 1",
+        Some(r#"{"a": 1}"#),
+        "MIMI-ExecuteEditorLuaBTV-argsJson-array",
+    );
+    for _ in 0..5 {
+        app.settle().await;
+    }
+    assert!(
+        !heard().iter().any(|h| matches!(h, Heard::Answered { .. })),
+        "a refused call is never answered"
+    );
+
+    assert_eq!(mimiQuitEditorBTV(editor), MIMI_SUCCESS);
+    until(&app, "the exit", || exits(editor) == 1).await;
+    assert_eq!(
+        execute(editor, "return 1", None, c"x"),
+        Err(MIMI_ERROR_EDITOR_EXITED_BTV)
+    );
 }
 
 mitsuami_test::main!();

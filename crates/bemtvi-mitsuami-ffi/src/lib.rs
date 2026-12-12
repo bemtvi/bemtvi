@@ -31,8 +31,9 @@ use mitsuami::core::{View, WidgetKind};
 use mitsuami::reactive::{on_cleanup, Owner};
 use mitsuami_ffi::extend::{self, Error, Extension, Result};
 use mitsuami_ffi::{
-    MimiFlags64, MimiInstance, MimiNode, MimiResult, MimiStructureType,
-    MIMI_ERROR_INITIALIZATION_FAILED,
+    MimiFlags64, MimiInstance, MimiNode, MimiRequest, MimiRequestOutcome, MimiResult,
+    MimiStructureType, MIMI_ERROR_INITIALIZATION_FAILED, MIMI_REQUEST_OUTCOME_COMPLETED,
+    MIMI_REQUEST_OUTCOME_FAILED,
 };
 
 /// The extension, as the library lists it.
@@ -47,6 +48,7 @@ pub static EXTENSION: Extension = Extension {
         mitsuami_ffi::function!(mimiOpenEditorFileBTV),
         mitsuami_ffi::function!(mimiRequestEditorQuitBTV),
         mitsuami_ffi::function!(mimiQuitEditorBTV),
+        mitsuami_ffi::function!(mimiExecuteEditorLuaBTV),
     ],
     kinds: &[],
 };
@@ -54,6 +56,7 @@ pub static EXTENSION: Extension = Extension {
 pub const MIMI_TYPE_EDITOR_CREATE_INFO_BTV: MimiStructureType = 1000010001;
 pub const MIMI_TYPE_EVENT_DATA_EDITOR_MESSAGE_RECEIVED_BTV: MimiStructureType = 1000010101;
 pub const MIMI_TYPE_EVENT_DATA_EDITOR_EXITED_BTV: MimiStructureType = 1000010102;
+pub const MIMI_TYPE_EVENT_DATA_EDITOR_LUA_ANSWERED_BTV: MimiStructureType = 1000010200;
 
 /// The editor has quit (`:qa`, or its server went away): its node is still there, for
 /// the app to destroy, but there's no editor behind it to drive.
@@ -153,6 +156,28 @@ pub struct MimiEventDataEditorExitedBTV {
     pub nodeUserData: *mut c_void,
 }
 
+/// `mimiExecuteEditorLuaBTV`'s answer, which always comes, once: `COMPLETED` with the
+/// chunk's value, `FAILED` with what it raised (or why the editor couldn't answer: it
+/// quit meanwhile), or `CANCELLED` if the app cancelled it, the editor's node was
+/// destroyed or the instance ended first.
+#[repr(C)]
+pub struct MimiEventDataEditorLuaAnsweredBTV {
+    pub r#type: MimiStructureType,
+    pub next: *const c_void,
+    pub request: MimiRequest,
+    pub userData: *mut c_void,
+    pub outcome: MimiRequestOutcome,
+    /// `COMPLETED`: the chunk's value as JSON, as `payloadJson` is written; `null` when
+    /// it returned nothing. Otherwise NULL.
+    ///
+    /// @optional
+    pub resultJson: *const c_char,
+    /// `FAILED`: why: what the chunk raised, or that the editor quit. Otherwise NULL.
+    ///
+    /// @optional
+    pub message: *const c_char,
+}
+
 thread_local! {
     /// The editors, by node, while their node lives.
     static EDITORS: RefCell<HashMap<u64, EditorHandle>> = RefCell::new(HashMap::new());
@@ -164,7 +189,12 @@ fn alive(node: u64) -> bool {
 
 /// The editor `node` is, still running.
 fn editor(node: MimiNode) -> Result<EditorHandle> {
-    extend::node(node)?;
+    editor_on(node).map(|(_, handle)| handle)
+}
+
+/// The editor `node` is, still running, with its `Ui`.
+fn editor_on(node: MimiNode) -> Result<(mitsuami::core::Ui, EditorHandle)> {
+    let (ui, _) = extend::node(node)?;
     let handle = EDITORS
         .with(|e| e.borrow().get(&node.0).cloned())
         .ok_or_else(|| Error::of("editor", "kind", format!("node {} isn't an editor", node.0)))?;
@@ -175,7 +205,7 @@ fn editor(node: MimiNode) -> Result<EditorHandle> {
             "the editor has quit",
         ));
     }
-    Ok(handle)
+    Ok((ui, handle))
 }
 
 /// The editor's handle, for the tests: they check its threads end with its node.
@@ -488,6 +518,135 @@ pub extern "C" fn mimiQuitEditorBTV(editor: MimiNode) -> MimiResult {
                 .map_err(|e| extend::internal(format!("{e:#}")))
         },
     )
+}
+
+/// Runs the Lua chunk `code` in the editor, with the values of the JSON array
+/// `argsJson` as its `...` (NULL or empty: none), and answers with what it returns as
+/// JSON: `MIMI_TYPE_EVENT_DATA_EDITOR_LUA_ANSWERED_BTV`, carrying `userData`. A request:
+/// `*request`, if given, is its handle, which `mimiCancelRequest` takes; the answer
+/// comes once, never inside this call, and is `CANCELLED` if the editor's node goes
+/// first.
+///
+/// ```lua
+/// local first, last = ...  -- argsJson [0, 10]
+/// return btv.buf.lines(0, first, last)
+/// ```
+///
+/// # Safety
+/// `code` is a NUL-terminated string; `argsJson` is null or one; `request` is null or
+/// valid for a write.
+///
+/// @errors node EDITOR_EXITED_BTV
+/// @answer MIMI_TYPE_EVENT_DATA_EDITOR_LUA_ANSWERED_BTV
+/// @param editor made=mimiCreateEditorBTV.editor
+/// @param argsJson optional
+/// @param request optional
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mimiExecuteEditorLuaBTV(
+    editor: MimiNode,
+    code: *const c_char,
+    argsJson: *const c_char,
+    userData: *mut c_void,
+    request: *mut MimiRequest,
+) -> MimiResult {
+    extend::extension_api(
+        &EXTENSION,
+        "mimiExecuteEditorLuaBTV",
+        &[("editor", editor.0)],
+        || {
+            let code = unsafe { extend::text(code, "code")? };
+            if code.trim().is_empty() {
+                return Err(Error::of("code", "empty", "code is empty"));
+            }
+            let args = unsafe { extend::text(argsJson, "argsJson")? };
+            let args = if args.trim().is_empty() {
+                Vec::new()
+            } else {
+                match serde_json::from_str::<serde_json::Value>(&args) {
+                    Ok(serde_json::Value::Array(items)) => items.iter().map(from_json).collect(),
+                    Ok(_) => {
+                        return Err(Error::of(
+                            "argsJson",
+                            "array",
+                            "argsJson isn't a JSON array",
+                        ));
+                    }
+                    Err(e) => {
+                        return Err(Error::of(
+                            "argsJson",
+                            "json",
+                            format!("argsJson isn't JSON: {e}"),
+                        ));
+                    }
+                }
+            };
+            let (ui, handle) = editor_on(editor)?;
+            let running = handle.exec_lua_with(&code, args);
+            extend::request(
+                &ui,
+                userData,
+                unsafe { request.as_mut() },
+                Some(editor),
+                running,
+                |mut answered, value| {
+                    let (result, message) = match value {
+                        Some(Ok(value)) => (Some(c_text(&to_json(&value).to_string())), None),
+                        Some(Err(e)) => {
+                            answered.outcome = MIMI_REQUEST_OUTCOME_FAILED;
+                            (None, Some(c_text(&format!("{e:#}"))))
+                        }
+                        None => (None, None),
+                    };
+                    debug_assert!(value_matches(answered.outcome, result.is_some()));
+                    extend::emit(
+                        &EXTENSION,
+                        &MimiEventDataEditorLuaAnsweredBTV {
+                            r#type: MIMI_TYPE_EVENT_DATA_EDITOR_LUA_ANSWERED_BTV,
+                            next: std::ptr::null(),
+                            request: answered.request,
+                            userData: answered.user_data,
+                            outcome: answered.outcome,
+                            resultJson: result.as_ref().map_or(std::ptr::null(), |r| r.as_ptr()),
+                            message: message.as_ref().map_or(std::ptr::null(), |m| m.as_ptr()),
+                        },
+                    );
+                },
+            )
+        },
+    )
+}
+
+/// A result comes with `COMPLETED`, and only with it.
+fn value_matches(outcome: MimiRequestOutcome, has_result: bool) -> bool {
+    (outcome == MIMI_REQUEST_OUTCOME_COMPLETED) == has_result
+}
+
+/// Text for C: a NUL in it (a Lua string may hold one) becomes U+FFFD.
+fn c_text(text: &str) -> CString {
+    CString::new(text.replace('\0', "\u{FFFD}")).expect("no NUL left")
+}
+
+/// A JSON value from the app, as the msgpack the editor takes: objects become maps
+/// (Lua tables) with string keys, integers stay integers.
+fn from_json(value: &serde_json::Value) -> Value {
+    use serde_json::Value as J;
+    match value {
+        J::Null => Value::Nil,
+        J::Bool(b) => Value::Boolean(*b),
+        J::Number(n) => n
+            .as_i64()
+            .map(Value::from)
+            .or_else(|| n.as_u64().map(Value::from))
+            .unwrap_or_else(|| Value::F64(n.as_f64().unwrap_or(f64::NAN))),
+        J::String(s) => Value::from(s.as_str()),
+        J::Array(items) => Value::Array(items.iter().map(from_json).collect()),
+        J::Object(fields) => Value::Map(
+            fields
+                .iter()
+                .map(|(k, v)| (Value::from(k.as_str()), from_json(v)))
+                .collect(),
+        ),
+    }
 }
 
 /// A msgpack value from the editor, as JSON.

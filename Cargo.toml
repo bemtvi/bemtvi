@@ -158,9 +158,13 @@ windows-sys = "0.101.0"
 # re-exports cosmic-text, so the GUI reaches `FontSystem`/`Buffer`/`Attrs`/… through
 # `glyphon::`). glyphon 0.12 builds against wgpu 30 — bump the two together. `pollster`
 # blocks on wgpu's async device/adapter requests while the surface is set up.
-mitsuami = "2.5.2"
+#
+# mitsuami 3 is a pre-release, so `=`-pinned; it comes from its `c-api` branch (the
+# `[patch.crates-io]` below, locked to a revision in `Cargo.lock`) until it's on crates.io,
+# because `bemtvi-mitsuami-ffi` builds on its C API, and one process has one mitsuami core.
+mitsuami = "=3.0.0-alpha.1"
 # `bemtvi-mitsuami`'s embed tests; same release as `mitsuami`, so the two can't drift apart.
-mitsuami-test = "2.5.2"
+mitsuami-test = "=3.0.0-alpha.1"
 wgpu = "30.0.2"
 # The window handle a host's toolkit gives `bemtvi-gpu`'s renderer: the version wgpu
 # and mitsuami both speak, so a handle from one is a surface target for the other.
@@ -335,3 +339,9 @@ split-debuginfo = "unpacked"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# mitsuami 3.0.0-alpha.1 isn't on crates.io: its `c-api` branch, at the revision the lock
+# holds (`cargo update -p mitsuami` moves it). Goes once mitsuami 3.0 is published.
+[patch.crates-io]
+mitsuami = { git = "https://github.com/Roboport-Tecnologia/mitsuami", branch = "c-api" }
+mitsuami-test = { git = "https://github.com/Roboport-Tecnologia/mitsuami", branch = "c-api" }

@@ -10,6 +10,7 @@ members = [
     "crates/bemtvi-gui",
     "crates/bemtvi-gpu",
     "crates/bemtvi-mitsuami",
+    "crates/bemtvi-mitsuami-ffi",
     "crates/bemtvi-ts",
     "crates/bemtvi-git",
     "crates/bemtvi-lsp",
@@ -165,6 +166,9 @@ windows-sys = "0.101.0"
 mitsuami = "=3.0.0-alpha.1"
 # `bemtvi-mitsuami`'s embed tests; same release as `mitsuami`, so the two can't drift apart.
 mitsuami-test = "=3.0.0-alpha.1"
+# mitsuami's C API (mimi), which `bemtvi-mitsuami-ffi` extends with the editor
+# (`MIMI_BTV_editor`): unpublished until its ABI settles, so from the branch the lock holds.
+mitsuami-ffi = { git = "https://github.com/Roboport-Tecnologia/mitsuami", branch = "c-api" }
 wgpu = "30.0.2"
 # The window handle a host's toolkit gives `bemtvi-gpu`'s renderer: the version wgpu
 # and mitsuami both speak, so a handle from one is a surface target for the other.

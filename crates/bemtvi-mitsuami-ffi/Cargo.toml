@@ -1,0 +1,32 @@
+[package]
+name = "bemtvi-mitsuami-ffi"
+description = "bemtvi as MIMI_BTV_editor, an extension to mitsuami's C API: an editor node any mimi app (C, C++, C#, …) makes, drives and hears from."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+# Not published until mitsuami-ffi is: its ABI isn't settled.
+publish = false
+
+[lib]
+# An extension, not a library: a host's library is a crate that lists it
+# (`mitsuami_ffi::extensions![bemtvi_mitsuami_ffi, …]`), beside mitsuami's own.
+crate-type = ["rlib"]
+doctest = false
+
+# mitsuami runs its tests itself (native UI must own the main thread).
+[[test]]
+name = "ffi"
+harness = false
+
+[dependencies]
+bemtvi-mitsuami.workspace = true
+mitsuami.workspace = true
+mitsuami-ffi.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+mitsuami-test.workspace = true
+tempfile.workspace = true

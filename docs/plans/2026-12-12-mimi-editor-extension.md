@@ -1,6 +1,6 @@
 # The editor as a mimi extension (`MIMI_BTV_editor`)
 
-**Status:** planned (2026-12-12). Branch `mimi-editor-extension`.
+**Status:** phases 1–2 done (2026-12-12). Branch `mimi-editor-extension`.
 
 **Goal.** Any app on mitsuami's C API (mimi: C, C++, mitsuamia's C#, any language
 with bindings generated from `mimi.xml`) can put a bemtvi editor in its window as an
@@ -59,42 +59,59 @@ as NUL-terminated UTF-8, out by the two-call idiom.
 - **Tag and number.** Vendor tag `BTV` ("bemtvi <https://github.com/bemtvi>"),
   extension `MIMI_BTV_editor` = **11**, reserved in mitsuami's
   `registry/reservations.toml` (`6e32c83`): our values are 1000010000–1000010999.
-- **Create.** `mimiCreateEditorBTV(MimiInstance, const MimiEditorCreateInfoBTV *,
-  MimiNode *editor)`. The create info has `parent` and `userData` as the core's do,
-  and the session:
-  - `config`: a config directory (`Config::Dir`), or `NULL` for the user's own
-    (`Config::User`);
-  - `mode`: `MIMI_EDITOR_MODE_NORMAL_BTV`, `…_SINGLE_FILE_BTV` (with `file`),
-    `…_VIEWS_ONLY_BTV` (`SessionOptions::single_file` / `views_only`);
-  - `shada`: global, off, or a namespace;
-  - `host`: what `btv.host.name()` reports;
-  - `enabledCommands` / `disabledCommands` (arrays with counts);
-  - flags: native dialogs, autofocus;
+- **Create** (built in phase 2). `mimiCreateEditorBTV(MimiInstance,
+  const MimiEditorCreateInfoBTV *, MimiNode *editor)`. The create info has `parent`
+  and `userData` as the core's do, then the session. mimi wants an extension's own
+  enum values inside its thousand, so a zero can't be a default there; what picks a
+  preset is therefore a flag, and a zeroed create info is a normal editor that reads
+  no config and persists nothing:
+  - `flags` (`MimiEditorCreateFlagsBTV`): `VIEWS_ONLY` (the single-file preset;
+    with `file` it's single-file), `AUTOFOCUS`, `NATIVE_DIALOGS`, `USER_CONFIG`,
+    `USER_SHADA`. Unknown bits are refused;
+  - `configDir`: the app's config directory (`Config::Dir`); empty, the user's with
+    `USER_CONFIG`, else `Config::None`. Both at once is refused;
+  - `file`: the file opened, or with `VIEWS_ONLY` the one it's locked to;
+  - `shadaNamespace`: a store of the app's own; empty, the user's with `USER_SHADA`,
+    else nothing persisted. Both at once is refused;
+  - `hostName`: what `btv.host.name()` reports;
+  - `enabledCommandNames` / `disabledCommandNames` with their counts (disabled first,
+    then given back);
   - `label`: the surface's accessible name.
 
-  Chained structs carry what's rarer, so the create info never has to change shape:
-  `MimiEditorConnectInfoBTV` (a daemon to connect to, `ConnectTarget`),
-  `MimiEditorGuiConfigBTV` (font, …) when a host needs it. The node is a
-  `MimiNode` like any other: the core's functions place, size, focus and destroy
-  it, and destroying it stops its editor (`EditorHandle::close`).
-- **Drive it.**
-  - `mimiEditorCommandBTV(MimiNode, const char *command)`: an ex command, whatever
-    mode the editor is in.
-  - `mimiEditorOpenBTV(MimiNode, const char *path)`.
-  - `mimiEditorRequestQuitBTV(MimiNode)` (`:qa`, refused with `E37` while unsaved)
-    and `mimiEditorQuitNowBTV(MimiNode)` (`:qall!` with the exit sequence).
-  - `mimiEditorExecLuaBTV(MimiNode, const char *code, const char *argsJson,
-    void *userData, MimiRequest *request)`: runs `code` with the JSON array
+  A session that can't start (a namespace that isn't a safe name) is
+  `MIMI_ERROR_INITIALIZATION_FAILED`. Chained structs will carry what's rarer, so the
+  create info keeps its shape: `MimiEditorConnectInfoBTV` (a daemon, `ConnectTarget`)
+  and `MimiEditorGuiConfigBTV` (font, …), neither built yet; today any chained struct
+  is refused. The node is the editor's `GpuSurface`, a `MimiNode` like any other:
+  the core's functions place, size, focus and destroy it, and destroying it stops
+  its editor.
+- **Drive it** (verbs first, as mimi's names are):
+  - `mimiRunEditorCommandBTV(MimiNode, const char *command)`: an ex command, whatever
+    mode the editor is in; an empty one is refused;
+  - `mimiOpenEditorFileBTV(MimiNode, const char *path)`: `:edit` with the path
+    escaped;
+  - `mimiRequestEditorQuitBTV(MimiNode)` (`:qa`, refused with `E37` while unsaved)
+    and `mimiQuitEditorBTV(MimiNode)` (`:qall!`, the exit sequence run);
+  - on an editor that has quit, each is `MIMI_ERROR_EDITOR_EXITED_BTV` (-1000010001);
+    on a node that isn't an editor, `VALIDATION_FAILURE` (`…-editor-kind`);
+  - `mimiExecuteEditorLuaBTV(MimiNode, const char *code, const char *argsJson,
+    void *userData, MimiRequest *request)` (phase 3): runs `code` with the JSON array
     `argsJson` as its `...`, and answers once with the chunk's return value as JSON,
     or the error it raised. A host's own call convention (SourceGit's
     `require(module)[fn](json)`) is just the `code` it passes.
-- **Hear from it.** Events in the extension's range, each starting with
-  `MimiEventDataNodeHeader` (so `mimiGetEventNode` and `userData` work):
-  - `MIMI_TYPE_EVENT_DATA_EDITOR_HOST_MESSAGE_BTV`: `name` and `payloadJson`, from
-    `btv.host.send` (and `btv.host.forward`'s `changed` / `wrote`);
-  - `MIMI_TYPE_EVENT_DATA_EDITOR_EXITED_BTV`: the editor quit (`:qa`, or its server
-    went away). The node stays until the app destroys it, as a window the user
-    closes does, so the app decides what goes (a pane, a tab).
+- **Hear from it.** Node events (101–199 in the range), each starting with
+  `MimiEventDataNodeHeader`, so `mimiGetEventNode` and `userData` work:
+  - `MIMI_TYPE_EVENT_DATA_EDITOR_MESSAGE_RECEIVED_BTV` (1000010101): `name` and
+    `payloadJson`, from `btv.host.send` (and `btv.host.forward`'s `changed` /
+    `wrote`);
+  - `MIMI_TYPE_EVENT_DATA_EDITOR_EXITED_BTV` (1000010102): the editor quit (`:qa`, or
+    its server went away). The node stays until the app destroys it, as a window the
+    user closes does, so the app decides what goes (a pane, a tab).
+  
+  Neither is sent once the node is destroyed: `NODE_DESTROYED` is the last event
+  that names it. To end an editor cleanly (exit sequence, shada written), an app
+  quits it and destroys the node at `EXITED`; destroying it outright stops it
+  without the exit sequence.
 - **JSON at the boundary.** Values cross as JSON text: every language parses it, and
   it keeps the C API from mirroring msgpack. The msgpack→JSON conversion (today
   `to_json` in sourcegit-codeview) moves into the crate. A value JSON can't hold
@@ -103,7 +120,7 @@ as NUL-terminated UTF-8, out by the two-call idiom.
 
 ### Answers to an async call: `extend::request`
 
-`mimiEditorExecLuaBTV` answers as a mimi one-shot request (`MimiRequest`,
+`mimiExecuteEditorLuaBTV` answers as a mimi one-shot request (`MimiRequest`,
 `mimiCancelRequest`, exactly one answer), the way an alert does. `mitsuami_ffi::extend`
 had no way for an extension to make one, so it was added upstream rather than
 invented here (CLAUDE.md, *fix at the canonical layer*): mitsuami `c-api` commits
@@ -150,20 +167,22 @@ Each phase is committed and paused for review.
    `KeyboardGrab` focusing only a surface that's in a window). Done when
    `cargo test --workspace`, the clippy run and the `bemtvi-mitsuami` embed tests
    pass, and `bemtvi-gui` runs, on GTK at least.
-2. **The extension, create and drive.** New crate `crates/bemtvi-mitsuami-ffi`
-   (`rlib`, `links = "bemtvi-mitsuami"` for its header and registry fragment, as
-   extras' `links` gives packaging crates theirs), written with
-   `mitsuami_ffi::extend` alone. The `EXTENSION` static, `mimiCreateEditorBTV`,
-   command / open / quit, the two events, `NODE_DESTROYED` closing the editor. A
-   Number 11 (reserved). Tests: `tests/ffi.rs` on
-   mitsuami's own harness (`harness = false`), black-box through the C functions
-   against a headless instance: an editor made in a window, a command that
-   changes its buffer (read back with `exec_lua` once phase 3 lands, until then
-   with a `btv.host.send` the config makes on an autocmd), `btv.host.send`
-   arriving as an event with its JSON, `:qa` arriving as `EXITED`, destroying the
-   node stopping the server, and every validation failure (a `NULL` create info,
-   a wrong `type`, a node that isn't an editor, a call before the extension is
-   enabled) returning its code and message.
+2. **The extension, create and drive** (done). New crate `crates/bemtvi-mitsuami-ffi`
+   (`rlib`), written with `mitsuami_ffi::extend` alone: the `EXTENSION` static
+   (number 11), `mimiCreateEditorBTV`, run / open / request-quit / quit, the two
+   events, destroying the node stopping the editor. The `links` key and build script
+   come with the header in phase 4. Tests: `tests/ffi.rs` on mitsuami's own harness
+   (`harness = false`), black-box through the C functions against a headless
+   instance. With no `exec_lua` yet, a test reads the editor back by running
+   `:lua btv.host.send(…)` and taking the message event: commands editing the buffer,
+   messages with their JSON and `userData`, a file opened by an awkward path, a
+   config directory's `init.lua` running, the views-only preset locking the file and
+   `enabledCommandNames` giving `:lua` back, `disabledCommandNames` taking `:normal`
+   away, `:qa` refused while unsaved, `EXITED` once per quit, `EDITOR_EXITED` after,
+   destroying the node ending the editor's threads with `NODE_DESTROYED` last, and
+   every validation failure returning its code and message id. Mutation-tested: no
+   `EXITED`, ignored command lists, an unescaped `:edit`, an ignored config dir, a
+   map never cleaned and a wrong `userData` each fail their test.
 3. **`exec_lua` as a request**, on `extend::request` (above). JSON in and
    out, the error case, cancellation, and the editor going first (the answer comes
    as `CANCELLED`). Tests as above, mutation-tested: break the argument passing and
@@ -183,7 +202,7 @@ Each phase is committed and paused for review.
    `Views/CodeView.cs` moves to the generated API: the session options it set in
    Rust (`views_only` / `single_file`, `Shada::Off`, host `sourcegit`,
    `enable_commands(["TSInstall"])`, native dialogs off) become its create info,
-   and its `call` becomes `mimiEditorExecLuaBTV` with the `require(…)` wrapper as
+   and its `call` becomes `mimiExecuteEditorLuaBTV` with the `require(…)` wrapper as
    code. Its C# tests pass on the port's harness.
 
 ## Open questions

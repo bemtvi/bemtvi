@@ -53,6 +53,8 @@ platform default is only what they fall back to. ‹btv.stdpath("config")› (an
          logs
 
   cache  discardable scratch  ‹~/.cache/bemtvi›       ‹%TEMP%\bemtvi-data›
+         (the GUI's list of
+         installed fonts)
   ----------------------------------------------------------------------------
 
 On Windows the managed directories take a ‹-data› suffix so they do not land on

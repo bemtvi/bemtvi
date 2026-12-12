@@ -408,6 +408,9 @@ pub struct Client {
     /// disk read + full-res decode must not block repaints). The IO thread drains
     /// it and posts outcomes back as [`UserEvent::ImageDecoded`].
     decode_tx: tokio::sync::mpsc::UnboundedSender<crate::DecodeReq>,
+    /// The way back to this thread for work done off it here (the font check), as the
+    /// IO thread's events come.
+    proxy: Proxy,
 }
 
 impl Client {
@@ -426,10 +429,11 @@ impl Client {
         let (decode_tx, decode_rx) = tokio::sync::mpsc::unbounded_channel();
         let shutdown = Arc::new(tokio::sync::Notify::new());
         let remote = session.remote;
+        let proxy = Proxy::new(tx, wake);
         let thread = spawn_io(IoParts {
             initial: session,
             config_source: options.config_source,
-            proxy: Proxy::new(tx, wake),
+            proxy: proxy.clone(),
             rpc_tx,
             fetch_rx,
             decode_rx,
@@ -494,6 +498,7 @@ impl Client {
             remote,
             fetch_tx,
             decode_tx,
+            proxy,
         };
         (client, IoThread { shutdown, thread })
     }
@@ -553,7 +558,17 @@ impl Client {
             self.fetch_tx.clone(),
             self.decode_tx.clone(),
         ) {
-            Ok(r) => self.renderer = Some(r),
+            Ok(r) => {
+                // Started on the font cache's word: check it against the installed
+                // fonts off this thread, and take the scan if they differ.
+                if r.fonts_provisional() {
+                    let proxy = self.proxy.clone();
+                    crate::sysfonts::verify_in_background(Box::new(move |db| {
+                        let _ = proxy.send(UserEvent::FontsVerified(db.map(Box::new)));
+                    }));
+                }
+                self.renderer = Some(r);
+            }
             Err(e) => {
                 self.rpc.notify("btv_command", vec![Value::from("qall!")]);
                 return Err(e.context("bemtvi-gpu: failed to init the renderer"));
@@ -888,6 +903,18 @@ impl Client {
             }
             // The editor quit (the IO thread says so on `bemtvi_exit`, and again as it
             // ends): the host hears of it once.
+            UserEvent::FontsVerified(db) => {
+                let changed = db.is_some();
+                let Some(renderer) = self.renderer.as_mut() else {
+                    return;
+                };
+                renderer.fonts_verified(db.map(|db| *db));
+                // New fonts re-resolve the list (and may change the cell); the same ones
+                // only owe the warning held back for a font the cache didn't know.
+                if changed || !renderer.missing_fonts().is_empty() {
+                    self.apply_guifont();
+                }
+            }
             UserEvent::Exit => {
                 let first = self
                     .link
@@ -1192,12 +1219,16 @@ impl Client {
         renderer.set_font(&fonts, size);
         // A font in the list that isn't installed is skipped; say so, on the message
         // line, instead of drawing the next one without a word.
+        // Not while the fonts are the cache's: one installed since it was saved isn't in
+        // it, and verifying it re-applies the list (`UserEvent::FontsVerified`).
         let missing = renderer.missing_fonts().to_vec();
-        if !missing.is_empty() && missing != self.reported_missing {
-            let message = format!("guifont: not installed: {}", missing.join(", "));
-            crate::io::notify_editor(&self.rpc, &message, "WARN");
+        if !renderer.fonts_provisional() {
+            if !missing.is_empty() && missing != self.reported_missing {
+                let message = format!("guifont: not installed: {}", missing.join(", "));
+                crate::io::notify_editor(&self.rpc, &message, "WARN");
+            }
+            self.reported_missing = missing;
         }
-        self.reported_missing = missing;
         self.applied_guifont = self.view.guifont.clone();
         // The cell size changed, so the grid in cells did too — re-report it (the
         // server re-lays out for the new dimensions) and repaint.

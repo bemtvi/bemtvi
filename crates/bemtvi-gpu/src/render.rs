@@ -271,6 +271,10 @@ pub struct Renderer {
     config: wgpu::SurfaceConfiguration,
 
     font_system: FontSystem,
+    /// Whether `font_system`'s fonts are only the cache's word, not yet verified against
+    /// the installed ones (see `sysfonts`): a configured font missing from them may
+    /// just be newer than the cache.
+    fonts_provisional: bool,
     swash_cache: SwashCache,
     atlas: TextAtlas,
     /// The base text layer (tiled windows, chrome). Drawn first.
@@ -282,7 +286,9 @@ pub struct Renderer {
     /// renderer can't hold two layers within a frame). See [`Renderer::render`].
     overlay_text: TextRenderer,
     viewport: Viewport,
-    _cache: Cache,
+    /// glyphon's shader and pipeline cache, which the atlas is rebuilt on when the fonts
+    /// change ([`Renderer::fonts_verified`]).
+    text_cache: Cache,
 
     rects: RectPipeline,
 
@@ -552,7 +558,12 @@ impl Renderer {
         // the one atlas; only its own glyph-instance buffer is separate.
         let overlay_text =
             TextRenderer::new(&mut atlas, &device, wgpu::MultisampleState::default(), None);
-        let mut font_system = FontSystem::new();
+        // The installed fonts: preloaded off this thread when the app asked for them
+        // early, and restored from their cache rather than scanned (see `sysfonts`).
+        let required: Vec<String> = cfg.fonts.iter().map(|f| f.family.clone()).collect();
+        let fonts = crate::sysfonts::system_fonts(&required);
+        let fonts_provisional = fonts.provisional;
+        let mut font_system = font_system(fonts.db);
         let chain = FontChain::resolve(&mut font_system, &cfg.fonts);
         let swash_cache = SwashCache::new();
 
@@ -570,12 +581,13 @@ impl Renderer {
             queue,
             config,
             font_system,
+            fonts_provisional,
             swash_cache,
             atlas,
             text_renderer,
             overlay_text,
             viewport,
-            _cache: cache,
+            text_cache: cache,
             rects,
             image_store,
             chain,
@@ -627,6 +639,45 @@ impl Renderer {
         self.cell_h = cell_h;
         // The primary face — and so which characters have a real italic — changed with it.
         self.italic_face = ItalicFace::resolve(&mut self.font_system, self.chain.primary());
+        self.cache.clear();
+    }
+
+    /// Whether the fonts are the cache's, not yet verified (see `sysfonts`), so a font
+    /// [`Self::missing_fonts`] names may be installed after all.
+    pub fn fonts_provisional(&self) -> bool {
+        self.fonts_provisional
+    }
+
+    /// The installed fonts were verified: `db` when they differ from the ones this
+    /// renderer has (a font installed or removed since the cache was saved), which it
+    /// then shapes with, dropping everything it rasterized and shaped with the old
+    /// ones (their font ids mean other faces in `db`). The caller then re-applies the
+    /// font list ([`Self::set_font`]), which re-resolves it in `db`, and repaints.
+    pub fn fonts_verified(&mut self, db: Option<fontdb::Database>) {
+        self.fonts_provisional = false;
+        let Some(db) = db else {
+            return;
+        };
+        self.font_system = font_system(db);
+        self.swash_cache = SwashCache::new();
+        self.atlas = TextAtlas::new(
+            &self.device,
+            &self.queue,
+            &self.text_cache,
+            self.config.format,
+        );
+        self.text_renderer = TextRenderer::new(
+            &mut self.atlas,
+            &self.device,
+            wgpu::MultisampleState::default(),
+            None,
+        );
+        self.overlay_text = TextRenderer::new(
+            &mut self.atlas,
+            &self.device,
+            wgpu::MultisampleState::default(),
+            None,
+        );
         self.cache.clear();
     }
 
@@ -5892,6 +5943,17 @@ fn shape_in_db(
 }
 
 /// Measure the cell size from the primary font by shaping a single `M`.
+/// The font system shaping with `db`, as `FontSystem::new` would build it around the
+/// database it scans itself: in the user's locale, with the platform's fallback lists.
+fn font_system(db: fontdb::Database) -> FontSystem {
+    let locale = sys_locale::get_locale().unwrap_or_else(|| "en-US".to_string());
+    FontSystem::new_with_locale_and_db_and_fallback(
+        locale,
+        db,
+        glyphon::cosmic_text::PlatformFallback,
+    )
+}
+
 fn measure_cell(
     font_system: &mut FontSystem,
     chain: &FontChain,

@@ -209,6 +209,10 @@ unicode-segmentation = "1.13.3"
 # The GUI reads a font's character map with it (its font list resolves each
 # character to the first font that has it). Pinned to the version fontdb uses.
 ttf-parser = { version = "0.25.1", default-features = false, features = ["std"] }
+# The locale cosmic-text's `FontSystem::new` would have found itself, for the
+# `FontSystem` `bemtvi-gpu` builds around its cached font database (same instance
+# cosmic-text uses).
+sys-locale = "0.3.2"
 regex = "1.13.2"
 # The glob parser behind `bemtvi_core::glob` (and so `btv.glob`). Used purely as the
 # glob->regex TRANSLATOR — `Glob::regex()` hands back regex source that we compile

@@ -136,7 +136,8 @@ pub fn state_dir() -> Option<PathBuf> {
     base("XDG_STATE_HOME", "LOCALAPPDATA", &[".local", "state"]).map(|b| b.join(DATA_SUFFIX))
 }
 
-/// bemtvi's cache directory — discardable scratch (the staged remote config).
+/// bemtvi's cache directory — discardable scratch (the staged remote config, the
+/// GUI's list of installed fonts).
 pub fn cache_dir() -> Option<PathBuf> {
     base("XDG_CACHE_HOME", "TEMP", &[".cache"]).map(|b| b.join(DATA_SUFFIX))
 }

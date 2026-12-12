@@ -30,7 +30,7 @@ platform default is only what they fall back to. `btv.stdpath("config")` (and
 | config | `init.lua`, the runtimepath root | `~/.config/bemtvi` | `%LOCALAPPDATA%\bemtvi` |
 | data | installed plugins, tree-sitter grammars | `~/.local/share/bemtvi` | `%LOCALAPPDATA%\bemtvi-data` |
 | state | shada (marks, registers, session), logs | `~/.local/state/bemtvi` | `%LOCALAPPDATA%\bemtvi-data` |
-| cache | discardable scratch | `~/.cache/bemtvi` | `%TEMP%\bemtvi-data` |
+| cache | discardable scratch (the GUI's list of installed fonts) | `~/.cache/bemtvi` | `%TEMP%\bemtvi-data` |
 
 On Windows the managed directories take a `-data` suffix so they do not land on
 top of the config tree you hand-edit — the split neovim spells `nvim` /

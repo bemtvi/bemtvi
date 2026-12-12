@@ -55,6 +55,17 @@ A font that isn't installed is skipped and named on the message line:
 monospace takes its place, so plain text never comes from an icon or emoji font
 further down.
 
+## Installing a font
+
+The GUI remembers the installed fonts between starts (in the cache directory, as
+`fonts.msgpack`), so it doesn't read every font file before it can draw. After the
+window opens it checks that list against the fonts installed now, off to the side:
+a font installed or removed since appears or goes a moment later, without a
+restart. A font named in `--font` or `BEMTVI_GUI_FONT` that the list doesn't have
+is looked for before the window draws, and `guifont: not installed` waits for the
+check, so it never names a font you just installed. Deleting the file is safe:
+the next start rebuilds it.
+
 ## In the browser
 
 The browser takes the list, the size and each font's weight and scale. It can't set

@@ -204,6 +204,9 @@ fn start() -> Result<()> {
     if let Some(mode) = cli.glyph_overflow {
         config.glyph_overflow = mode;
     }
+    // The renderer can't size the grid before it has the fonts, so load them now, off
+    // this thread, while the window and the server come up.
+    bemtvi_gpu::preload_system_fonts(config.fonts.iter().map(|f| f.family.clone()).collect());
 
     // Which config (+ shada) a daemon session runs: the local machine's by default, or
     // the daemon's with `--remote-config`. Unlike the TUI, the GUI can `:connect` after a

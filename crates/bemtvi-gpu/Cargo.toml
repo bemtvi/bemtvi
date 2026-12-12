@@ -31,6 +31,8 @@ unicode-segmentation.workspace = true
 # A font's character map, for the font list's per-character resolution (fontchain.rs).
 ttf-parser.workspace = true
 pollster.workspace = true
+# The locale for the `FontSystem` built around the cached font database (sysfonts.rs).
+sys-locale.workspace = true
 bemtvi-rpc.workspace = true
 bemtvi-view.workspace = true
 # The shared per-user directory policy (`bemtvi_core::stdpath`) — so the GUI's `~`
@@ -51,3 +53,9 @@ bemtvi-server = { workspace = true, features = ["native"] }
 # The shared black-box test harness: `tests/fallback_palette.rs` starts a real server
 # and loads the `bemtvi` colorscheme, to check the GUI's built-in colours against it.
 bemtvi-test-harness.workspace = true
+# Throwaway font directories and caches for `tests/font_cache.rs`.
+tempfile.workspace = true
+
+# `posix_fadvise`, so the font read-ahead (sysfonts.rs) reads only the bytes it asks for.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true

@@ -32,6 +32,7 @@ mod options;
 pub mod remote;
 mod render;
 pub mod session;
+mod sysfonts;
 
 pub use bemtvi_core::dialog::{
     dialog_action, open_dialog_verb, open_path_command, save_dialog_needed, DialogAction,
@@ -66,6 +67,8 @@ pub use bemtvi_view::images::{DecodeReq, ImageFetch};
 // The block-element geometry (`▀`, `█`, …), drawn as rectangles rather than glyphs, so
 // the Tier-1 `blocks` test can check it without a GPU.
 pub use fontchain::runs_by;
+// The system font database: restored from its cache, verified by a scan off the UI
+// thread, and loaded ahead by an app that knows it will open a window.
 pub use render::{block_element_rects, split_block_elements};
 pub use render::{
     cursor_virt_shift, inlay_shift, run_columns, seg_bg_spans, segment_columns, splice_inlay,
@@ -78,6 +81,7 @@ pub use render::{
     measured_cell_width, resolved_fonts, shape_with_default_font, shape_with_fonts,
     system_default_font, TestGlyph,
 };
+pub use sysfonts::{load_font_db, preload_system_fonts, verify_font_db, LoadedFonts};
 // The pure per-row syntax-coloring layer (run splitting + the no-colorscheme group
 // fallback), exported so the Tier-1 `syntax` test can exercise it without a GPU.
 pub use render::{

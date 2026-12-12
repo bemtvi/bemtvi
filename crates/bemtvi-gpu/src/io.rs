@@ -39,6 +39,9 @@ pub enum UserEvent {
         /// file-dialog suppression (see [`dialog_action`](crate::dialog_action)).
         remote: bool,
     },
+    /// The installed fonts were checked against the cache the renderer started on:
+    /// the scanned database when they differ (see `sysfonts::verify_in_background`).
+    FontsVerified(Option<Box<glyphon::fontdb::Database>>),
     /// The server asked the UI to exit (`bemtvi_exit`), or the connection closed.
     Exit,
     /// `btv.host.send(name, payload)`: a message for the app embedding the editor.

@@ -56,7 +56,7 @@ The names follow mimi's rules (`DESIGN.md`): verbs first, the `BTV` vendor suffi
 structs with `type`/`next`, `MimiResult` from every call that can fail, strings in
 as NUL-terminated UTF-8, out by the two-call idiom.
 
-- **Tag and number.** Vendor tag `BTV` ("bemtvi <https://github.com/bemtvi>") and
+- **Tag and number** (`BTV` decided 2026-12-12). Vendor tag `BTV` ("bemtvi <https://github.com/bemtvi>") and
   extension `MIMI_BTV_editor` in mitsuami's `registry/reservations.toml`: a one-line
   PR to mitsuami, with the number ours once merged. Values live in that number's
   thousand.
@@ -114,6 +114,8 @@ canonical layer*): an `extend::request` that makes a `MimiRequest` for an
 extension, with the extension's own answer event (carrying the handle, `userData`,
 the outcome and the extension's payload), and cancellation that drops the future.
 That's a mitsuami change, done before phase 3; mitsuami is ours, so it's reachable.
+Asked of mitsuami on 2026-12-12 (not on `c-api` as of `f13ee43`), together with
+reserving the `BTV` tag and the extension's number.
 
 ## Phases
 
@@ -164,8 +166,6 @@ Each phase is committed and paused for review.
 
 ## Open questions
 
-- **The vendor tag.** `BTV` for the bemtvi org, or do you want the port's `ROP`?
-  `BTV` keeps the extension bemtvi's own, whoever uses it.
 - **How much of `EditorHandle` goes in v1.** `focus`, `has_focus` and
   `is_running` have obvious C forms; the window hooks (`on_window_maximize`,
   `…_position`, `…_sizing`) are `bemtvi-gui`'s and a C host owns its window, so

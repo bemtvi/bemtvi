@@ -1,0 +1,30 @@
+'cmdheight' = 0 sample buffer
+
+Line 3. Watch the bottom row of the screen as you work through init.lua.
+Line 4. With the command line hidden, the status line sits on the last row.
+Line 5. Press : and the command line is drawn over it; Esc takes it away.
+Line 6. Nothing above it moves: the text does not jump.
+Line 7.
+Line 8. Type 2d (and stop) to see the pending keys at the right of the status line.
+Line 9. Press <Esc> to cancel it.
+Line 10.
+Line 11. <F2>a starts recording a macro into register a; <F2> again stops.
+Line 12. While it records, the status line says recording @a.
+Line 13.
+Line 14. :echo 'hello' shows a message for 5 seconds.
+Line 15. :nosuchcommand shows an error that stays until your next key.
+Line 16.
+Line 17. Some more lines, so there is text under the bottom row.
+Line 18.
+Line 19.
+Line 20.
+Line 21.
+Line 22.
+Line 23.
+Line 24.
+Line 25.
+Line 26.
+Line 27.
+Line 28.
+Line 29.
+Line 30.

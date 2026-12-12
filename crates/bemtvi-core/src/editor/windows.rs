@@ -1959,6 +1959,7 @@ impl Editor {
         let max = match name {
             "showtabline" => 2,
             "laststatus" => 3,
+            "cmdheight" => 1,
             _ => return,
         };
         if value < 0 {
@@ -1972,6 +1973,12 @@ impl Editor {
         self.global_base
             .set_scalar(name, &crate::options::OptionScalar::Num(value));
         self.recompute_effective_options();
+        // `'cmdheight'` moves the windows area's bottom edge by the command row; the
+        // client's reported height is unchanged, so re-derive ours from it.
+        if name == "cmdheight" {
+            self.resize(self.width, self.client_height);
+            return;
+        }
         self.relayout();
         self.ensure_visible();
     }
@@ -3291,8 +3298,10 @@ impl Editor {
     }
 
     /// Resize the *text viewport*. The client owns the screen layout and tells
-    /// us only how tall the text area is (status/command lines are the client's
-    /// own regions), so the whole height here is editable rows.
+    /// us how tall the windows area is with the command row taken off. At
+    /// `'cmdheight'` `0` that row belongs to the windows too, so the layout gets
+    /// one more row than the client reported: the client draws the command line
+    /// over the bottom row only while it is in use ([`Editor::cmdline_row`]).
     pub fn resize(&mut self, width: usize, height: usize) {
         let width = width.max(1);
         // Every frame re-enters here with the *same* size (`Editor::view` resizes before
@@ -3300,7 +3309,8 @@ impl Editor {
         // change — hence the gate below rather than an unconditional clamp.
         let width_changed = width != self.width;
         self.width = width;
-        self.height = height.max(1);
+        self.client_height = height.max(1);
+        self.height = self.client_height + usize::from(self.options.cmdheight == 0);
         self.relayout();
         // A window that got WIDER may be left panned into empty space: the horizontal
         // scroll was computed for the old, narrower text area and the cursor-visibility
@@ -3401,6 +3411,18 @@ impl Editor {
             1 => self.layer_tree(layer).is_some_and(|t| t.tiled_count() > 1),
             _ => true,
         }
+    }
+
+    /// Whether any status line is drawn this frame: the global bar, or a tiled
+    /// window's own in some open region. With none, `'cmdheight'` `0` keeps the idle
+    /// row's placeholders (`recording @a`, the terminal hint) on the command row,
+    /// since there is nowhere else to show them.
+    pub(crate) fn any_status_line_shown(&self) -> bool {
+        self.global_statusline_visible()
+            || self.open_layers().into_iter().any(|layer| {
+                self.layer_tree(layer).is_some_and(|t| t.tiled_count() > 0)
+                    && self.window_statusline_visible(region_of_layer(layer), false)
+            })
     }
 
     /// The [`WindowRegion`] of the focused window's layer — the region a focused-only

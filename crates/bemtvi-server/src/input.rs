@@ -295,7 +295,29 @@ impl EditHost {
         // the new one after, and it lives until the following key. A *persistent*
         // float (which-key) is untouched — the dismissal skips it.
         self.editor.dismiss_transient_content_float();
+        self.dismiss_message_for_typed_key();
         self.feed_matcher(key);
+    }
+
+    /// The per-key rule for the message line at `'cmdheight'` `0`, where a message
+    /// covers the windows' bottom row: the next key the user types takes it down (an
+    /// error waits for this; a plain message also times out on its own —
+    /// `arm_message_timeout`). Called before the key runs, so a message the key
+    /// itself produces stays up. Both typed-key paths call it — the client's input
+    /// ([`Self::process_key`]) and the `btv.test` keyboard's typed typeahead
+    /// ([`Self::drain_feedkeys`]); a key a plugin feeds is not one the user pressed.
+    /// A pending prompt is left alone: it stays until it is answered.
+    fn dismiss_message_for_typed_key(&mut self) {
+        // A prompt (`:s///c`'s question) is the key's own business: a peek or an
+        // ignored key leaves it pending without writing it again.
+        // Nor while a command line covers the message: the key belongs to the line,
+        // and the message is still unseen behind it.
+        if self.editor.options.cmdheight == 0
+            && !self.editor.message_is_prompt()
+            && self.editor.mode != bemtvi_core::Mode::Command
+        {
+            self.editor.message.clear();
+        }
     }
 
     /// Process the `nvim_feedkeys` typeahead to exhaustion: each queued key is fed
@@ -339,6 +361,8 @@ impl EditHost {
             // though, and marks its keys `typed` so a spec can record a macro at all.
             if !typed {
                 self.macro_suppress += 1;
+            } else {
+                self.dismiss_message_for_typed_key();
             }
             if remap {
                 self.feed_matcher(key);
@@ -662,7 +686,7 @@ impl EditHost {
     /// that stops it mutating the editor. (A non-Lua `expr` RHS falls through to the
     /// normal path — bemtvi has no expression evaluator for a string RHS.)
     pub(crate) fn fire_mapping(&mut self, rhs: MappingRhs, silent: bool, expr: bool) {
-        let restore = silent.then(|| self.editor.message.clone());
+        let restore = silent.then(|| (self.editor.message.clone(), self.editor.message_error));
         // The pending command as it stood *before* the RHS ran — the count/register
         // typed ahead of the mapping. Compared against the post-fire state below to
         // tell those apart from a command stage the RHS itself armed.
@@ -680,8 +704,9 @@ impl EditHost {
         }
         self.editor.end_undo_atomic();
         self.macro_suppress -= 1;
-        if let Some(message) = restore {
+        if let Some((message, error)) = restore {
             self.editor.message = message;
+            self.editor.message_error = error;
         }
         // The count / register typed before this mapping were its arguments
         // (`v:count` / `v:register`, which the RHS may have just read); the mapping

@@ -140,6 +140,7 @@ fn spawn_server(plugin_dir: PathBuf) -> (Rpc, UnboundedReceiver<Incoming>) {
             clipboard: ClipboardProvider::Disabled,
             mouse_clock: None,
             mono_clock: None,
+            message_timeout_ms: None,
             host_fs: None,
             host_proc: None,
             host_fs_async: None,

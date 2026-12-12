@@ -41,7 +41,8 @@ pub use parse::{
 };
 pub use style::{Border, Style};
 pub use view::{
-    ContentFloatData, FontSpec, GuiFontSpec, ImageData, MenuData, MenuField, MenuFilters,
-    MenuPreview, MenuStyles, Padding, PmenuData, RegionTabline, RegionTablines, ScrollData,
-    ScrollSpan, Scrollbars, Separator, TabData, View, WinRect, WindowRegion, WindowView,
+    CmdlineLayout, ContentFloatData, FontSpec, GuiFontSpec, ImageData, MenuData, MenuField,
+    MenuFilters, MenuPreview, MenuStyles, Padding, PmenuData, RegionTabline, RegionTablines,
+    ScrollData, ScrollSpan, Scrollbars, Separator, TabData, View, WinRect, WindowRegion,
+    WindowView,
 };

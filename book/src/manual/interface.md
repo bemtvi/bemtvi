@@ -101,8 +101,21 @@ the last line, and the size of the selection in Visual mode.
 
 From Lua, `btv.notify(msg, level)` shows a message. A level of
 `btv.log.levels.ERROR` (or `"error"`) draws it as an error; every other level is a
-plain message. `vim.notify` is the same function. bemtvi has no `'cmdheight'`,
-`'shortmess'` or `'more'`.
+plain message. `vim.notify` is the same function. bemtvi has no `'shortmess'` or
+`'more'`.
+
+### Hiding the command line
+
+`:set cmdheight=0` gives the last line to the windows while nothing is using it. The
+command line is drawn over the bottom row when you press `:`, `/` or `?`, when a
+prompt asks you something, and while a message is up, and it goes away again after.
+It is drawn on top, so the windows don't move when it appears (unless the cursor is
+on a bottom text row it would cover, with no status line between). A message comes down at your next key or
+click, and one that isn't an error or a warning also comes down by itself after 5
+seconds. The command you are partway through and `recording @a` show at the right
+of the built-in status line instead; a custom one places them with `%S` or the
+`showcmd` and `macro` segments. See
+[`'cmdheight'`](../reference/options.md#cmdheight).
 
 ## The status line
 
@@ -142,6 +155,7 @@ btv.o.statusline = "%f %m%=%l/%L %p%% %y"
 | `%n` | the buffer number |
 | `%l`, `%L`, `%c`, `%v` | the line, the line count, the byte column, the screen column |
 | `%p`, `%P` | the percentage through the file, `Top`/`Bot`/`All`/`nn%` |
+| `%S` | the command you are partway through (`'showcmd'`), in the current window only |
 | `%=` | separates the left part from the right-aligned part |
 | `%<` | where to cut when the line is too long |
 | `%#Group#`, `%*`, `%1*`…`%9*` | switch highlight group, back to the default, to `User1`…`User9` |
@@ -170,7 +184,9 @@ btv.statusline.setup({
 ```
 
 The built-in segments are `mode`, `filename`, `filepath`, `filetype`, `encoding`,
-`location`, `modified`, `readonly`, `diagnostics` and `macro`. A config or plugin
+`location`, `modified`, `readonly`, `diagnostics`, `macro` (`recording @a` while a
+macro records) and `showcmd` (the command you are partway through, in the current
+window only). A config or plugin
 adds its own with `btv.statusline.segment{}`. See
 [`btv.statusline`](../api/btv.statusline.md). The
 [bemtvi-line](https://github.com/bemtvi/bemtvi-line) plugin builds a lualine-style

@@ -23,19 +23,20 @@ Contents                                                   *btv.test-contents*
 17. ctx:float()                                         |btv.test-ctx:float()|
 18. ctx:message()                                     |btv.test-ctx:message()|
 19. ctx:showcmd()                                     |btv.test-ctx:showcmd()|
-20. ctx:scroll()                                       |btv.test-ctx:scroll()|
-21. ctx:matches(row)                                  |btv.test-ctx:matches()|
-22. ctx:cmdline()                                     |btv.test-ctx:cmdline()|
-23. ctx:statusline()                               |btv.test-ctx:statusline()|
-24. ctx:tabline()                                     |btv.test-ctx:tabline()|
-25. ctx:screen()                                       |btv.test-ctx:screen()|
-26. ctx:highlights(row)                            |btv.test-ctx:highlights()|
-27. ctx:tabs(region)                                     |btv.test-ctx:tabs()|
-28. ctx:view()                                           |btv.test-ctx:view()|
-29. ctx:gutter()                                       |btv.test-ctx:gutter()|
-30. ctx:menu()                                           |btv.test-ctx:menu()|
-31. ctx:rulers()                                       |btv.test-ctx:rulers()|
-32. ctx:decor(row)                                      |btv.test-ctx:decor()|
+20. ctx:cmdline_shown()                         |btv.test-ctx:cmdline_shown()|
+21. ctx:scroll()                                       |btv.test-ctx:scroll()|
+22. ctx:matches(row)                                  |btv.test-ctx:matches()|
+23. ctx:cmdline()                                     |btv.test-ctx:cmdline()|
+24. ctx:statusline()                               |btv.test-ctx:statusline()|
+25. ctx:tabline()                                     |btv.test-ctx:tabline()|
+26. ctx:screen()                                       |btv.test-ctx:screen()|
+27. ctx:highlights(row)                            |btv.test-ctx:highlights()|
+28. ctx:tabs(region)                                     |btv.test-ctx:tabs()|
+29. ctx:view()                                           |btv.test-ctx:view()|
+30. ctx:gutter()                                       |btv.test-ctx:gutter()|
+31. ctx:menu()                                           |btv.test-ctx:menu()|
+32. ctx:rulers()                                       |btv.test-ctx:rulers()|
+33. ctx:decor(row)                                      |btv.test-ctx:decor()|
 
 ==============================================================================
 1. ctx:feed(keys, opts)                                  *btv.test-ctx:feed()*
@@ -219,11 +220,28 @@ here too.
 <
 
 Empty when nothing is pending — and always empty with ‹'showcmd'› off, which is
-what the option means.
+what the option means. Empty at ‹'cmdheight'› ‹0› too, where no corner is drawn:
+the pending keys show in the status line then, through ‹t:statusline()›.
 
 
 ==============================================================================
-20. ctx:scroll()                                       *btv.test-ctx:scroll()*
+20. ctx:cmdline_shown()                         *btv.test-ctx:cmdline_shown()*
+
+‹t:cmdline_shown()› — whether the command row is painted this frame. Always true
+at ‹'cmdheight'› ‹1›. At ‹0› the row is hidden while idle and painted over the
+windows' bottom row only for a command line, a prompt or a message, so this is
+how a spec tells "the row is up, showing nothing" from "the row is gone".
+
+>lua
+    t:cmd("set cmdheight=0")
+    btv.test.expect(t:cmdline_shown()).to_be(false)
+    t:feed(":")
+    btv.test.expect(t:cmdline_shown()).to_be(true)
+<
+
+
+==============================================================================
+21. ctx:scroll()                                       *btv.test-ctx:scroll()*
 
 ‹t:scroll()› — the scroll-animation gesture the last frame started, as ‹{›
 ‹from_row, to_row, duration_ms }› (buffer lines, and the milliseconds the client
@@ -242,7 +260,7 @@ settled on, animated or not. Always nil under ‹'noscrollanim'› (and at
 
 
 ==============================================================================
-21. ctx:matches(row)                                  *btv.test-ctx:matches()*
+22. ctx:matches(row)                                  *btv.test-ctx:matches()*
 
 ‹t:matches([row])› — the SEARCH-match highlight over the focused window's rows:
 a list of ‹{ first, last, current }› per row (1-based screen rows, matching
@@ -264,7 +282,7 @@ for it and ‹t:highlights()› cannot see a match at all. This is the only view
 
 
 ==============================================================================
-22. ctx:cmdline()                                     *btv.test-ctx:cmdline()*
+23. ctx:cmdline()                                     *btv.test-ctx:cmdline()*
 
 ‹t:cmdline()› — the open command line as drawn: the ‹:› / ‹/› prefix, or an
 ‹btv.ui.input› / ‹btv.ui.confirm› prompt LABEL, followed by the editable text. ‹nil›
@@ -281,13 +299,13 @@ other views.
 
 
 ==============================================================================
-23. ctx:statusline()                               *btv.test-ctx:statusline()*
+24. ctx:statusline()                               *btv.test-ctx:statusline()*
 
 t:statusline() — the rendered status line text, when the mirror carries it.
 
 
 ==============================================================================
-24. ctx:tabline()                                     *btv.test-ctx:tabline()*
+25. ctx:tabline()                                     *btv.test-ctx:tabline()*
 
 ‹t:tabline()› — a custom ‹'tabline'› as rendered: the one styled row the ‹%›-format
 engine produced, with the ‹%#Group#› / ‹%nT› items already resolved away. ‹nil› when
@@ -301,7 +319,7 @@ replace.
 
 
 ==============================================================================
-25. ctx:screen()                                       *btv.test-ctx:screen()*
+26. ctx:screen()                                       *btv.test-ctx:screen()*
 
 ‹t:screen()› — the focused window's «painted» rows, top to bottom, as a list of
 strings.
@@ -326,7 +344,7 @@ Only the focused window; splits and docks are not included.
 
 
 ==============================================================================
-26. ctx:highlights(row)                            *btv.test-ctx:highlights()*
+27. ctx:highlights(row)                            *btv.test-ctx:highlights()*
 
 ‹t:highlights([row])› — the highlight spans painted over the focused window's
 rows: a list of ‹{ first, last, group }› per row (1-based ⟨screen⟩ rows, matching
@@ -349,7 +367,7 @@ Only the focused window, like ‹t:screen()›.
 
 
 ==============================================================================
-27. ctx:tabs(region)                                     *btv.test-ctx:tabs()*
+28. ctx:tabs(region)                                     *btv.test-ctx:tabs()*
 
 ‹t:tabs([region])› — a region's own tab pages: ‹{ labels = { "…" }, current =›
 ‹<1-based index> }›, or a map of every region when ‹region› is omitted. ‹region› is
@@ -370,7 +388,7 @@ it (the default ‹1›, with a single tab) reports no labels.
 
 
 ==============================================================================
-28. ctx:view()                                           *btv.test-ctx:view()*
+29. ctx:view()                                           *btv.test-ctx:view()*
 
 ‹t:view()› — where the focused window is SCROLLED to: ‹{ leftcol = <columns>,›
 ‹topline = <buffer line>, numbers = { <line per row> } }›.
@@ -389,7 +407,7 @@ out of the list.
 
 
 ==============================================================================
-29. ctx:gutter()                                       *btv.test-ctx:gutter()*
+30. ctx:gutter()                                       *btv.test-ctx:gutter()*
 
 ‹t:gutter()› — the focused window's reserved gutter, as ‹{ number_width =›
 ‹<cells>, sign_width = <cells>, gutter_text_width = <cells>, total = <cells> }›.
@@ -412,7 +430,7 @@ removes the column whatever its width says.
 
 
 ==============================================================================
-30. ctx:menu()                                           *btv.test-ctx:menu()*
+31. ctx:menu()                                           *btv.test-ctx:menu()*
 
 ‹t:menu()› — the open float-list menu, or nil when none is up: ‹{ items = { "…"›
 ‹}, selected = <1-based index|nil>, title = <string|nil> }›.
@@ -442,7 +460,7 @@ empty for every other user of the widget.
 
 
 ==============================================================================
-31. ctx:rulers()                                       *btv.test-ctx:rulers()*
+32. ctx:rulers()                                       *btv.test-ctx:rulers()*
 
 ‹t:rulers()› — the focused window's ‹'colorcolumn'› rulers, as the 1-based text
 columns the client is told to paint with the ‹ColorColumn› group.
@@ -463,7 +481,7 @@ Only the focused window, like ‹t:screen()›.
 
 
 ==============================================================================
-32. ctx:decor(row)                                      *btv.test-ctx:decor()*
+33. ctx:decor(row)                                      *btv.test-ctx:decor()*
 
 ‹t:decor([row])› — the decoration drawn ⟨beside⟩ the focused window's rows:
 virtual text, virtual lines, gutter signs, the gutter text column, the

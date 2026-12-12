@@ -1460,10 +1460,7 @@ impl Editor {
     fn ex_echo(&mut self, args: &str, kind: EchoKind) {
         match expr::eval_echo(args) {
             Ok(text) => match kind {
-                EchoKind::Transient => {
-                    self.message_error = false;
-                    self.message = text;
-                }
+                EchoKind::Transient => self.show_message(text, false),
                 EchoKind::Message => self.echo(text),
                 EchoKind::Error => self.echo_err(text),
             },

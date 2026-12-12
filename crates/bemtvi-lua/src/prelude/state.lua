@@ -122,6 +122,8 @@ local O_GLOBAL = {
   stal = "showtabline",
   laststatus = "laststatus",
   ls = "laststatus",
+  cmdheight = "cmdheight",
+  ch = "cmdheight",
   pummaxwidth = "pummaxwidth",
   pmw = "pummaxwidth",
   report = "report",
@@ -209,6 +211,7 @@ local O_GLOBAL_DEFAULT = {
   httpport = 0,
   showtabline = 1,
   laststatus = 2,
+  cmdheight = 1,
   pummaxwidth = 50,
   report = 2,
   showcmd = true,
@@ -440,12 +443,9 @@ btv._o_store = btv._o_store
     termguicolors = false,
     winblend = 0,
     pumblend = 0,
-    -- Read-mostly editor options plugins read to lay out
-    -- floats and gate behavior. Observable defaults matching neovim's; not yet
-    -- honored by the core (the client owns the cmdline / message regions), but a
-    -- read returns a sane value instead of nil (which a `- cmdheight` arithmetic
-    -- would choke on).
-    cmdheight = 1,
+    -- Read-mostly editor options plugins read to gate behavior. Observable
+    -- defaults matching neovim's; not honored by the core, but a read returns a
+    -- sane value instead of nil.
     eventignore = "",
     ambiwidth = "single",
     helplang = "en",

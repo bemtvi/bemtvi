@@ -607,6 +607,9 @@ pub struct GoMirror {
     pub incsearch: bool,
     pub showtabline: u8,
     pub laststatus: u8,
+    /// `'cmdheight'` — `1` keeps the bottom row for the command line, `0` hides it
+    /// while idle. Backs `vim.o.cmdheight` / `btv.o.cmdheight`.
+    pub cmdheight: u8,
     /// `'pummaxwidth'` — the popup menu's width cap in columns (`0` = no maximum).
     /// Backs `vim.o.pummaxwidth` / `btv.o.pummaxwidth`.
     pub pummaxwidth: u64,
@@ -1834,6 +1837,10 @@ pub struct UiMirror<'a> {
     /// The `'showcmd'` corner — the partly-typed command, already truncated to
     /// vim's 10 columns (`t:showcmd()`).
     pub showcmd: &'a str,
+    /// Whether the client paints the command row this frame: always at
+    /// `'cmdheight'` `1`, and at `0` only for a command line or a message
+    /// (`t:cmdline_shown()`).
+    pub cmdline_shown: bool,
     /// The focused window's one-shot scroll-animation descriptor, `Nil` on a frame
     /// that started no slide (`t:scroll()`).
     pub scroll: &'a rmpv::Value,
@@ -4058,6 +4065,7 @@ impl LuaRuntime {
             numbers,
             region_tabs,
             showcmd,
+            cmdline_shown,
             scroll,
             search,
             incsearch,
@@ -4118,6 +4126,10 @@ impl LuaRuntime {
         // and it is the only place a *withheld* mapped prefix is visible at all
         // (those keys never reach the editor, so no buffer/cursor state moves).
         ui.set("showcmd", showcmd)?;
+        // Whether the command row is painted at all: at `'cmdheight'` `0` it is
+        // hidden while idle, which no other view shows (the message and the command
+        // line are merely empty then, as they are on an idle reserved row).
+        ui.set("cmdline_shown", cmdline_shown)?;
         // The scroll-animation descriptor. It is a ONE-SHOT gesture — the frame that
         // starts a slide carries it and no other does — and it describes what the
         // client is about to animate, not any state the editor keeps. So it appears

@@ -663,6 +663,15 @@ pub struct View {
     /// Whether `message` is an error — the client paints the message line with the
     /// theme's red `ErrorMsg` highlight rather than the default foreground.
     pub message_error: bool,
+    /// `'cmdheight'` is `0`: the bottom screen row belongs to the windows, and the
+    /// command line is painted *over* it (not reserved below the windows) while
+    /// [`cmdline_hidden`](Self::cmdline_hidden) is false. `false` — the default, and
+    /// what an older server that sends no `cmdheight` gets — is the reserved row.
+    pub cmdline_overlay: bool,
+    /// The command row has nothing to show this frame (`'cmdheight'` `0`, no command
+    /// line, no message): the client paints no command row at all and the windows'
+    /// bottom row shows through. Always `false` at `'cmdheight'` `1`.
+    pub cmdline_hidden: bool,
     /// The `'guifont'` value (`"Fira Code,Symbols Nerd Font:h14"`), relayed from the
     /// server verbatim, so a client can tell when it changed. Empty means the client's
     /// own default. The TUI ignores it.
@@ -1101,7 +1110,40 @@ pub struct RegionTablines {
     pub bottom: RegionTabline,
 }
 
+/// Where the command line goes in a frame, from [`View::cmdline_layout`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CmdlineLayout {
+    /// Rows above the reserved command row: the windows area, chrome included.
+    /// The whole frame at `'cmdheight'` `0`.
+    pub windows_rows: u16,
+    /// The frame row the command line is painted on: always the last one.
+    pub row: u16,
+    /// Whether to paint the command row this frame (false only while it is hidden).
+    pub paint: bool,
+    /// Whether it is painted *over* the windows' bottom row (`'cmdheight'` `0`), so
+    /// it must cover what is under it, rather than on a row of its own.
+    pub overlay: bool,
+}
+
 impl View {
+    /// Screen rows the client keeps below the windows for the command line: `1`, or
+    /// `0` at `'cmdheight'` `0` (the command line is then painted over the windows'
+    /// bottom row while it is in use). The windows area is the frame minus this.
+    pub fn cmdline_rows(&self) -> u16 {
+        u16::from(!self.cmdline_overlay)
+    }
+
+    /// The command line's place in a frame `total_rows` tall: the rows the windows
+    /// get, the row it is painted on, and whether and how to paint it this frame.
+    pub fn cmdline_layout(&self, total_rows: u16) -> CmdlineLayout {
+        CmdlineLayout {
+            windows_rows: total_rows.saturating_sub(self.cmdline_rows()),
+            row: total_rows.saturating_sub(1),
+            paint: !self.cmdline_hidden,
+            overlay: self.cmdline_overlay,
+        }
+    }
+
     pub fn update(&mut self, params: &[Value]) {
         let Some(Value::Map(map)) = params.first() else {
             return;
@@ -1124,6 +1166,8 @@ impl View {
         self.message = map_str(map, "message");
         self.showcmd = map_str(map, "showcmd");
         self.message_error = map_get(map, "message_error").and_then(Value::as_bool) == Some(true);
+        self.cmdline_overlay = map_get(map, "cmdheight").and_then(Value::as_u64) == Some(0);
+        self.cmdline_hidden = map_get(map, "cmdline_shown").and_then(Value::as_bool) == Some(false);
         self.guifont = map_str(map, "guifont");
         self.guifont_spec = GuiFontSpec::from_value(map_get(map, "guifont_spec"));
         self.guiglyphoverflow = map_str(map, "guiglyphoverflow");

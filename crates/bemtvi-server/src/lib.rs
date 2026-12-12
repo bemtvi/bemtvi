@@ -582,6 +582,10 @@ pub struct ServerInit {
     /// it between edits so `:earlier {N}s` / the `:undolist` age column can be driven
     /// without sleeping. See [`EditHost::mono_stamp_secs`].
     pub mono_clock: Option<Arc<AtomicU64>>,
+    /// How long a plain message stays up at `'cmdheight'` `0`, in milliseconds.
+    /// `None` (the default) is [`MESSAGE_TIMEOUT_MS`]; a test passes a shorter one
+    /// rather than waiting out the real 5 seconds.
+    pub message_timeout_ms: Option<u64>,
     /// The filesystem backend the editor reads and writes buffers through. `None`
     /// (the default) uses the local disk ([`StdHostFs`]); the edit-host split will
     /// inject a daemon-backed [`HostFs`] here so buffer I/O — including the initial
@@ -1266,6 +1270,19 @@ pub struct EditHost {
     /// busiest. Cleared where the wake lands (both legs), which is also what frees the
     /// next frame to arm the frame after.
     picker_spin_armed: bool,
+    /// The message the `'cmdheight'` `0` timeout ([`MSG_TIMEOUT_TIMER_ID`]) is armed
+    /// for, as `(message_seq, text, timer id)`, or `None` when no timeout is pending. Compared
+    /// each frame against the editor's message so a new one restarts the wait and a
+    /// cleared one (or an error, or `'cmdheight'` `1`) disarms it.
+    msg_timeout: Option<(u64, String, u64)>,
+    /// Bumped on every arm of the message timeout; the arm's timer id is
+    /// [`MSG_TIMEOUT_TIMER_ID`] plus this (mod [`MSG_TIMEOUT_IDS`]). A timer event
+    /// already in flight when a re-arm aborts its task still arrives, carrying the
+    /// old id, and is ignored — so it can't clear the message armed after it.
+    msg_timeout_gen: u64,
+    /// How long a plain message stays up at `'cmdheight'` `0` ([`MESSAGE_TIMEOUT_MS`],
+    /// or a test's [`ServerInit::message_timeout_ms`]).
+    message_timeout_ms: u64,
     /// The outbound async-effect seam (Phase 4, Open Decision #6 (a)): the editor
     /// tick pushes redraws / notifications / responses to the client and hands
     /// timer / process / watch commands to the event-loop actor *through* this,
@@ -2441,6 +2458,9 @@ impl EditHost {
             #[cfg(feature = "native")]
             syntax_states: HashMap::new(),
             picker_spin_armed: false,
+            msg_timeout: None,
+            msg_timeout_gen: 0,
+            message_timeout_ms: MESSAGE_TIMEOUT_MS,
             #[cfg(feature = "native")]
             first_highlight_deferred: HashSet::new(),
             #[cfg(feature = "native")]
@@ -3089,7 +3109,7 @@ impl EditHost {
                 self.dispatch_statusline_clicks();
                 self.drain_feedkeys();
             }
-            Err(err) => self.editor.message = err,
+            Err(err) => self.editor.echo_err(err),
         }
         self.redraw();
         self.arm_sleep();
@@ -3341,6 +3361,13 @@ impl EditHost {
             // loop's arm): nothing to run here; the trailing `run_pending` drains the
             // callbacks the last convergence kept.
             if timer.id == MICROTASK_RESUME_TIMER_ID {
+                fired_any = true;
+                continue;
+            }
+            // And the `'cmdheight'` `0` message timeout (the browser twin of the
+            // native run loop's arm): the plain message has been up long enough.
+            if is_message_timeout_id(timer.id) {
+                self.on_message_timeout(timer.id);
                 fired_any = true;
                 continue;
             }
@@ -4079,8 +4106,10 @@ pub(crate) const INTERNAL_WATCH_BASE: u64 = 1 << 48;
 /// watch itself. A range rather than one of the single-id timers below because the
 /// retries are per buffer and can overlap.
 ///
-/// It must stay the **highest** base here: [`is_watch_retry_timer`] classifies by
-/// `id >= WATCH_RETRY_TIMER_BASE`, which is only unambiguous while nothing sits above it.
+/// [`is_watch_retry_timer`] classifies by `id >= WATCH_RETRY_TIMER_BASE`, but other
+/// editor timers sit above it ([`TS_QUERY_LIMIT_TIMER_ID`],
+/// [`MICROTASK_RESUME_TIMER_ID`] and the [`MSG_TIMEOUT_TIMER_ID`] range), so the run
+/// loop's `on_loop_events` must classify every one of those *before* it asks this.
 #[cfg(feature = "native")]
 pub(crate) const WATCH_RETRY_TIMER_BASE: u64 = 1 << 56;
 
@@ -4224,6 +4253,34 @@ pub(crate) const DIAG_DEBOUNCE_TIMER_ID: u64 = 1 << 53;
 /// the Worker's timer wheel ([`EditHost::fire_due_timers`]) — a remote or browser
 /// session must show the same "it is working" signal a local one does.
 pub(crate) const PICKER_SPIN_TIMER_ID: u64 = 1 << 54;
+
+/// The loop id of the **message timeout** — the one-shot that clears a plain
+/// message from the command row [`MESSAGE_TIMEOUT_MS`] after it appeared, at
+/// `'cmdheight'` `0` only (where that row is hidden while idle, so a message left
+/// up would keep covering the bottom window row). Re-armed from each frame when the
+/// message changes ([`EditHost::arm_message_timeout`]) and handled on both legs:
+/// the native run loop's timer arm and the Worker's timer wheel
+/// ([`EditHost::fire_due_timers`]).
+pub(crate) const MSG_TIMEOUT_TIMER_ID: u64 = 1 << 59;
+
+/// How many distinct ids, from [`MSG_TIMEOUT_TIMER_ID`] up, the message timeout cycles
+/// through (one per arm, so a stale wake is told from the current one).
+pub(crate) const MSG_TIMEOUT_IDS: u64 = 1 << 16;
+
+/// Whether `id` is one of the message timeout's ids.
+pub(crate) fn is_message_timeout_id(id: u64) -> bool {
+    (MSG_TIMEOUT_TIMER_ID..MSG_TIMEOUT_TIMER_ID + MSG_TIMEOUT_IDS).contains(&id)
+}
+
+/// How long a plain message stays on the command row at `'cmdheight'` `0`, unless
+/// [`ServerInit::message_timeout_ms`] says otherwise (a test's shorter wait).
+pub(crate) const MESSAGE_TIMEOUT_MS: u64 = 5_000;
+
+/// Whether `event` is the message-timeout wake ([`MSG_TIMEOUT_TIMER_ID`]).
+#[cfg(feature = "native")]
+pub(crate) fn is_message_timeout_timer(event: &LoopEvent) -> bool {
+    matches!(event, LoopEvent::Timer { id, .. } if is_message_timeout_id(*id))
+}
 
 /// How long one picker-spinner frame lasts. Ten frames, so a full turn is ~0.8s — fast
 /// enough to read as motion, slow enough that the repaint it drives is negligible next
@@ -5377,6 +5434,9 @@ where
     };
     host.mouse_clock = init.mouse_clock;
     host.mono_clock = init.mono_clock;
+    if let Some(ms) = init.message_timeout_ms {
+        host.message_timeout_ms = ms;
+    }
     // The `--lua` one-shot routes `print` / echo / error output to the real stdout/stderr
     // (no UI is attached to show the message line). Safe only here: this session's client
     // wire is an in-process duplex, so the process stdout is free.

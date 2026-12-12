@@ -63,7 +63,7 @@ impl Editor {
     /// The current window's text area as `(rows, cols)`, clamped to `u16` — the PTY
     /// winsize for a terminal shown there.
     pub fn current_text_area(&self) -> (u16, u16) {
-        let rows = self.text_height().clamp(1, u16::MAX as usize) as u16;
+        let rows = self.full_text_height().clamp(1, u16::MAX as usize) as u16;
         let cols = self.text_width().clamp(1, u16::MAX as usize) as u16;
         (rows, cols)
     }
@@ -255,7 +255,7 @@ impl Editor {
                 self.top = self
                     .buffer()
                     .line_count()
-                    .saturating_sub(self.text_height());
+                    .saturating_sub(self.full_text_height());
                 self.ensure_visible();
             } else {
                 // Terminal-normal keeps its own cursor, but a shrunk mirror may have

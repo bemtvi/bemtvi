@@ -553,10 +553,27 @@ end
 -- ```
 --
 -- Empty when nothing is pending — and always empty with `'showcmd'` off, which is
--- what the option means.
+-- what the option means. Empty at `'cmdheight'` `0` too, where no corner is drawn:
+-- the pending keys show in the status line then, through `t:statusline()`.
 function Ctx:showcmd()
   local ui = btv._ui
   return (ui and ui.showcmd) or ""
+end
+
+-- `t:cmdline_shown()` — whether the command row is painted this frame. Always
+-- true at `'cmdheight'` `1`. At `0` the row is hidden while idle and painted over
+-- the windows' bottom row only for a command line, a prompt or a message, so this
+-- is how a spec tells "the row is up, showing nothing" from "the row is gone".
+--
+-- ```lua
+-- t:cmd("set cmdheight=0")
+-- btv.test.expect(t:cmdline_shown()).to_be(false)
+-- t:feed(":")
+-- btv.test.expect(t:cmdline_shown()).to_be(true)
+-- ```
+function Ctx:cmdline_shown()
+  local ui = btv._ui
+  return ui == nil or ui.cmdline_shown ~= false
 end
 
 -- `t:scroll()` — the scroll-animation gesture the last frame started, as

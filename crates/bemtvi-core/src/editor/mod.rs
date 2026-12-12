@@ -266,6 +266,16 @@ fn is_error_line(line: &str) -> bool {
     digits > 0 && rest.as_bytes().get(digits) == Some(&b':')
 }
 
+/// Whether `line` reads as one of vim's numbered *warnings* (`W10:`, `W12:` …) — the
+/// file-changed-on-disk family among them, which warn of lost work.
+fn is_warning_line(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix('W') else {
+        return false;
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0 && rest.as_bytes().get(digits) == Some(&b':')
+}
+
 /// Trim a bounded ring to its newest `cap` entries (dropping the oldest from the
 /// front) — the history rings (`'history'`; a cap of 0 disables that history)
 /// and the `:messages` log share it.
@@ -1012,6 +1022,10 @@ pub struct Editor {
     /// after a `message.clear()` (an empty message never renders); the next
     /// non-empty assignment always refreshes it.
     pub message_error: bool,
+    /// Bumped by every [`Editor::echo`] / [`Editor::echo_err`], so a message echoed
+    /// twice with the same text still reads as a new one. The server keys the
+    /// `'cmdheight'` `0` message timeout on it ([`Editor::message_seq`]).
+    message_seq: u64,
     /// History of every message shown, the backing store for `:messages`. Each
     /// entry is one line carrying its error flag (see [`LoggedMessage`]).
     pub messages: Vec<LoggedMessage>,
@@ -1377,7 +1391,11 @@ pub struct Editor {
     pub highlights: Highlights,
 
     width: usize,
+    /// The windows-area height the layout uses: the client's reported height, plus
+    /// the command row at `'cmdheight'` `0` (see [`Editor::resize`]).
     height: usize,
+    /// The height the client last reported — the screen minus the command row.
+    client_height: usize,
     /// Remembered target column for vertical motion (vim's `curswant`).
     desired_col: usize,
     /// When set, vertical motion sticks to end-of-line (set by `$`).
@@ -1662,6 +1680,11 @@ pub struct Editor {
     /// (`globals.h`), widened from its drags-in-Visual to the whole gesture — a press
     /// inside the margin yanking the view out from under the pointer is the same bug.
     mouse_dragging: bool,
+    /// A left press landed on the command line painted over the windows' bottom row
+    /// (`'cmdheight'` `0`) and was swallowed; the drags and the release of that same
+    /// gesture are swallowed too, so nothing acts on the second half of a click it
+    /// never saw.
+    mouse_swallowed: bool,
 
     /// The global screen cell of the most recent processed mouse event (press, drag,
     /// release, or wheel), backing [`mouse_pos`](Self::mouse_pos) / `vim.fn.getmousepos`.
@@ -2373,6 +2396,7 @@ impl Editor {
             search_origin: Cursor::default(),
             message: String::new(),
             message_error: false,
+            message_seq: 0,
             messages: Vec::new(),
             views: HashMap::new(),
             view_selects: Vec::new(),
@@ -2438,6 +2462,7 @@ impl Editor {
             highlights: Highlights::new(),
             width: 80,
             height: 24,
+            client_height: 24,
             desired_col: 0,
             desired_eol: false,
             preserve_desired: false,
@@ -2503,6 +2528,7 @@ impl Editor {
             statusline_click_seq: None,
             mouse_resize: None,
             mouse_dragging: false,
+            mouse_swallowed: false,
             last_mouse: None,
             pointer_is_latest: false,
             popup_request: false,
@@ -3278,6 +3304,7 @@ impl Editor {
             self.beep();
         }
         self.message = msg;
+        self.message_seq = self.message_seq.wrapping_add(1);
     }
 
     /// Like [`Editor::echo`], but force every recorded line to the *error* level
@@ -3289,6 +3316,7 @@ impl Editor {
         self.message_error = true;
         self.beep();
         self.message = msg;
+        self.message_seq = self.message_seq.wrapping_add(1);
     }
 
     /// Append `text` to the `:messages` history *only* — leaving the message
@@ -3353,6 +3381,85 @@ impl Editor {
     /// extent the core knows, and is close enough for float geometry.
     pub fn screen_size(&self) -> (usize, usize) {
         (self.width, self.height)
+    }
+
+    /// The global row the command line is drawn on: the row just below the windows
+    /// area at `'cmdheight'` `1`, and the windows area's own bottom row at `0`, where
+    /// the client paints the command line over it while it is in use.
+    pub fn cmdline_row(&self) -> usize {
+        if self.options.cmdheight == 0 {
+            self.height.saturating_sub(1)
+        } else {
+            self.height
+        }
+    }
+
+    /// The text the idle message line shows when no real message is up: the
+    /// terminal-mode exit hint, or `recording @a` (vim's announcement). At
+    /// `'cmdheight'` `0` each would hold the hidden row up: the hint never shows
+    /// there, and the recording only when no status line is drawn to carry it.
+    pub(crate) fn idle_row_placeholder(&self) -> Option<String> {
+        if !self.idle_row_placeholder_shown() {
+            return None;
+        }
+        if self.mode == Mode::Terminal {
+            return Some("-- TERMINAL --  (<C-\\><C-n> or 3×<Esc> to exit)".to_string());
+        }
+        self.recording_register()
+            .map(|reg| format!("recording @{reg}"))
+    }
+
+    /// Whether [`idle_row_placeholder`](Self::idle_row_placeholder) has something to
+    /// show, without building it — the cheap test the per-motion paths ask. The
+    /// mode and register are checked before the walk over the open regions.
+    pub(crate) fn idle_row_placeholder_shown(&self) -> bool {
+        if self.options.cmdheight != 0 {
+            return self.mode == Mode::Terminal || self.recording_register().is_some();
+        }
+        // At `0` the terminal hint never shows: with no status line under it, the row
+        // it would hold up is the PTY's own last row, which a full-screen program
+        // draws its key bar or prompt on.
+        self.mode != Mode::Terminal
+            && self.recording_register().is_some()
+            && !self.any_status_line_shown()
+    }
+
+    /// Whether the command row has something to show from the core's side: a command
+    /// line, a message, or an idle placeholder. At `'cmdheight'` `0` this is when the
+    /// row is painted over the windows' bottom row.
+    pub(crate) fn cmdline_in_use(&self) -> bool {
+        self.mode == Mode::Command || !self.message.is_empty() || self.idle_row_placeholder_shown()
+    }
+
+    /// Put `text` on the message line without recording it in `:messages` — the
+    /// transient forms (`:echo`, the search pattern a search leaves, a `:set`
+    /// readout). Bumps [`Editor::message_seq`] like [`Editor::echo`] does, so a
+    /// repeat of the same text counts as a new message.
+    pub(crate) fn show_message(&mut self, text: String, error: bool) {
+        self.message = text;
+        self.message_error = error;
+        self.message_seq = self.message_seq.wrapping_add(1);
+    }
+
+    /// Whether the message line holds a question waiting for its answer key (the
+    /// `:s///c` confirm prompt) rather than a message. Such a line never times
+    /// out at `'cmdheight'` `0`: it stays until it is answered.
+    pub fn message_is_prompt(&self) -> bool {
+        self.subst_confirm.is_some()
+    }
+
+    /// Whether the message on the message line stays until the user acts on it,
+    /// rather than timing out at `'cmdheight'` `0`: an error, a numbered warning
+    /// (`W12: …changed on disk…` and kin, which warn of lost work), or a prompt.
+    pub fn message_is_sticky(&self) -> bool {
+        self.message_error || is_warning_line(&self.message) || self.message_is_prompt()
+    }
+
+    /// The sequence number of the message on the message line, bumped by each
+    /// [`Editor::echo`] / [`Editor::echo_err`]. Paired with the text, it tells a new
+    /// message from the one already shown even when the two read the same.
+    pub fn message_seq(&self) -> u64 {
+        self.message_seq
     }
 
     /// Produce a [`View`] of the current state for a text viewport of the given

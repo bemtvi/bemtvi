@@ -3111,6 +3111,7 @@ impl EditHost {
             incsearch: go.incsearch,
             showtabline: go.showtabline,
             laststatus: go.laststatus,
+            cmdheight: go.cmdheight,
             pummaxwidth: go.pummaxwidth as u64,
             report: go.report as u64,
             showcmd: go.showcmd,
@@ -3566,6 +3567,62 @@ impl EditHost {
             delay_ms: crate::PREVIEW_HL_DEBOUNCE_MS,
             repeat_ms: 0,
         });
+    }
+
+    /// Keep the `'cmdheight'` `0` message timeout in step with the message on screen.
+    /// Called from every frame: a plain (non-error) message that is new since the
+    /// last frame arms [`MSG_TIMEOUT_TIMER_ID`] (replacing a pending wait, so a fresh
+    /// message gets the full time); a cleared message, an error or numbered warning,
+    /// a prompt waiting for its answer (`:s///c`), an open command line (which covers
+    /// the message), or `'cmdheight'` `1` stops it. An error stays until the next key instead ([`Self::process_key`]).
+    ///
+    /// Routed through `apply_loop_op` like the picker spinner, so the native run
+    /// loop and the browser's timer wheel both drive it.
+    pub(crate) fn arm_message_timeout(&mut self, cmdheight: u8) {
+        // Not while a command line covers the message either: it isn't on screen
+        // yet, so its time starts once the line closes.
+        let wanted = cmdheight == 0
+            && !self.editor.message.is_empty()
+            && !self.editor.message_is_sticky()
+            && self.editor.mode != bemtvi_core::Mode::Command;
+        let seq = self.editor.message_seq();
+        // Compared in place first: the message stays up for frames on end, and a
+        // clone of it per frame would be wasted.
+        let unchanged = match &self.msg_timeout {
+            Some((s, text, _)) => wanted && *s == seq && *text == self.editor.message,
+            None => !wanted,
+        };
+        if unchanged {
+            return;
+        }
+        if let Some((_, _, id)) = self.msg_timeout.take() {
+            self.apply_loop_op(bemtvi_lua::LoopOp::TimerStop { id });
+        }
+        if wanted {
+            self.msg_timeout_gen = self.msg_timeout_gen.wrapping_add(1);
+            let id = crate::MSG_TIMEOUT_TIMER_ID + self.msg_timeout_gen % crate::MSG_TIMEOUT_IDS;
+            self.msg_timeout = Some((seq, self.editor.message.clone(), id));
+            self.apply_loop_op(bemtvi_lua::LoopOp::TimerStart {
+                id,
+                delay_ms: self.message_timeout_ms,
+                repeat_ms: 0,
+            });
+        }
+    }
+
+    /// The message timeout timer `id` fired: clear the message it was armed for, if
+    /// that arm is still the current one and its message is still on screen. A wake
+    /// from an earlier arm (sent before the re-arm aborted its task) is ignored.
+    pub(crate) fn on_message_timeout(&mut self, id: u64) {
+        if self.msg_timeout.as_ref().map(|(_, _, i)| *i) != Some(id) {
+            return;
+        }
+        let Some((seq, text, _)) = self.msg_timeout.take() else {
+            return;
+        };
+        if self.editor.message_seq() == seq && self.editor.message == text {
+            self.editor.message.clear();
+        }
     }
 
     /// Route one [`LoopOp`]: enqueue a `Schedule` for the `run_pending` drain, or

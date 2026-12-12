@@ -84,6 +84,9 @@
   .seccur { background: #ebf3f3; color: #1e1e24; }
   .cur-mc { background: var(--accent); color: #121216; font-weight: 700; }
   .cmdline { position: absolute; left: 0; height: var(--ch); line-height: var(--ch); color: var(--fg); }
+  /* At `'cmdheight'` `0` the command line is drawn over the windows' bottom row, so it
+     needs an opaque background, and must sit above that row's window content. */
+  .cmdline.overlay { background: var(--bg, #1e1e24); z-index: 5; white-space: pre; }
   /* A block element drawn as a box (see `blockElementHtml`): one cell, one full row. */
   .blk { display: inline-block; width: var(--cw); height: var(--ch); vertical-align: top; }
   .diag-underline { text-decoration: underline wavy; text-decoration-thickness: 1px; text-underline-offset: 2px; }
@@ -1854,7 +1857,9 @@
         ? (view.tabline_segments?.length || view.tabline.length)
         : view.tabline.length;
       const tablineRows = hasTabline ? 1 : 0;
-      const cmdRow = editorRows; // command line sits just past the editor area
+      // The command line sits just past the reported editor area: a row of its own,
+      // or, at `'cmdheight'` `0`, the windows' bottom row (`windowsRows() - 1`).
+      const cmdRow = editorRows;
       // Whether JS tree-sitter highlighting is active this frame; each window resolves
       // its own spans via `spansForWindow` (so an unfocused code window keeps its colors).
       const jsHl = !serverStyled;
@@ -1878,7 +1883,9 @@
       // The btv.ui.float content float (LSP hover / signature help) — server-agnostic
       // like the menu, so it renders regardless of `serverStyled`.
       if (view.float) renderContentFloat(view.float, tablineRows);
-      renderCommand(cmdRow);
+      // A hidden command row (`'cmdheight'` `0`, idle) paints nothing: the windows'
+      // bottom row shows through. An older server sends no `cmdline_shown`.
+      if (view.cmdline_shown !== false) renderCommand(cmdRow);
       // Keep a modeless caret's blink phase across the rebuilt cursor span.
       const cur = document.getElementById(CURSOR_ID);
       if (cur && view.caret) cur.style.animationDelay = `-${(performance.now() - blinkSince) % CARET_CYCLE_MS}ms`;
@@ -1899,8 +1906,16 @@
       if (key !== blinkKey) { blinkKey = key; blinkSince = performance.now(); }
     }
 
+    // The rows the windows lay out over: the grid minus the command row, or, at
+    // `'cmdheight'` `0`, the whole grid (the server adds that row back, and the
+    // command line is painted over the windows' bottom row while it is in use).
+    // `editorRows` stays what the client reports, so toggling the option needs no
+    // resize round trip.
+    function windowsRows() {
+      return editorRows + (view && view.cmdheight === 0 ? 1 : 0);
+    }
     function winRect(w) {
-      return w.rect || { x: 0, y: 0, width: cols, height: editorRows };
+      return w.rect || { x: 0, y: 0, width: cols, height: windowsRows() };
     }
     // The permanent dock band geometry for this frame (cells). Each open dock
     // reserves its content extent plus one separator cell toward the main area; the
@@ -1916,7 +1931,7 @@
       const midY = topBand + tablineRows;
       const midH = Math.max(
         1,
-        editorRows - topBand - tablineRows - globalStatusRows - bottomBand
+        windowsRows() - topBand - tablineRows - globalStatusRows - bottomBand
       );
       return { dl, dr, dt, db, topBand, bottomBand, leftBand, rightBand, midY, midH, globalStatusRows };
     }
@@ -3575,7 +3590,7 @@
     }
     function renderCommand(cmdRow) {
       const el = document.createElement("div");
-      el.className = "cmdline";
+      el.className = view.cmdheight === 0 ? "cmdline overlay" : "cmdline";
       el.style.top = cmdRow * ch + "px";
       el.style.width = cols * cw + "px";
       if (view.command_mode) {
@@ -4005,7 +4020,7 @@
       if (g.dl > 0 && inMid && col === g.dl) return "col";
       if (g.dr > 0 && inMid && col === cols - res(g.dr)) return "col";
       if (g.dt > 0 && col < cols && row === g.dt) return "row";
-      if (g.db > 0 && col < cols && row === editorRows - res(g.db)) return "row";
+      if (g.db > 0 && col < cols && row === windowsRows() - res(g.db)) return "row";
       // Split separators (and the status row one cell above a horizontal one).
       for (const s of (view.separators || [])) {
         const o = regionOrigin(s.region, tablineRows);

@@ -37,6 +37,11 @@ pub struct Options {
     /// `0/1/2` toggle the per-window status row; `3` additionally docks one global
     /// row in [`crate::Editor`]'s relayout, like the tabline at the top.
     pub laststatus: u8,
+    /// Screen rows the command line keeps when idle: `1` (vim's default) reserves
+    /// the bottom row for it; `0` gives that row to the windows and draws the
+    /// command line over the bottom row only while it is in use (a `:` / `/` / `?`
+    /// line, a prompt, a message). See [`crate::Editor::cmdline_row`].
+    pub cmdheight: u8,
     /// Maximum width in columns of the cursor-anchored popup menu — the completion
     /// popup and `btv.ui.select` — or `0` for no maximum. The box is otherwise sized
     /// to its **widest** row, so a single outlier candidate (a generated identifier,
@@ -416,6 +421,7 @@ impl Options {
             // not a mode, and `httpport` 33903 is not the intended port.
             ("showtabline", Num(n)) => self.showtabline = (*n).clamp(0, 2) as u8,
             ("laststatus", Num(n)) => self.laststatus = (*n).clamp(0, 3) as u8,
+            ("cmdheight", Num(n)) => self.cmdheight = (*n).clamp(0, 1) as u8,
             ("pummaxwidth", Num(n)) => self.pummaxwidth = (*n).clamp(0, i64::MAX) as usize,
             ("report", Num(n)) => self.report = (*n).clamp(0, i64::MAX) as usize,
             ("mousetime", Num(n)) => self.mousetime = (*n).clamp(0, i64::MAX) as usize,
@@ -482,6 +488,7 @@ impl Options {
             "workspacepersistunnamed" => Bool(self.workspace_persist_unnamed),
             "showtabline" => Num(self.showtabline as i64),
             "laststatus" => Num(self.laststatus as i64),
+            "cmdheight" => Num(self.cmdheight as i64),
             "pummaxwidth" => Num(self.pummaxwidth as i64),
             "report" => Num(self.report as i64),
             "mousetime" => Num(self.mousetime as i64),
@@ -638,6 +645,8 @@ impl Default for Options {
             showtabline: 1,
             // Every window carries its own status line (vim's default).
             laststatus: 2,
+            // The command line keeps its own row (vim's default).
+            cmdheight: 1,
             // Wide enough for any ordinary identifier plus its kind, narrow enough
             // that one outlier candidate can't stretch the popup across the window.
             pummaxwidth: 50,
@@ -2372,6 +2381,13 @@ static OPTIONS: &[OptionInfo] = {
             kind: Num,
             scope: Global,
             doc: "When to show the status line: 0 never, 1 when >1, 2 always, 3 global.",
+        },
+        OptionInfo {
+            name: "cmdheight",
+            abbrev: Some("ch"),
+            kind: Num,
+            scope: Global,
+            doc: "Rows the command line keeps: 1, or 0 to show it only while in use.",
         },
         OptionInfo {
             name: "pummaxwidth",

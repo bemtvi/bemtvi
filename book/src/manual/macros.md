@@ -13,7 +13,9 @@ behaviour is vim's; the bindings are bemtvi's.
 ```
 
 While a recording is open the message line reads `recording @a`, exactly as vim
-announces it, and the `macro` statusline segment shows the same.
+announces it, and the `macro` statusline segment shows the same. With
+[`'cmdheight'`](../reference/options.md#cmdheight) at `0` the built-in status line
+shows it instead of the message line.
 
 ## Why not `q` and `@`?
 

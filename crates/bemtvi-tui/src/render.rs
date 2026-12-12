@@ -324,7 +324,20 @@ pub(crate) fn render(
         store.retain_live(view);
     }
     let dock = DockLayout::new(frame.area(), view, tabline_rows, global_status_rows);
-    let (tabline_area, cmd_area) = (dock.tabline, dock.cmd);
+    // At `'cmdheight'` `0` no row is reserved: the command line is drawn over the
+    // frame's last row (the windows' bottom row) while it is in use.
+    let cmd_area = if view.cmdline_overlay {
+        let f = frame.area();
+        Rect::new(
+            f.x,
+            f.y + f.height.saturating_sub(1),
+            f.width,
+            f.height.min(1),
+        )
+    } else {
+        dock.cmd
+    };
+    let tabline_area = dock.tabline;
     let global_status_area = dock.global_status;
 
     if tabline_rows > 0 {
@@ -408,7 +421,11 @@ pub(crate) fn render(
         render_status(frame, global_status_area, &view.global_status, view, true);
     }
 
-    render_command(frame, cmd_area, view);
+    // Nothing to show on a hidden command row (`'cmdheight'` `0`, idle): the
+    // windows' bottom row stays visible.
+    if !view.cmdline_hidden {
+        render_command(frame, cmd_area, view);
+    }
 
     // The insert-mode completion popup floats over the focused window's text area,
     // drawn after the windows so it sits on top.
@@ -517,6 +534,13 @@ pub(crate) fn render(
         let row = inner
             .y
             .saturating_add(cursor_row.min(inner.height.saturating_sub(1)));
+        // At `'cmdheight'` `0` a message can cover the cursor's row (a window with no
+        // status line below it reaches the frame's last row). The cursor is hidden
+        // under it, as in the GPU and web clients, rather than drawn over the text.
+        if view.cmdline_overlay && !view.cmdline_hidden && row == cmd_area.y {
+            blank_columns_under_wide_glyphs(frame.buffer_mut());
+            return;
+        }
         frame.set_cursor_position((col, row));
         // A block cursor (normal / visual) envelops the full display width of the
         // grapheme it sits on — a wide CJK/emoji glyph, or a `^X` / `<xx>`
@@ -630,12 +654,12 @@ impl DockLayout {
             view.dock_bottom,
         );
         let v = Layout::vertical([
-            Constraint::Length(res(dt)),            // top dock (above the tabline)
-            Constraint::Length(tabline_rows),       // tabline
-            Constraint::Min(1),                     // mid: left | main | right
-            Constraint::Length(global_status_rows), // global status (laststatus=3)
-            Constraint::Length(res(db)),            // bottom dock
-            Constraint::Length(1),                  // command line
+            Constraint::Length(res(dt)),             // top dock (above the tabline)
+            Constraint::Length(tabline_rows),        // tabline
+            Constraint::Min(1),                      // mid: left | main | right
+            Constraint::Length(global_status_rows),  // global status (laststatus=3)
+            Constraint::Length(res(db)),             // bottom dock
+            Constraint::Length(view.cmdline_rows()), // command line (0: an overlay)
         ])
         .split(area);
         let (top_band, tabline, mid, global_status, bottom_band, cmd) =
@@ -2748,7 +2772,9 @@ fn render_command(frame: &mut Frame, area: Rect, view: &View) {
     let base = msg_area_style(view);
     // Fill the whole row with the message-area background first, so the idle row
     // (and the blank tail past a short command / message) carries the theme rather
-    // than the terminal default.
+    // than the terminal default. Cleared first: at `'cmdheight'` `0` the row is the
+    // windows' bottom row, whose glyphs must not show past a short message.
+    frame.render_widget(Clear, area);
     frame.render_widget(Paragraph::new("").style(base), area);
     if view.command_mode {
         frame.render_widget(

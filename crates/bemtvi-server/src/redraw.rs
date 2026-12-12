@@ -22,6 +22,44 @@ use std::collections::HashMap;
 const SHOWCMD_COLS: usize = 10;
 
 impl EditHost {
+    /// The `'showcmd'` text: the editor's own pending run (count, operator,
+    /// register, the key waiting for its argument, or the selection's size) **plus**
+    /// whatever the keymap matcher is still withholding — a half-typed mapped prefix
+    /// (`<Space>f`) never reaches the editor, so only the matcher knows about it.
+    /// Truncated to vim's 10 columns, keeping the tail: the keys you typed most
+    /// recently are the ones worth seeing. Empty with `'noshowcmd'`. Shared by the
+    /// command-row corner and the status line's `showcmd` segment / `%S`.
+    pub(crate) fn composed_showcmd(&self) -> String {
+        if !self.editor.options.showcmd {
+            return String::new();
+        }
+        let mut sc = self.editor.showcmd();
+        sc.push_str(&self.keymaps.pending_notation());
+        let over = sc.chars().count().saturating_sub(SHOWCMD_COLS);
+        if over > 0 {
+            sc = sc.chars().skip(over).collect();
+        }
+        sc
+    }
+
+    /// Put the [`composed_showcmd`](Self::composed_showcmd) text into the focused
+    /// window's status-line context (and the global bar's, at `'laststatus'` `3`),
+    /// for the `showcmd` segment and `%S` — the line `StatuslineCtx::focused` marks,
+    /// which is another window's when the focused one has no status line. Only one:
+    /// vim draws one showcmd, and every split repeating it would read as each having
+    /// its own.
+    fn fill_status_showcmd(&self, view: &mut bemtvi_core::view::View, showcmd: &str) {
+        if showcmd.is_empty() {
+            return;
+        }
+        if let Some(win) = view.windows.iter_mut().find(|w| w.status_ctx.focused) {
+            win.status_ctx.showcmd = showcmd.to_string();
+        }
+        if let Some(ctx) = view.global_statusline.as_mut() {
+            ctx.showcmd = showcmd.to_string();
+        }
+    }
+
     /// Push the current view to the client as a single `redraw` notification
     /// carrying an bemtvi-native view map (no neovim grid protocol). The map holds
     /// the **global** chrome (mode, command line, message, panel, popup) plus a
@@ -67,7 +105,11 @@ impl EditHost {
         // *buffer*, not per frame — the verdict is stored as the buffer's
         // explicit filetype, so the render path never reaches the sandbox.
         self.editor.settle_filetype_detect();
-        let view = self.editor.view(w, h);
+        let mut view = self.editor.view(w, h);
+        // Computed once per frame: the status line and the command-row corner share it
+        // (it can walk the selection, so it isn't free).
+        let showcmd_full = self.composed_showcmd();
+        self.fill_status_showcmd(&mut view, &showcmd_full);
 
         // Refresh every visible buffer's highlights from the in-process engine for
         // the freshly-settled viewports (same-frame, memoized per content+view) — not
@@ -117,20 +159,14 @@ impl EditHost {
         #[cfg(not(feature = "native"))]
         let theme = self.syntax_theme(&mut styles);
 
-        // `'showcmd'`: the corner display is the editor's own pending run (count,
-        // operator, register, the key waiting for its argument) **plus** whatever the
-        // keymap matcher is still withholding — a half-typed mapped prefix
-        // (`<Space>f`) never reaches the editor, so only the matcher knows about it.
-        // Truncated to vim's 10 columns, keeping the tail: the keys you typed most
-        // recently are the ones worth seeing.
-        let showcmd = if self.editor.global_options().showcmd {
-            let mut sc = view.showcmd.clone();
-            sc.push_str(&self.keymaps.pending_notation());
-            let over = sc.chars().count().saturating_sub(SHOWCMD_COLS);
-            if over > 0 {
-                sc = sc.chars().skip(over).collect();
-            }
-            sc
+        // The `'showcmd'` corner ([`Self::composed_showcmd`]).
+        // `'cmdheight'` `0`: the command row is hidden while idle, so nothing that
+        // isn't a real message may bring it up — not the showcmd corner, not the
+        // under-cursor diagnostic (each would pop the row up on a keystroke or a
+        // cursor move).
+        let cmdheight = self.editor.options.cmdheight;
+        let showcmd = if cmdheight != 0 {
+            showcmd_full
         } else {
             String::new()
         };
@@ -146,12 +182,19 @@ impl EditHost {
             (view.message.clone(), view.message_error)
         } else if !self.editor.message.is_empty() {
             (self.editor.message.clone(), self.editor.message_error)
+        } else if cmdheight == 0 {
+            (String::new(), false)
         } else {
             // The under-cursor diagnostic reads the merged (LSP + `btv.diagnostic.set`)
             // store both builds share. It's informational on the message line, so it
             // isn't painted as an error.
             (self.diagnostic_under_cursor().unwrap_or_default(), false)
         };
+
+        // Whether the client paints the command row this frame: always at
+        // `'cmdheight'` `1`; at `0` only for a command line or a message.
+        let cmdline_shown = cmdheight != 0 || view.command_mode || !message.is_empty();
+        self.arm_message_timeout(cmdheight);
 
         // The global `'statusline'` / `'tabline'` formats (empty ⇒ the built-in
         // look), read once and shared across the window status + tabline projection.
@@ -408,6 +451,7 @@ impl EditHost {
                 numbers: &numbers_v,
                 region_tabs: &region_tablines,
                 showcmd: &showcmd,
+                cmdline_shown,
                 scroll: &self.test_scroll,
                 search: &layer("search"),
                 incsearch: &layer("incsearch"),
@@ -470,6 +514,8 @@ impl EditHost {
                 Value::from(unicode::display_line(message.as_str()).as_ref()),
             ),
             (Value::from("message_error"), Value::from(message_error)),
+            (Value::from("cmdheight"), Value::from(cmdheight)),
+            (Value::from("cmdline_shown"), Value::from(cmdline_shown)),
             (
                 Value::from("showcmd"),
                 Value::from(unicode::display_line(showcmd.as_str()).as_ref()),
@@ -1077,7 +1123,7 @@ impl EditHost {
     ) -> Result<Vec<statusline::Piece>, String> {
         let default;
         let fmt = if statusline_fmt.is_empty() {
-            default = default_statusline(mode_label, ctx);
+            default = default_statusline(mode_label, ctx, self.editor.options.cmdheight == 0);
             &default
         } else {
             statusline_fmt
@@ -1135,7 +1181,9 @@ impl EditHost {
     ) -> Option<bemtvi_core::statusline::ClickAction> {
         use bemtvi_core::ClickSurface;
         let (w, h) = self.ui?;
-        let view = self.editor.view(w, h);
+        let mut view = self.editor.view(w, h);
+        let showcmd = self.composed_showcmd();
+        self.fill_status_showcmd(&mut view, &showcmd);
         let win = view.windows.iter().find(|win| win.id.0 == win_id)?;
         let ctx = &win.status_ctx;
 
@@ -1711,7 +1759,16 @@ fn segment_value(text: &str, style: Value) -> Value {
 /// right-aligned encoding + position stay visible. Without it the cut would default
 /// to the `%=` marker, and a long path would overflow the prefix and drop the whole
 /// right-aligned section — hiding the encoding behind a `>`.
-fn default_statusline(mode_label: &str, ctx: &bemtvi_core::statusline::StatuslineCtx) -> String {
+///
+/// With the command row hidden (`'cmdheight'` `0`, `hidden_cmdline`), the two
+/// things that row used to carry while idle move here, ahead of the encoding, in
+/// the focused window's line only: the partly-typed command (`%S`) and
+/// `recording @a`.
+fn default_statusline(
+    mode_label: &str,
+    ctx: &bemtvi_core::statusline::StatuslineCtx,
+    hidden_cmdline: bool,
+) -> String {
     let mut enc = ctx.fileencoding.clone();
     if ctx.bomb {
         enc.push_str("[bom]");
@@ -1719,9 +1776,22 @@ fn default_statusline(mode_label: &str, ctx: &bemtvi_core::statusline::Statuslin
     if ctx.unterminated_file && ctx.buftype.is_empty() {
         enc.push_str("[noeol]");
     }
+    let mut extra = String::new();
+    if hidden_cmdline && ctx.focused {
+        if !ctx.showcmd.is_empty() {
+            extra.push_str("%S  ");
+        }
+        if let Some(reg) = ctx.recording {
+            extra.push_str(&format!(
+                "recording @{}  ",
+                reg.to_string().replace('%', "%%")
+            ));
+        }
+    }
     format!(
-        " {}  %<%f%m%={}  %l,%c ",
+        " {}  %<%f%m%={}{}  %l,%c ",
         mode_label.replace('%', "%%"),
+        extra,
         enc.replace('%', "%%"),
     )
 }

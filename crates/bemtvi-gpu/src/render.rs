@@ -723,7 +723,7 @@ impl Renderer {
         let (cols, total_rows) = self.grid_size();
         let geo = Geometry {
             cols,
-            rows: total_rows.saturating_sub(1),
+            rows: view.cmdline_layout(total_rows).windows_rows,
             tabline_rows: u16::from(!view.tabline.is_empty()),
             global_status_rows: u16::from(!view.global_status.is_empty()),
         };
@@ -742,7 +742,7 @@ impl Renderer {
         let (cols, total_rows) = self.grid_size();
         let geo = Geometry {
             cols,
-            rows: total_rows.saturating_sub(1),
+            rows: view.cmdline_layout(total_rows).windows_rows,
             tabline_rows: u16::from(!view.tabline.is_empty()),
             global_status_rows: u16::from(!view.global_status.is_empty()),
         };
@@ -1047,7 +1047,10 @@ impl Renderer {
         image_draws: &mut Vec<ImageDraw>,
     ) {
         let (cols, total_rows) = self.grid_size();
-        let cmd_row = total_rows.saturating_sub(1);
+        // The command line is on the last row: a row of its own, or, at `'cmdheight'`
+        // `0`, painted over the windows' bottom row while it is in use.
+        let cmd = view.cmdline_layout(total_rows);
+        let cmd_row = cmd.row;
 
         // Chrome rows the windows area gives up: the tabline at the top (≥2 tabs)
         // and the global status line at the bottom. The server already sized the
@@ -1068,7 +1071,8 @@ impl Renderer {
         );
         let (top_band, bottom_band, left_band, right_band) = (res(dt), res(db), res(dl), res(dr));
         let mid_y = top_band + tabline_rows;
-        let mid_h = cmd_row
+        let mid_h = cmd
+            .windows_rows
             .saturating_sub(top_band)
             .saturating_sub(tabline_rows)
             .saturating_sub(global_status_rows)
@@ -1229,6 +1233,19 @@ impl Renderer {
             .map(|w| region_origin(w.region))
             .unwrap_or((main_x, mid_y));
         let popups_from = overlay_quads.len();
+        // At `'cmdheight'` `0` the command line is drawn over the windows' bottom row,
+        // in the overlay layer on an opaque fill so the window text under it doesn't
+        // show through — and before the popups, so a popup reaching the last row
+        // stays on top of it (as in the TUI and the web client), and counted in
+        // `popup_px`, so hovering it doesn't show the text I-beam. Nothing at all
+        // while that hidden row is idle.
+        if cmd.overlay && cmd.paint {
+            let bg = style_bg(&view.msg_area)
+                .or_else(|| style_bg(&view.normal))
+                .unwrap_or(DEFAULT_BG);
+            self.fill_popup(overlay_quads, overlay_items, 0, cmd_row, cols, 1, bg);
+            self.build_cmdline(view, cmd_row, overlay_quads, overlay_items);
+        }
         self.build_pmenu(view, focus_origin, overlay_quads, overlay_items);
 
         // The floating selectable-list menu (`btv.ui.select`), in the same overlay
@@ -1245,7 +1262,9 @@ impl Renderer {
             .collect();
 
         // The global command / message line on the reserved bottom row.
-        self.build_cmdline(view, cmd_row, quads, items);
+        if !cmd.overlay {
+            self.build_cmdline(view, cmd_row, quads, items);
+        }
 
         // An input method's composition's underline and caret, over everything at
         // the cursor it was captured at above (the window's, or the command line's).
@@ -3131,7 +3150,7 @@ impl Renderer {
                 ),
                 None => (
                     grid_cols.saturating_sub(pad_w),
-                    grid_rows.saturating_sub(1 + pad_h),
+                    grid_rows.saturating_sub(view.cmdline_rows() + pad_h),
                 ),
             };
             CellRect::new(

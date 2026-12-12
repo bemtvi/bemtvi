@@ -567,6 +567,7 @@ async fn server_init(
         clipboard: ClipboardProvider::System,
         mouse_clock: None,
         mono_clock: None,
+        message_timeout_ms: None,
         host_fs,
         host_proc,
         host_fs_async,

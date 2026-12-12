@@ -1031,7 +1031,10 @@ impl Client {
 
     /// Compute the grid, and if it changed since last time, tell the server. The
     /// reported height reserves the bottom row for the command line (like the
-    /// TUI's one chrome row), so the windows area is `total_rows - 1`.
+    /// TUI's one chrome row), so the windows area is `total_rows - 1`. At
+    /// `'cmdheight'` `0` the server lays the windows out over that row too, and the
+    /// renderer paints the command line over it ([`View::cmdline_layout`]), so the
+    /// report doesn't change with the option.
     fn report_size(&mut self, attach: bool) {
         let (cols, total_rows) = match (&self.renderer, self.headless_grid) {
             (Some(renderer), _) => renderer.grid_size(),

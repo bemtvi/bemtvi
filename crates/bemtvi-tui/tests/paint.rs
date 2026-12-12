@@ -2753,3 +2753,108 @@ fn a_slide_onto_a_partial_top_line_is_not_cut_short_by_its_repaint_and_vice_vers
         "the line from its start is not the destination: the slide stops"
     );
 }
+
+// ===== 'cmdheight' 0: the command line as an overlay =========================
+
+/// A six-line buffer.
+fn six() -> Value {
+    lines(&["l1", "l2", "l3", "l4", "l5", "l6"])
+}
+
+/// [`six`] at `'cmdheight'` `0`, with `cmdline_shown` as given.
+fn ch0(shown: bool, more: Vec<(&str, Value)>) -> View {
+    let mut fields = vec![
+        ("lines", six()),
+        ("cmdheight", Value::from(0u64)),
+        ("cmdline_shown", Value::from(shown)),
+    ];
+    fields.extend(more);
+    view(fields)
+}
+
+#[test]
+fn cmdheight_zero_gives_the_last_row_to_the_window() {
+    // The window keeps its (blank) status line as its bottom row. At `'cmdheight'`
+    // `1` the command line sits below it, so four text rows fit; at `0`, idle, the
+    // window reaches the bottom of the frame and shows one more line.
+    let one = paint(&view(vec![("lines", six())]), 20, 6);
+    assert_eq!(row_text(&one, 3).trim_end(), "l4");
+    assert_eq!(row_text(&one, 4).trim_end(), "", "the status line");
+
+    let zero = paint(&ch0(false, vec![]), 20, 6);
+    assert_eq!(row_text(&zero, 4).trim_end(), "l5");
+}
+
+#[test]
+fn cmdheight_zero_paints_a_message_over_the_last_row() {
+    let under = ("status", status(&[("STATUS-UNDER", None)]));
+    let idle = paint(&ch0(false, vec![under.clone()]), 20, 6);
+    assert!(
+        row_text(&idle, 5).contains("STATUS-UNDER"),
+        "{:?}",
+        row_text(&idle, 5)
+    );
+    let buf = paint(
+        &ch0(true, vec![under, ("message", Value::from("ok"))]),
+        20,
+        6,
+    );
+    // The message covers the window's status line, with nothing of it left over.
+    assert_eq!(row_text(&buf, 5).trim_end(), "ok");
+    assert_eq!(
+        row_text(&buf, 4).trim_end(),
+        "l5",
+        "the rows above don't move"
+    );
+}
+
+#[test]
+fn cmdheight_zero_paints_the_command_line_and_its_cursor_over_the_last_row() {
+    let v = ch0(
+        true,
+        vec![
+            ("command_mode", Value::from(true)),
+            ("cmdline", Value::from("w")),
+            ("cmdline_cursor", Value::from(1u64)),
+        ],
+    );
+    let (buf, cursor) = paint_with_cursor(&v, 20, 6);
+    assert_eq!(row_text(&buf, 5).trim_end(), ":w");
+    assert_eq!(row_text(&buf, 4).trim_end(), "l5");
+    assert_eq!(cursor, Some((2, 5)));
+}
+
+#[test]
+fn an_older_server_keeps_the_reserved_row() {
+    // No `cmdheight` / `cmdline_shown` on the wire: the row stays reserved, so the
+    // window ends a row above it.
+    let buf = paint(
+        &view(vec![("lines", six()), ("message", Value::from("hi"))]),
+        20,
+        6,
+    );
+    assert_eq!(row_text(&buf, 5).trim_end(), "hi");
+    assert_eq!(row_text(&buf, 3).trim_end(), "l4");
+    assert_eq!(row_text(&buf, 4).trim_end(), "", "the status line");
+}
+
+#[test]
+fn a_message_covering_the_cursor_row_hides_the_cursor() {
+    // A window with no status line reaches the frame's last row at `'cmdheight'` 0;
+    // with the cursor on that row, a message over it hides the cursor rather than
+    // drawing it on top of the text.
+    let fields = |msg: &str| {
+        vec![
+            ("status_visible", Value::from(false)),
+            ("cursor_row", Value::from(5u64)),
+            ("message", Value::from(msg)),
+        ]
+    };
+    let (_, idle) = paint_with_cursor(&ch0(false, fields("")), 20, 6);
+    assert_eq!(idle, Some((0, 5)), "idle, the cursor is on the last row");
+    let (buf, covered) = paint_with_cursor(&ch0(true, fields("note")), 20, 6);
+    assert_eq!(row_text(&buf, 5).trim_end(), "note");
+    // The test backend can't report visibility, only where the cursor was last
+    // placed: it must not have been placed on the covered row.
+    assert_ne!(covered.map(|(_, y)| y), Some(5), "{covered:?}");
+}

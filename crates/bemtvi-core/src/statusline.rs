@@ -66,6 +66,9 @@ pub enum Field {
     Percentage,
     /// `%P` — percentage of the displayed window: `Top`/`Bot`/`All`/`nn%`.
     AltPercentage,
+    /// `%S` — the partly-typed command (`'showcmd'`), in the focused window's
+    /// status line only; empty elsewhere and when nothing is pending.
+    ShowCmd,
 }
 
 /// How an embedded expression item is interpreted once evaluated. (Core never
@@ -198,6 +201,19 @@ pub struct StatuslineCtx {
     /// Read by the `macro` built-in [segment](compose_segments) — the statusline's
     /// half of the `recording @a` announcement the message line makes.
     pub recording: Option<char>,
+    /// The `'showcmd'` text — the partly-typed command (`2d`, `"a`, a half-typed
+    /// mapped prefix) or the live selection's size — for the *focused* window's
+    /// status line, empty in every other window's (vim draws one showcmd). The
+    /// server fills it in: the pending mapped prefix lives in its keymap matcher,
+    /// not the core. Read by the `showcmd` built-in [segment](compose_segments) and
+    /// `%S`. Empty when `'showcmd'` is off.
+    pub showcmd: String,
+    /// Whether this status line carries the focus extras — showcmd (`%S`, the
+    /// `showcmd` segment) and, in the built-in line at `'cmdheight'` `0`,
+    /// `recording @a` — which vim shows once. The focused window's line, when it is
+    /// a tiled window drawn with one; else the last tiled window's that is; always
+    /// the global bar at `'laststatus'` `3`.
+    pub focused: bool,
 }
 
 /// The output of [`expand`]: resolved text carrying its active highlight group,
@@ -484,6 +500,7 @@ fn field_from_byte(b: u8) -> Option<Field> {
         b'v' => Field::VirtCol,
         b'p' => Field::Percentage,
         b'P' => Field::AltPercentage,
+        b'S' => Field::ShowCmd,
         _ => return None,
     })
 }
@@ -632,6 +649,7 @@ fn expand_field(field: Field, ctx: &StatuslineCtx) -> String {
         Field::VirtCol => ctx.virtcol.to_string(),
         Field::Percentage => percentage(ctx.line, ctx.line_count).to_string(),
         Field::AltPercentage => alt_percentage(ctx),
+        Field::ShowCmd => ctx.showcmd.clone(),
     }
 }
 
@@ -1069,6 +1087,7 @@ pub fn is_builtin_segment(name: &str) -> bool {
             | "readonly"
             | "diagnostics"
             | "macro"
+            | "showcmd"
     )
 }
 
@@ -1126,6 +1145,7 @@ pub fn builtin_segment(
             },
             Some("StatusLineModified"),
         ),
+        "showcmd" => one(ctx.showcmd.clone(), None),
         _ => return None,
     })
 }
@@ -1316,6 +1336,8 @@ mod tests {
             text_height: 5,
             diag_counts: [0; 4],
             recording: None,
+            showcmd: String::new(),
+            focused: true,
         }
     }
 

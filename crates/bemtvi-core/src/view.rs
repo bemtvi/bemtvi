@@ -836,11 +836,6 @@ pub struct View {
     /// the client can place the command cursor mid-line after `<Left>`/`<Right>`
     /// edits. Only meaningful while `command_mode`.
     pub cmdline_cursor: usize,
-    /// The `'showcmd'` display — the partly-typed command (`2`, `d`, `"a3d`), or
-    /// the size of the live selection — which the client paints right-aligned on
-    /// the command-line row. Empty when there is nothing pending, or when
-    /// `'showcmd'` is off. See [`Editor::showcmd`].
-    pub showcmd: String,
     /// Transient status message (shown on the command line when not typing one).
     pub message: String,
     /// Whether [`message`](View::message) is an error — the client paints it with
@@ -873,27 +868,63 @@ pub struct View {
     /// blinking bar. In a selection the window's cursor is projected at the
     /// selection's head. See [`Editor::modeless_caret`].
     pub caret: bool,
+    /// `'cmdheight'`: `1` when the client keeps the bottom screen row for the
+    /// command line, `0` when the windows own that row too and the command line
+    /// is drawn over it only while in use. At `0` the idle-row placeholders
+    /// (`-- TERMINAL --`, `recording @a`) and the
+    /// hidden-dock chips are left off the projection, so only a real message or a
+    /// command line brings the row up; showcmd and the recording register go to
+    /// the status line instead (its `showcmd` / `macro` segments).
+    pub cmdheight: u8,
 }
 
 impl View {
     pub(crate) fn from_editor(ed: &Editor) -> View {
         let bands = ed.dock_bands();
-        let windows: Vec<WindowView> = ed
+        let mut windows: Vec<WindowView> = ed
             .window_layouts()
             .iter()
             .map(|w| window_view(ed, w))
             .collect();
+        // The one status line that carries the focus extras (showcmd, and
+        // `recording @a` at `'cmdheight'` `0`): the focused window's, when it is a
+        // tiled window with a status line; else — focus in a float, or in a window
+        // drawn without one — the last tiled window that has one, so the extras
+        // never vanish from the screen with the command row hidden.
+        let carrier = windows
+            .iter()
+            .position(|w| w.focused && !w.floating && w.status_visible)
+            .or_else(|| {
+                windows
+                    .iter()
+                    .rposition(|w| !w.floating && w.status_visible)
+            });
+        // At `'laststatus'` `3` the global bar carries them (below); a dock that keeps
+        // its own status lines must not show them a second time.
+        let carrier = carrier.filter(|_| !ed.global_statusline_visible());
+        for (i, w) in windows.iter_mut().enumerate() {
+            w.status_ctx.focused = Some(i) == carrier;
+        }
         // At `laststatus=3` the single global status line shows the *focused*
         // window's facts; capture that window's `%`-context for the server to run
         // the engine over (falling back to the first window if none is flagged).
-        let global_statusline = ed.global_statusline_visible().then(|| {
-            windows
-                .iter()
-                .find(|w| w.focused)
-                .unwrap_or(&windows[0])
-                .status_ctx
-                .clone()
-        });
+        let global_statusline = ed
+            .global_statusline_visible()
+            .then(|| {
+                windows
+                    .iter()
+                    .find(|w| w.focused)
+                    .unwrap_or(&windows[0])
+                    .status_ctx
+                    .clone()
+            })
+            // The global bar is the focus's line by definition, whichever window fed it.
+            .map(|mut ctx| {
+                ctx.focused = true;
+                ctx
+            });
+        // At `'cmdheight'` `0` the command row is hidden unless something real needs it.
+        let hidden_row = ed.options.cmdheight == 0;
         View {
             windows,
             tabline: ed.tab_labels().into_iter().map(tab_label_to_view).collect(),
@@ -907,18 +938,17 @@ impl View {
             cmdline_prefix: ed.cmdline_prefix(),
             cmdline_prompt: ed.cmdline_prompt().to_string(),
             cmdline_cursor: ed.cmdline_cursor(),
-            showcmd: ed.showcmd(),
             // Two placeholders ride the idle message line where vim shows
             // `-- INSERT --`, each only while no real message is up. In terminal-job
             // mode every key goes to the child, so surface the way out; and a macro
             // recording announces itself exactly as vim does (`recording @a`), which
-            // is why it needs no field of its own on the wire.
-            message: match (ed.message.is_empty(), ed.mode, ed.recording_register()) {
-                (true, Mode::Terminal, _) => {
-                    "-- TERMINAL --  (<C-\\><C-n> or 3×<Esc> to exit)".to_string()
-                }
-                (true, _, Some(reg)) => format!("recording @{reg}"),
-                _ => ed.message.clone(),
+            // is why it needs no field of its own on the wire. At `'cmdheight'` `0`
+            // neither shows while a status line can carry them instead: each would
+            // hold the hidden row up for as long as it lasts.
+            message: if ed.message.is_empty() {
+                ed.idle_row_placeholder().unwrap_or_default()
+            } else {
+                ed.message.clone()
             },
             // The terminal placeholder isn't an error; the flag only rides a real
             // message (`message_error` is stale-but-unseen when `message` is empty).
@@ -926,16 +956,20 @@ impl View {
             menu: ed.menu_view(),
             content_float: ed.content_float_view(),
             global_statusline,
-            hidden_docks: ed
-                .hidden_dock_chips()
-                .into_iter()
-                .map(|(_, label)| label)
-                .collect(),
+            hidden_docks: if hidden_row {
+                Vec::new()
+            } else {
+                ed.hidden_dock_chips()
+                    .into_iter()
+                    .map(|(_, label)| label)
+                    .collect()
+            },
             dock_left: bands.left,
             dock_right: bands.right,
             dock_top: bands.top,
             dock_bottom: bands.bottom,
             caret: ed.modeless_caret(),
+            cmdheight: ed.options.cmdheight,
         }
     }
 
@@ -1461,6 +1495,7 @@ fn window_view(ed: &Editor, w: &WindowLayout) -> WindowView {
         top,
         text_height: height,
         recording: ed.recording_register(),
+        focused: w.focused,
     });
 
     // The fold-marker gutter: one string per visible row, each `foldcolumn` cells
@@ -1576,6 +1611,8 @@ struct StatusCtxInputs<'a> {
     text_height: usize,
     /// The macro register being recorded into, for the `macro` segment.
     recording: Option<char>,
+    /// Whether the window has focus (`StatuslineCtx::focused`).
+    focused: bool,
 }
 
 /// Build the [`StatuslineCtx`] the `%`-format engine expands its built-in fields
@@ -1617,6 +1654,9 @@ fn window_status_ctx(inp: StatusCtxInputs) -> StatuslineCtx {
         // zero and the server fills the counts in on the segment-render path.
         diag_counts: [0; 4],
         recording: inp.recording,
+        // The server fills the focused window's in (it owns the mapped-prefix half).
+        showcmd: String::new(),
+        focused: inp.focused,
     }
 }
 

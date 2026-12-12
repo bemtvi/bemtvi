@@ -94,8 +94,7 @@ impl Editor {
         }
         if !reports.is_empty() {
             // Two spaces between reports — vim's column gap, without the alignment.
-            self.message = reports.join("  ");
-            self.message_error = any_error;
+            self.show_message(reports.join("  "), any_error);
         } else if multi && self.message.is_empty() {
             (self.message, self.message_error) = prior;
         }

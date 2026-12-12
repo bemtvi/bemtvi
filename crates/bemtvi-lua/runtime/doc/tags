@@ -20,6 +20,8 @@ $	keys.txt	/*$*
 'bri'	options.txt	/*'bri'*
 'briopt'	options.txt	/*'briopt'*
 'cc'	options.txt	/*'cc'*
+'ch'	options.txt	/*'ch'*
+'cmdheight'	options.txt	/*'cmdheight'*
 'cms'	options.txt	/*'cms'*
 'colorcolumn'	options.txt	/*'colorcolumn'*
 'commentstring'	options.txt	/*'commentstring'*
@@ -1466,6 +1468,7 @@ btv.test-contents	btv.test.txt	/*btv.test-contents*
 btv.test-ctx:buf()	btv.test.txt	/*btv.test-ctx:buf()*
 btv.test-ctx:cmd()	btv.test.txt	/*btv.test-ctx:cmd()*
 btv.test-ctx:cmdline()	btv.test.txt	/*btv.test-ctx:cmdline()*
+btv.test-ctx:cmdline_shown()	btv.test.txt	/*btv.test-ctx:cmdline_shown()*
 btv.test-ctx:current_line()	btv.test.txt	/*btv.test-ctx:current_line()*
 btv.test-ctx:cursor()	btv.test.txt	/*btv.test-ctx:cursor()*
 btv.test-ctx:decor()	btv.test.txt	/*btv.test-ctx:decor()*
@@ -1863,6 +1866,7 @@ help-contents	help.txt	/*help-contents*
 help-for-the-word-under-the-cursor	help.txt	/*help-for-the-word-under-the-cursor*
 help.txt	help.txt	/*help.txt*
 helphelp.txt	help.txt	/*helphelp.txt*
+hiding-the-command-line	interface.txt	/*hiding-the-command-line*
 highlight-groups	interface.txt	/*highlight-groups*
 highlighting-and-the-live-preview	patterns.txt	/*highlighting-and-the-live-preview*
 history-c-up-c-down	picker.txt	/*history-c-up-c-down*

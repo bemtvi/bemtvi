@@ -42,7 +42,23 @@ impl Editor {
         scroll_margin(self.windows.cur().options.scrolloff, th)
     }
 
+    /// The focused window's text rows the *view* may keep the cursor in: its
+    /// [`full_text_height`](Self::full_text_height), less the bottom row while the
+    /// command line is painted over it (`'cmdheight'` `0`, a window with no status
+    /// line under it — [`Editor::cmdline_covers_focused_text`]). Every scroll and
+    /// cursor-visibility path reads this one, so `ensure_visible`, `<C-y>`, the
+    /// wheel, `L` and `zb` all agree on where the bottom is; were they to disagree,
+    /// a scroll would park the cursor where `ensure_visible` snaps it back.
     pub(crate) fn text_height(&self) -> usize {
+        self.full_text_height()
+            .saturating_sub(usize::from(self.cmdline_covers_focused_text()))
+            .max(1)
+    }
+
+    /// The focused window's text rows as drawn, the covered row included — what a
+    /// terminal's PTY is sized to, so a message coming and going doesn't resize the
+    /// program running in it.
+    pub(crate) fn full_text_height(&self) -> usize {
         // The window's own rows minus a bordered float's one-cell inset (top and
         // bottom) and its status line *when it has one*. The vertical analog of
         // `text_width`: it must match the `height` `view::window_view` projects so
@@ -610,6 +626,8 @@ impl Editor {
         if self.view_stays_detached() {
             return;
         }
+        // At `'cmdheight'` `0` a shown command line may cover the window's bottom text
+        // row; `text_height` leaves it out, so the cursor is kept above it.
         let th = self.text_height();
         // `'scrolloff'`: keep at least this many text rows above and below the cursor
         // — suspended while the mouse is driving the view, so a click / drag inside

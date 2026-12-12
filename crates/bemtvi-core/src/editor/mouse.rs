@@ -346,6 +346,37 @@ impl Editor {
             }
             return;
         }
+        // `'cmdheight'` `0`: the command line, when shown, is painted over the windows'
+        // bottom row. A press there lands on it, not on the window row hidden under
+        // it — and a press anywhere takes a message down, the mouse half of the
+        // per-key rule (a prompt waiting for its answer stays).
+        // A popup painted over that row (the completion menu, a picker, a doc float)
+        // is on top of it, so a press there is the popup's.
+        if ev.action == MouseAction::Press {
+            self.mouse_swallowed = false;
+        } else if self.mouse_swallowed
+            && matches!(ev.action, MouseAction::Drag | MouseAction::Release)
+        {
+            if ev.action == MouseAction::Release {
+                self.mouse_swallowed = false;
+            }
+            return;
+        }
+        if self.options.cmdheight == 0 && ev.action == MouseAction::Press {
+            let shown = self.cmdline_in_use();
+            if !self.message_is_prompt() && self.mode != Mode::Command {
+                self.message.clear();
+            }
+            if shown
+                && ev.row == self.cmdline_row()
+                && !on_wildmenu
+                && self.menu_hit(ev.row, ev.col).is_none()
+                && !self.doc_float_at(ev.row, ev.col)
+            {
+                self.mouse_swallowed = true;
+                return;
+            }
+        }
         // A right press off an open picker / select closes it, the way a click off a
         // GUI menu does, and then goes on as an ordinary right-click (which may open a
         // fresh context menu where it landed). One on the box does nothing.
@@ -1110,13 +1141,43 @@ impl Editor {
         (mid_y, mid_h)
     }
 
+    /// Whether the command line, drawn over the windows' bottom row at `'cmdheight'`
+    /// `0`, covers the focused window's bottom *text* row right now: a window with
+    /// no status line under it that reaches the frame's last row (`'laststatus'` `0`,
+    /// or `1` with one window). [`text_height`](Self::text_height) then leaves that
+    /// row out, so the view keeps the cursor off it and a `:s///c` match or a search
+    /// hit isn't hidden under the question about it.
+    pub(crate) fn cmdline_covers_focused_text(&self) -> bool {
+        // Cheapest tests first: this runs on every `ensure_visible`.
+        if self.options.cmdheight != 0 {
+            return false;
+        }
+        let w = self.windows.cur();
+        if w.float.is_some()
+            || self.window_statusline_visible(self.focused_region(), false)
+            || !self.cmdline_in_use()
+        {
+            return false;
+        }
+        let Some(g) = self
+            .region_geoms()
+            .into_iter()
+            .find(|g| g.layer == self.focused_layer)
+        else {
+            return false;
+        };
+        let bottom = g.tree.1 + w.rect.y + w.rect.height.saturating_sub(w.options.padding.bottom);
+        bottom >= self.height
+    }
+
     /// Every open region's absolute on-screen placement this frame, mirroring the
     /// client `DockLayout` (`bemtvi-tui` `render.rs`): where each region's window
     /// tree paints, and — when its own tabline shows — that tabline's row and column
     /// span. The inverse of the per-client band math (the core owns *which* cells,
     /// the client owns *where*), shared by the mouse hit-tests so a global cell maps
-    /// back to the region the user sees. Geometry is read for `self.height`, which
-    /// is the windows-area height the client reports (cmdline excluded).
+    /// back to the region the user sees. Geometry is read for `self.height`, the
+    /// windows-area height (the client's report, plus the overlaid command row at
+    /// `'cmdheight'` `0`).
     fn region_geoms(&self) -> Vec<RegionGeom> {
         let bands = self.dock_bands();
         let main_tabline = self.tabline_rows();
@@ -2080,12 +2141,12 @@ impl Editor {
         // origin; every other menu anchors to the focused window's text inner. All but
         // the wildmenu grow downward.
         let (box_x, box_y, top_border, vborder) = if matches!(m.placement, MenuPlacement::Cmdline) {
-            // `self.height` is the windows-area height, so the command-line row is at
-            // that global row and the box's bottom border abuts it; the token column is
-            // a global column (the command line spans the full width from x = 0).
+            // The box's bottom border abuts the command-line row (below the windows
+            // area, or over its last row at `'cmdheight'` `0`); the token column is a
+            // global column (the command line spans the full width from x = 0).
             let vborder = 1; // top border only
             let box_y = self
-                .height
+                .cmdline_row()
                 .checked_sub(geom.height.saturating_add(vborder))?;
             (geom.col, box_y, 1, vborder)
         } else if matches!(
@@ -2228,8 +2289,10 @@ impl Editor {
         }
         let (metrics, _win, _num) = self.menu_anchor()?;
         let geom = self.menu_geom(&m, metrics);
-        let (editor_w, editor_h) = self.screen_size();
-        let box_row = editor_h.saturating_sub(geom.height);
+        let (editor_w, _) = self.screen_size();
+        // Above the command-line row: the windows-area bottom at `'cmdheight'` `1`,
+        // one row higher at `0`, where the command line covers the last windows row.
+        let box_row = self.cmdline_row().saturating_sub(geom.height);
         Some((box_row, geom.col, geom.width, geom.height, editor_w))
     }
 

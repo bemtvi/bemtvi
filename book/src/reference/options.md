@@ -49,6 +49,7 @@ Every buffer-local and window-local option has two values: the **local** one eac
 | [`'bomb'`](#bomb) | buffer | Write a byte-order mark (BOM) at the start of the file. |
 | [`'breakindent'`](#breakindent) | window | Indent wrapped lines to line up with the start of the line. |
 | [`'breakindentopt'`](#breakindentopt) | window | Tuning for 'breakindent' (e.g. shift:n, min:n, sbr). |
+| [`'cmdheight'`](#cmdheight) | global | Rows the command line keeps: 1, or 0 to show it only while in use. |
 | [`'colorcolumn'`](#colorcolumn) | window | Comma-separated text columns to highlight (a vertical ruler). |
 | [`'commentstring'`](#commentstring) | buffer | Template for a line comment, where %s is the comment text. |
 | [`'cursorline'`](#cursorline) | window | Highlight the screen line the cursor is on. |
@@ -212,6 +213,39 @@ A comma-separated list of tweaks to [`'breakindent'`](#breakindent). bemtvi hono
 | `sbr` | Draw [`'showbreak'`](#showbreak) inside the indent, so the wrapped text still lines up under the line's indent. Without it, `'showbreak'` is added after the indent. |
 
 Vim's other items (`shift:{n}`, `min:{n}`, `list:{n}`, `column:{n}`) are accepted and stored but have no effect.
+
+### 'cmdheight' {#cmdheight}
+
+`'ch'` · number · global · default: `1`
+
+How many screen rows the command line keeps. At `1` the bottom row is always the
+command line. At `0` the windows get that row too, and the command line is drawn
+over the bottom row only while it is in use: while you type a `:`, `/` or `?` line
+or answer a prompt, and while a message is up. It is drawn on top rather than
+making room, so the text doesn't jump when you press `:` (the one exception is
+below: a cursor on a covered text row).
+
+At `0` a message comes down when you press the next key or click (a click needs
+[`'mouse'`](#mouse) on for the mode). A plain message also comes down by itself
+after 5 seconds; an error, a numbered warning such as `W12` and a question waiting
+for its answer stay until you act. A message that arrives while you are typing a command line waits
+behind it, and its time starts once the line closes. A click on the command line
+or a message lands on it, not on the window row underneath. When a window has no
+status line below it (`'laststatus'` `0`, or `1` with one window), its bottom text
+row is the covered one, and the view keeps the cursor above it while it is covered:
+with the cursor on that row, the text scrolls up one line when the row appears.
+
+The partly typed command ([`'showcmd'`](#showcmd)) and `recording @a` move to the
+status line: the built-in one shows both at its right while `'cmdheight'` is `0`,
+in the current window's line only. A [`'statusline'`](#statusline) format places
+the partly typed command with `%S` (it has no item for the recording), and a
+[`btv.statusline`](../api/btv.statusline.md) layout places both with the `showcmd`
+and `macro` segments. With no status line drawn at all, `recording @a` stays on the
+command row. The `-- TERMINAL --` hint, the under-cursor diagnostic message and the
+chips of hidden docks aren't shown, since each would bring the row up for something
+that isn't a message (and the hint would cover a terminal's last row).
+
+Values above `1` are refused with `E474`: bemtvi has no taller message area.
 
 ### 'colorcolumn' {#colorcolumn}
 
@@ -971,7 +1005,9 @@ A string drawn at the start of every continuation row of a wrapped line, such as
 
 Shows the command you are typing in the right of the last line: the `2`, the `d`,
 the `"a3d` you have typed but not finished. While a selection is up it shows its
-size.
+size. A status line can show it too, with `%S` in [`'statusline'`](#statusline) or
+the `showcmd` segment of a [`btv.statusline`](../api/btv.statusline.md) layout; with
+[`'cmdheight'`](#cmdheight) at `0` that is the only place it shows.
 
 ### 'showtabline' {#showtabline}
 
@@ -1050,6 +1086,7 @@ takes precedence over this option for every window without its own layout.
 | `%l`, `%L` | the cursor line, the number of lines |
 | `%c`, `%v` | the cursor's byte column, its screen column |
 | `%p`, `%P` | the percentage through the file, or `Top`/`Bot`/`All`/`N%` of the view |
+| `%S` | the command you are partway through ([`'showcmd'`](#showcmd)), in the current window's line only |
 | `%=` | a point where the free space goes; text after it is pushed right |
 | `%<` | where to cut the line when it is too wide |
 | `%#Group#`, `%1*`…`%9*`, `%*` | switch to highlight group `Group`, to `User1`…`User9`, back to `StatusLine` |

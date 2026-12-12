@@ -4,9 +4,10 @@
 //! the client-side mirror of the server's `resize_handle_at`/`dock_handle_at`.
 
 use bemtvi_view::{
-    resize_handle_at, text_pointer_at, Geometry, ResizeCursor, Separator, View, WinRect,
-    WindowRegion, WindowView,
+    resize_handle_at, text_pointer_at, CmdlineLayout, Geometry, ResizeCursor, Separator, View,
+    WinRect, WindowRegion, WindowView,
 };
+use rmpv::Value;
 
 /// An 80×24 grid with no chrome: 80 columns, 23 windows-area rows (24 − cmdline).
 fn geo() -> Geometry {
@@ -317,4 +318,55 @@ fn the_rows_past_the_buffer_keep_the_arrow() {
     assert!(!text_pointer_at(&view, geo(), 1, 10), "a virtual line");
     assert!(!text_pointer_at(&view, geo(), 3, 10), "a `~` filler");
     assert!(!text_pointer_at(&view, geo(), 10, 10), "past the last row");
+}
+
+// ===== the command row's place in the frame ('cmdheight') ====================
+
+/// A view decoded from a redraw carrying just these top-level fields.
+fn redraw_view(fields: &[(&str, Value)]) -> View {
+    let map = fields
+        .iter()
+        .map(|(k, v)| (Value::from(*k), v.clone()))
+        .collect();
+    View::from_redraw(&[Value::Map(map)])
+}
+
+#[test]
+fn the_command_row_is_reserved_at_cmdheight_one_and_by_an_older_server() {
+    let reserved = CmdlineLayout {
+        windows_rows: 23,
+        row: 23,
+        paint: true,
+        overlay: false,
+    };
+    let one = redraw_view(&[
+        ("cmdheight", Value::from(1u64)),
+        ("cmdline_shown", Value::from(true)),
+    ]);
+    assert_eq!(one.cmdline_layout(24), reserved);
+    // No `cmdheight` / `cmdline_shown`: today's layout.
+    assert_eq!(redraw_view(&[]).cmdline_layout(24), reserved);
+}
+
+#[test]
+fn at_cmdheight_zero_the_windows_take_the_row_and_the_line_overlays_it() {
+    let shown = redraw_view(&[
+        ("cmdheight", Value::from(0u64)),
+        ("cmdline_shown", Value::from(true)),
+    ]);
+    assert_eq!(
+        shown.cmdline_layout(24),
+        CmdlineLayout {
+            windows_rows: 24,
+            row: 23,
+            paint: true,
+            overlay: true,
+        }
+    );
+    let idle = redraw_view(&[
+        ("cmdheight", Value::from(0u64)),
+        ("cmdline_shown", Value::from(false)),
+    ]);
+    assert!(!idle.cmdline_layout(24).paint);
+    assert_eq!(idle.cmdline_layout(24).windows_rows, 24);
 }

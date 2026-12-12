@@ -185,6 +185,14 @@ impl EditHost {
                 // The parked-query give-up wake: re-run the parked asks, which rejects
                 // the ones past their limit (and re-arms for any still waiting).
                 limit_due = true;
+            } else if crate::is_message_timeout_timer(&event) {
+                // The `'cmdheight'` `0` message timeout: clear the plain message it
+                // was armed for. The editor's own timer, not a Lua callback; the
+                // repaint below hides the command row again.
+                if let LoopEvent::Timer { id, .. } = event {
+                    self.on_message_timeout(id);
+                }
+                had_real = true;
             } else if crate::is_picker_spin_timer(&event) {
                 // The picker's animation wake: advance the spinner frame. Like the two
                 // above it is the editor's own timer, not a Lua callback — and like

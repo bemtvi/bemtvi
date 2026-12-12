@@ -9,6 +9,9 @@ repository.workspace = true
 rust-version.workspace = true
 # Not published until mitsuami-ffi is: its ABI isn't settled.
 publish = false
+# Its C header and registry fragment, for crates that package it: in their build scripts,
+# `DEP_BEMTVI_EDITOR_INCLUDE` and `DEP_BEMTVI_EDITOR_REGISTRY`.
+links = "bemtvi-editor"
 
 [lib]
 # An extension, not a library: a host's library is a crate that lists it
@@ -21,6 +24,17 @@ doctest = false
 name = "ffi"
 harness = false
 
+# The header and registry fragment are generated from the source: this fails when they're
+# stale (`MITSUAMI_UPDATE_SNAPSHOTS=1` writes them), and compiles the C example.
+[[test]]
+name = "header"
+harness = false
+
+# The library `examples/editor.c` links (`examples/run-editor.sh` builds and runs both).
+[[example]]
+name = "editor_library"
+crate-type = ["cdylib"]
+
 [dependencies]
 bemtvi-mitsuami.workspace = true
 mitsuami.workspace = true
@@ -28,5 +42,6 @@ mitsuami-ffi.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+mitsuami-ffi-gen.workspace = true
 mitsuami-test.workspace = true
 tempfile.workspace = true

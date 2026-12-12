@@ -100,7 +100,7 @@ pub struct MimiEditorCreateInfoBTV {
     pub userData: *mut c_void,
     pub flags: MimiEditorCreateFlagsBTV,
     /// The app's own config directory: its `init.lua` is sourced, and it (with the
-    /// plugins under its `pack/*/start/`) is the runtimepath. Empty: the user's config
+    /// plugins in its pack directories' `start` folders) is the runtimepath. Empty: the user's config
     /// with `MIMI_EDITOR_CREATE_USER_CONFIG_BIT_BTV`, else none at all.
     pub configDir: *const c_char,
     /// The file the editor opens. With `MIMI_EDITOR_CREATE_VIEWS_ONLY_BIT_BTV`, the one
@@ -238,7 +238,8 @@ unsafe fn names(names: *const *const c_char, count: u32, what: &str) -> Result<V
 /// `createInfo` points to a valid `MimiEditorCreateInfoBTV`; `editor` is valid for a
 /// write.
 ///
-/// @errors node INITIALIZATION_FAILED
+/// @errors node FUNCTION_UNSUPPORTED INITIALIZATION_FAILED
+/// @param editor kind=MIMI_NODE_KIND_GPU_SURFACE
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mimiCreateEditorBTV(
     instance: MimiInstance,
@@ -428,7 +429,7 @@ pub unsafe extern "C" fn mimiCreateEditorBTV(
 /// # Safety
 /// `command` is a NUL-terminated string.
 ///
-/// @errors node EDITOR_EXITED_BTV
+/// @errors node FUNCTION_UNSUPPORTED EDITOR_EXITED_BTV
 /// @param editor made=mimiCreateEditorBTV.editor
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mimiRunEditorCommandBTV(
@@ -457,7 +458,7 @@ pub unsafe extern "C" fn mimiRunEditorCommandBTV(
 /// # Safety
 /// `path` is a NUL-terminated string.
 ///
-/// @errors node EDITOR_EXITED_BTV
+/// @errors node FUNCTION_UNSUPPORTED EDITOR_EXITED_BTV
 /// @param editor made=mimiCreateEditorBTV.editor
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mimiOpenEditorFileBTV(
@@ -484,7 +485,7 @@ pub unsafe extern "C" fn mimiOpenEditorFileBTV(
 /// `E37` while a buffer is unsaved, leaving the editor up. If it quits,
 /// `MIMI_TYPE_EVENT_DATA_EDITOR_EXITED_BTV` follows.
 ///
-/// @errors node EDITOR_EXITED_BTV
+/// @errors node FUNCTION_UNSUPPORTED EDITOR_EXITED_BTV
 /// @param editor made=mimiCreateEditorBTV.editor
 #[unsafe(no_mangle)]
 pub extern "C" fn mimiRequestEditorQuitBTV(editor: MimiNode) -> MimiResult {
@@ -504,7 +505,7 @@ pub extern "C" fn mimiRequestEditorQuitBTV(editor: MimiNode) -> MimiResult {
 /// its config and plugins save their state, and its shada is written. For an app that
 /// is ending. `MIMI_TYPE_EVENT_DATA_EDITOR_EXITED_BTV` follows.
 ///
-/// @errors node EDITOR_EXITED_BTV
+/// @errors node FUNCTION_UNSUPPORTED EDITOR_EXITED_BTV
 /// @param editor made=mimiCreateEditorBTV.editor
 #[unsafe(no_mangle)]
 pub extern "C" fn mimiQuitEditorBTV(editor: MimiNode) -> MimiResult {
@@ -536,7 +537,7 @@ pub extern "C" fn mimiQuitEditorBTV(editor: MimiNode) -> MimiResult {
 /// `code` is a NUL-terminated string; `argsJson` is null or one; `request` is null or
 /// valid for a write.
 ///
-/// @errors node EDITOR_EXITED_BTV
+/// @errors node FUNCTION_UNSUPPORTED EDITOR_EXITED_BTV
 /// @answer MIMI_TYPE_EVENT_DATA_EDITOR_LUA_ANSWERED_BTV
 /// @param editor made=mimiCreateEditorBTV.editor
 /// @param argsJson optional

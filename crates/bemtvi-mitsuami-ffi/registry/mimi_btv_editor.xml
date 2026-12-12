@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<registry>
+    <comment>The MIMI_BTV_editor extension to mitsuami's C API: a fragment to merge with mimi.xml. Generated from the crate's Rust source by mitsuami-ffi-gen: don't edit.</comment>
+    <types>
+        <type category="bitmask" bitvalues="MimiEditorCreateFlagsBTVFlagBits">typedef <type>MimiFlags64</type> <name>MimiEditorCreateFlagsBTV</name>;<comment>How an editor starts, beside its create info's strings. Left out, an editor is a normal one that reads no config and persists nothing.</comment></type>
+        <type category="struct" name="MimiEditorCreateInfoBTV">
+            <comment>What `mimiCreateEditorBTV` makes: an editor, on a session of its own.</comment>
+            <member values="MIMI_TYPE_EDITOR_CREATE_INFO_BTV"><type>MimiStructureType</type> <name>type</name></member>
+            <member optional="true">const <type>void</type>* <name>next</name></member>
+            <member optional="true"><type>MimiNode</type> <name>parent</name><comment>The node the editor is appended to as it's made; `MIMI_NULL_HANDLE`: in no tree yet.</comment></member>
+            <member optional="true"><type>void</type>* <name>userData</name><comment>Given back in the editor's events.</comment></member>
+            <member><type>MimiEditorCreateFlagsBTV</type> <name>flags</name></member>
+            <member optional="true" len="null-terminated">const <type>char</type>* <name>configDir</name><comment>The app's own config directory: its `init.lua` is sourced, and it (with the plugins in its pack directories' `start` folders) is the runtimepath. Empty: the user's config with `MIMI_EDITOR_CREATE_USER_CONFIG_BIT_BTV`, else none at all.</comment></member>
+            <member optional="true" len="null-terminated">const <type>char</type>* <name>file</name><comment>The file the editor opens. With `MIMI_EDITOR_CREATE_VIEWS_ONLY_BIT_BTV`, the one file it's locked to.</comment></member>
+            <member optional="true" len="null-terminated">const <type>char</type>* <name>shadaNamespace</name><comment>A shada store of the app's own (`[A-Za-z0-9_-]`, up to 128 characters), apart from the user's. Empty: the user's with `MIMI_EDITOR_CREATE_USER_SHADA_BIT_BTV`, else nothing persisted.</comment></member>
+            <member optional="true" len="null-terminated">const <type>char</type>* <name>hostName</name><comment>What the editor's Lua sees as `btv.host.name()`: a config tells the app it runs in by it. Empty: none.</comment></member>
+            <member><type>uint32_t</type> <name>enabledCommandCount</name></member>
+            <member len="enabledCommandCount">const <type>char</type>* const* <name>enabledCommandNames</name><comment>Ex commands given back, by any spelling, after the views-only preset took them.</comment></member>
+            <member><type>uint32_t</type> <name>disabledCommandCount</name></member>
+            <member len="disabledCommandCount">const <type>char</type>* const* <name>disabledCommandNames</name><comment>Ex commands taken away, by any spelling: refused with `E5800` wherever they're run from.</comment></member>
+            <member optional="true" len="null-terminated">const <type>char</type>* <name>label</name><comment>The surface's accessible name. Empty: `bemtvi`.</comment></member>
+        </type>
+        <type category="struct" name="MimiEventDataEditorMessageReceivedBTV" returnedonly="true" parentstruct="MimiEventDataNodeHeader">
+            <comment>The editor's config or a plugin called `btv.host.send(name, payload)`: a message whose meaning the app and the config agree on (`btv.host.forward` sends `changed` and `wrote`).</comment>
+            <member values="MIMI_TYPE_EVENT_DATA_EDITOR_MESSAGE_RECEIVED_BTV"><type>MimiStructureType</type> <name>type</name></member>
+            <member optional="true">const <type>void</type>* <name>next</name></member>
+            <member><type>MimiNode</type> <name>node</name></member>
+            <member optional="true"><type>void</type>* <name>nodeUserData</name></member>
+            <member optional="true" len="null-terminated">const <type>char</type>* <name>name</name></member>
+            <member optional="true" len="null-terminated">const <type>char</type>* <name>payloadJson</name><comment>The payload as JSON: `null` without one. A map's keys that aren't strings are written as JSON text, and binary data as text, invalid UTF-8 replaced.</comment></member>
+        </type>
+        <type category="struct" name="MimiEventDataEditorExitedBTV" returnedonly="true" parentstruct="MimiEventDataNodeHeader">
+            <comment>The editor quit (`:qa`, `mimiQuitEditorBTV`, or its server went away), its exit sequence run. The node stays until the app destroys it, which it can do here: the app decides what goes, a pane or a tab.</comment>
+            <member values="MIMI_TYPE_EVENT_DATA_EDITOR_EXITED_BTV"><type>MimiStructureType</type> <name>type</name></member>
+            <member optional="true">const <type>void</type>* <name>next</name></member>
+            <member><type>MimiNode</type> <name>node</name></member>
+            <member optional="true"><type>void</type>* <name>nodeUserData</name></member>
+        </type>
+        <type category="struct" name="MimiEventDataEditorLuaAnsweredBTV" returnedonly="true" parentstruct="MimiEventDataRequestHeader">
+            <comment>`mimiExecuteEditorLuaBTV`'s answer, which always comes, once: `COMPLETED` with the chunk's value, `FAILED` with what it raised (or why the editor couldn't answer: it quit meanwhile), or `CANCELLED` if the app cancelled it, the editor's node was destroyed or the instance ended first.</comment>
+            <member values="MIMI_TYPE_EVENT_DATA_EDITOR_LUA_ANSWERED_BTV"><type>MimiStructureType</type> <name>type</name></member>
+            <member optional="true">const <type>void</type>* <name>next</name></member>
+            <member><type>MimiRequest</type> <name>request</name></member>
+            <member optional="true"><type>void</type>* <name>userData</name></member>
+            <member><type>MimiRequestOutcome</type> <name>outcome</name></member>
+            <member optional="true" len="null-terminated">const <type>char</type>* <name>resultJson</name><comment>`COMPLETED`: the chunk's value as JSON, as `payloadJson` is written; `null` when it returned nothing. Otherwise NULL.</comment></member>
+            <member optional="true" len="null-terminated">const <type>char</type>* <name>message</name><comment>`FAILED`: why: what the chunk raised, or that the editor quit. Otherwise NULL.</comment></member>
+        </type>
+    </types>
+    <enums name="API Constants" comment="Constants that aren't an enum's">
+    </enums>
+    <enums name="MimiEditorCreateFlagsBTVFlagBits" type="bitmask">
+        <enum value="0x1" name="MIMI_EDITOR_CREATE_VIEWS_ONLY_BIT_BTV" comment="Locked to its `file`, or to no file without one: the single-file preset, for an app whose editor edits one given file, or with no file only shows what its config's plugins put in views (a diff, a blame). Lua, processes, other files and session changes are refused; `enabledCommandNames` gives commands back."/>
+        <enum value="0x2" name="MIMI_EDITOR_CREATE_AUTOFOCUS_BIT_BTV" comment="The editor takes the keyboard focus as it shows."/>
+        <enum value="0x4" name="MIMI_EDITOR_CREATE_NATIVE_DIALOGS_BIT_BTV" comment="`&lt;CR&gt;` over `:e` or `:w` with no file opens the platform's file dialog."/>
+        <enum value="0x8" name="MIMI_EDITOR_CREATE_USER_CONFIG_BIT_BTV" comment="The user's own bemtvi config and plugins, where `configDir` is empty."/>
+        <enum value="0x10" name="MIMI_EDITOR_CREATE_USER_SHADA_BIT_BTV" comment="The user's own shada (marks, history, registers), shared with their bemtvi, where `shadaNamespace` is empty."/>
+    </enums>
+    <commands>
+        <command successcodes="MIMI_SUCCESS" errorcodes="MIMI_ERROR_VALIDATION_FAILURE,MIMI_ERROR_HANDLE_INVALID,MIMI_ERROR_WRONG_THREAD,MIMI_ERROR_CALL_ORDER_INVALID,MIMI_ERROR_RUNTIME_FAILURE,MIMI_ERROR_FUNCTION_UNSUPPORTED,MIMI_ERROR_INITIALIZATION_FAILED">
+            <proto><type>MimiResult</type> <name>mimiCreateEditorBTV</name></proto>
+            <param><type>MimiInstance</type> <name>instance</name></param>
+            <param>const <type>MimiEditorCreateInfoBTV</type>* <name>createInfo</name></param>
+            <param kind="MIMI_NODE_KIND_GPU_SURFACE"><type>MimiNode</type>* <name>editor</name></param>
+            <comment>Makes an editor, `*editor`, sized and placed as any node, on a session of its own: its server runs in this process, on threads of its own. The editor's config runs as it starts; what it sends comes as `MIMI_TYPE_EVENT_DATA_EDITOR_MESSAGE_RECEIVED_BTV`. Destroying the node stops the editor; to end it cleanly (its exit sequence run and its shada written), quit it with `mimiQuitEditorBTV` and destroy the node at `MIMI_TYPE_EVENT_DATA_EDITOR_EXITED_BTV`.
+
+`createInfo` points to a valid `MimiEditorCreateInfoBTV`; `editor` is valid for a write.</comment>
+        </command>
+        <command successcodes="MIMI_SUCCESS" errorcodes="MIMI_ERROR_VALIDATION_FAILURE,MIMI_ERROR_HANDLE_INVALID,MIMI_ERROR_WRONG_THREAD,MIMI_ERROR_CALL_ORDER_INVALID,MIMI_ERROR_RUNTIME_FAILURE,MIMI_ERROR_FUNCTION_UNSUPPORTED,MIMI_ERROR_EDITOR_EXITED_BTV">
+            <proto><type>MimiResult</type> <name>mimiRunEditorCommandBTV</name></proto>
+            <param made="mimiCreateEditorBTV.editor"><type>MimiNode</type> <name>editor</name></param>
+            <param optional="true" len="null-terminated">const <type>char</type>* <name>command</name></param>
+            <comment>Runs an ex command in the editor, whatever mode it's in: `normal! gg`, `wq`, a user command its config defines. As typed after `:`, without the colon. A command the editor refuses (`E492`, `E5800`) is reported in the editor, not here: this says the editor has it.
+
+`command` is a NUL-terminated string.</comment>
+        </command>
+        <command successcodes="MIMI_SUCCESS" errorcodes="MIMI_ERROR_VALIDATION_FAILURE,MIMI_ERROR_HANDLE_INVALID,MIMI_ERROR_WRONG_THREAD,MIMI_ERROR_CALL_ORDER_INVALID,MIMI_ERROR_RUNTIME_FAILURE,MIMI_ERROR_FUNCTION_UNSUPPORTED,MIMI_ERROR_EDITOR_EXITED_BTV">
+            <proto><type>MimiResult</type> <name>mimiOpenEditorFileBTV</name></proto>
+            <param made="mimiCreateEditorBTV.editor"><type>MimiNode</type> <name>editor</name></param>
+            <param optional="true" len="null-terminated">const <type>char</type>* <name>path</name></param>
+            <comment>Opens `path` in the editor, as `:edit` does (the path is one file name, whatever characters it has).
+
+`path` is a NUL-terminated string.</comment>
+        </command>
+        <command successcodes="MIMI_SUCCESS" errorcodes="MIMI_ERROR_VALIDATION_FAILURE,MIMI_ERROR_HANDLE_INVALID,MIMI_ERROR_WRONG_THREAD,MIMI_ERROR_CALL_ORDER_INVALID,MIMI_ERROR_RUNTIME_FAILURE,MIMI_ERROR_FUNCTION_UNSUPPORTED,MIMI_ERROR_EDITOR_EXITED_BTV">
+            <proto><type>MimiResult</type> <name>mimiRequestEditorQuitBTV</name></proto>
+            <param made="mimiCreateEditorBTV.editor"><type>MimiNode</type> <name>editor</name></param>
+            <comment>Asks the editor to quit, as a window's close button does: `:qa`, which refuses with `E37` while a buffer is unsaved, leaving the editor up. If it quits, `MIMI_TYPE_EVENT_DATA_EDITOR_EXITED_BTV` follows.</comment>
+        </command>
+        <command successcodes="MIMI_SUCCESS" errorcodes="MIMI_ERROR_VALIDATION_FAILURE,MIMI_ERROR_HANDLE_INVALID,MIMI_ERROR_WRONG_THREAD,MIMI_ERROR_CALL_ORDER_INVALID,MIMI_ERROR_RUNTIME_FAILURE,MIMI_ERROR_FUNCTION_UNSUPPORTED,MIMI_ERROR_EDITOR_EXITED_BTV">
+            <proto><type>MimiResult</type> <name>mimiQuitEditorBTV</name></proto>
+            <param made="mimiCreateEditorBTV.editor"><type>MimiNode</type> <name>editor</name></param>
+            <comment>Quits the editor now, unsaved changes dropped (`:qall!`): its exit sequence runs, so its config and plugins save their state, and its shada is written. For an app that is ending. `MIMI_TYPE_EVENT_DATA_EDITOR_EXITED_BTV` follows.</comment>
+        </command>
+        <command successcodes="MIMI_SUCCESS" errorcodes="MIMI_ERROR_VALIDATION_FAILURE,MIMI_ERROR_HANDLE_INVALID,MIMI_ERROR_WRONG_THREAD,MIMI_ERROR_CALL_ORDER_INVALID,MIMI_ERROR_RUNTIME_FAILURE,MIMI_ERROR_FUNCTION_UNSUPPORTED,MIMI_ERROR_EDITOR_EXITED_BTV" answer="MIMI_TYPE_EVENT_DATA_EDITOR_LUA_ANSWERED_BTV">
+            <proto><type>MimiResult</type> <name>mimiExecuteEditorLuaBTV</name></proto>
+            <param made="mimiCreateEditorBTV.editor"><type>MimiNode</type> <name>editor</name></param>
+            <param optional="true" len="null-terminated">const <type>char</type>* <name>code</name></param>
+            <param optional="true" len="null-terminated">const <type>char</type>* <name>argsJson</name></param>
+            <param optional="true"><type>void</type>* <name>userData</name></param>
+            <param optional="true"><type>MimiRequest</type>* <name>request</name></param>
+            <comment>Runs the Lua chunk `code` in the editor, with the values of the JSON array `argsJson` as its `...` (NULL or empty: none), and answers with what it returns as JSON: `MIMI_TYPE_EVENT_DATA_EDITOR_LUA_ANSWERED_BTV`, carrying `userData`. A request: `*request`, if given, is its handle, which `mimiCancelRequest` takes; the answer comes once, never inside this call, and is `CANCELLED` if the editor's node goes first.
+
+```lua local first, last = ...  -- argsJson [0, 10] return btv.buf.lines(0, first, last) ```
+
+`code` is a NUL-terminated string; `argsJson` is null or one; `request` is null or valid for a write.</comment>
+        </command>
+    </commands>
+    <extensions>
+        <extension name="MIMI_BTV_editor" number="11" type="instance" supported="mimi">
+            <require>
+                <enum value="1" name="MIMI_BTV_editor_SPEC_VERSION"/>
+                <enum value="&quot;MIMI_BTV_editor&quot;" name="MIMI_BTV_EDITOR_EXTENSION_NAME"/>
+                <enum value="1000010001" extends="MimiStructureType" name="MIMI_TYPE_EDITOR_CREATE_INFO_BTV"/>
+                <enum value="1000010101" extends="MimiStructureType" name="MIMI_TYPE_EVENT_DATA_EDITOR_MESSAGE_RECEIVED_BTV"/>
+                <enum value="1000010102" extends="MimiStructureType" name="MIMI_TYPE_EVENT_DATA_EDITOR_EXITED_BTV"/>
+                <enum value="1000010200" extends="MimiStructureType" name="MIMI_TYPE_EVENT_DATA_EDITOR_LUA_ANSWERED_BTV"/>
+                <enum value="-1000010001" extends="MimiResult" name="MIMI_ERROR_EDITOR_EXITED_BTV"/>
+                <type name="MimiEditorCreateFlagsBTV"/>
+                <type name="MimiEditorCreateInfoBTV"/>
+                <type name="MimiEventDataEditorMessageReceivedBTV"/>
+                <type name="MimiEventDataEditorExitedBTV"/>
+                <type name="MimiEventDataEditorLuaAnsweredBTV"/>
+                <command name="mimiCreateEditorBTV"/>
+                <command name="mimiRunEditorCommandBTV"/>
+                <command name="mimiOpenEditorFileBTV"/>
+                <command name="mimiRequestEditorQuitBTV"/>
+                <command name="mimiQuitEditorBTV"/>
+                <command name="mimiExecuteEditorLuaBTV"/>
+            </require>
+        </extension>
+    </extensions>
+</registry>

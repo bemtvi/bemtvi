@@ -169,6 +169,9 @@ mitsuami-test = "=3.0.0-alpha.1"
 # mitsuami's C API (mimi), which `bemtvi-mitsuami-ffi` extends with the editor
 # (`MIMI_BTV_editor`): unpublished until its ABI settles, so from the branch the lock holds.
 mitsuami-ffi = { git = "https://github.com/Roboport-Tecnologia/mitsuami", branch = "c-api" }
+# Generates `bemtvi-mitsuami-ffi`'s C header and registry fragment from its source (its
+# header test), as mitsuami's own crates are; the same branch and revision.
+mitsuami-ffi-gen = { git = "https://github.com/Roboport-Tecnologia/mitsuami", branch = "c-api" }
 wgpu = "30.0.2"
 # The window handle a host's toolkit gives `bemtvi-gpu`'s renderer: the version wgpu
 # and mitsuami both speak, so a handle from one is a surface target for the other.

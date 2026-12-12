@@ -56,10 +56,9 @@ The names follow mimi's rules (`DESIGN.md`): verbs first, the `BTV` vendor suffi
 structs with `type`/`next`, `MimiResult` from every call that can fail, strings in
 as NUL-terminated UTF-8, out by the two-call idiom.
 
-- **Tag and number** (`BTV` decided 2026-12-12). Vendor tag `BTV` ("bemtvi <https://github.com/bemtvi>") and
-  extension `MIMI_BTV_editor` in mitsuami's `registry/reservations.toml`: a one-line
-  PR to mitsuami, with the number ours once merged. Values live in that number's
-  thousand.
+- **Tag and number.** Vendor tag `BTV` ("bemtvi <https://github.com/bemtvi>"),
+  extension `MIMI_BTV_editor` = **11**, reserved in mitsuami's
+  `registry/reservations.toml` (`6e32c83`): our values are 1000010000–1000010999.
 - **Create.** `mimiCreateEditorBTV(MimiInstance, const MimiEditorCreateInfoBTV *,
   MimiNode *editor)`. The create info has `parent` and `userData` as the core's do,
   and the session:
@@ -102,20 +101,43 @@ as NUL-terminated UTF-8, out by the two-call idiom.
   (binary, a non-string map key) is converted the way `to_json` does it now and
   the rule is written in the header's doc comment.
 
-### Answers to an async call: a gap in mitsuami
+### Answers to an async call: `extend::request`
 
-mimi's one-shot requests (`MimiRequest`, `mimiCancelRequest`, the
-`REQUEST_FINISHED` event with its outcome) are what `mimiEditorExecLuaBTV` should
-answer through, so a host cancels it and hears exactly one answer the way it does
-for an alert. But `mitsuami_ffi::extend` gives an extension no way to make a
-request: requests are the core's own (`requests.rs`). Rather than invent a parallel
-token-and-event scheme in bemtvi, close the gap upstream (CLAUDE.md, *fix at the
-canonical layer*): an `extend::request` that makes a `MimiRequest` for an
-extension, with the extension's own answer event (carrying the handle, `userData`,
-the outcome and the extension's payload), and cancellation that drops the future.
-That's a mitsuami change, done before phase 3; mitsuami is ours, so it's reachable.
-Asked of mitsuami on 2026-12-12 (not on `c-api` as of `f13ee43`), together with
-reserving the `BTV` tag and the extension's number.
+`mimiEditorExecLuaBTV` answers as a mimi one-shot request (`MimiRequest`,
+`mimiCancelRequest`, exactly one answer), the way an alert does. `mitsuami_ffi::extend`
+had no way for an extension to make one, so it was added upstream rather than
+invented here (CLAUDE.md, *fix at the canonical layer*): mitsuami `c-api` commits
+`f7428de`, `1e7775d`, `6e32c83` (2026-12-12; local to the mitsuami checkout until
+pushed).
+
+```rust
+pub fn request<T: 'static>(
+    ui: &Ui,
+    user_data: *mut c_void,
+    request: Option<&mut MimiRequest>,
+    node: Option<MimiNode>,
+    waiting: impl Future<Output = T> + 'static,
+    answer: impl FnOnce(Answered, Option<T>) + 'static,
+) -> Result<()>
+pub struct Answered { pub request: MimiRequest, pub user_data: *mut c_void, pub outcome: MimiRequestOutcome }
+```
+
+- `waiting` runs on the instance's thread; `answer` is called exactly once, never
+  inside the call: `Some(value)` with `COMPLETED` when the future finishes (we set
+  `FAILED` ourselves when the chunk raised), or `None` with `CANCELLED` on
+  `mimiCancelRequest`, on `node` being destroyed (we pass the editor), or on the
+  instance ending; the future is dropped then. The handle is `HANDLE_INVALID`
+  after the answer; a node already gone makes the call fail with it.
+- Called inside `extension_api`, which refuses it while the extension isn't enabled.
+- In `answer`, the extension sends its own event with `extend::emit`. Answer events
+  are numbered 200–299 in their range (ours: `base() + 200`), and each starts like
+  `MimiEventDataRequestHeader` (`type`, `next`, `request`, `userData`, `outcome`)
+  before its own fields: ours, `MimiEventDataEditorLuaAnsweredBTV`, adds
+  `resultJson` and `message`. `mimiGetEventRequest` reads that header from any event.
+- The making call's doc comment says `/// @answer MIMI_TYPE_EVENT_DATA_…_BTV` and
+  `/// @param request optional`; the generator writes `answer=` and checks it names
+  an answer event. Ours is the first extension fragment to use `@answer`, so phase 4
+  is where that check first runs on a real one.
 
 ## Phases
 
@@ -133,7 +155,7 @@ Each phase is committed and paused for review.
    extras' `links` gives packaging crates theirs), written with
    `mitsuami_ffi::extend` alone. The `EXTENSION` static, `mimiCreateEditorBTV`,
    command / open / quit, the two events, `NODE_DESTROYED` closing the editor. A
-   provisional number until the reservation lands. Tests: `tests/ffi.rs` on
+   Number 11 (reserved). Tests: `tests/ffi.rs` on
    mitsuami's own harness (`harness = false`), black-box through the C functions
    against a headless instance: an editor made in a window, a command that
    changes its buffer (read back with `exec_lua` once phase 3 lands, until then
@@ -142,15 +164,15 @@ Each phase is committed and paused for review.
    node stopping the server, and every validation failure (a `NULL` create info,
    a wrong `type`, a node that isn't an editor, a call before the extension is
    enabled) returning its code and message.
-3. **`exec_lua` as a request.** After the upstream `extend::request`. JSON in and
+3. **`exec_lua` as a request**, on `extend::request` (above). JSON in and
    out, the error case, cancellation, and the editor going first (the answer comes
    as `CANCELLED`). Tests as above, mutation-tested: break the argument passing and
    watch them fail.
-4. **Header, registry and reservation.** `include/mitsuami/mitsuami_btv_editor.h`
+4. **Header and registry.** `include/mitsuami/mitsuami_btv_editor.h`
    and `registry/mimi_btv_editor.xml`, generated by `mitsuami-ffi-gen` from the
    source, with a `tests/header.rs` that fails when either is stale (and compiles a
-   C example against the header, as mitsuami's does). The `BTV` tag and the number
-   in mitsuami's `reservations.toml`. A runnable C example under the crate's
+   C example against the header, as mitsuami's does), the generator's `@answer`
+   check passing on our fragment (its first real use). A runnable C example under the crate's
    `examples/` (an app with an editor in its window, a button that runs a command,
    the host messages printed).
    License listing: nothing vendored, so `scripts/gen-licenses.sh` needs nothing,

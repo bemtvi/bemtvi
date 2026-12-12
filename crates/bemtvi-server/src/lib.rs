@@ -2157,6 +2157,14 @@ pub struct EditHost {
     ///
     /// [`apply_pending_replica_edit`]: EditHost::apply_pending_replica_edit
     pending_replica_edits: HashMap<BufferId, lsp::PendingReplicaEdit>,
+    /// `btv_exec_lua` requests whose chunk returned a promise: the RPC msgid to answer,
+    /// by the token their [`bemtvi_lua::ExecAnswer`] comes back with once it settles.
+    /// Native only, as RPC is: the wasm edit-host is driven through its own FFI.
+    #[cfg(feature = "native")]
+    pending_exec_lua: HashMap<u64, u64>,
+    /// The next `btv_exec_lua` token.
+    #[cfg(feature = "native")]
+    next_exec_token: u64,
     /// Gotos whose target file wasn't open, in a session where opening it is **off-tick**
     /// (a daemon / web one): the LSP position, keyed by the replica buffer whose fetch is
     /// in flight. The `character`→byte-column conversion needs the target line's text, so
@@ -2599,6 +2607,10 @@ impl EditHost {
             dirs: cwd::DirState::new(std::env::current_dir().unwrap_or_default()),
             pending_chdirs: HashMap::new(),
             pending_replica_edits: HashMap::new(),
+            #[cfg(feature = "native")]
+            pending_exec_lua: HashMap::new(),
+            #[cfg(feature = "native")]
+            next_exec_token: 0,
             pending_goto_cols: HashMap::new(),
             workspace_fs_jobs: HashMap::new(),
             next_workspace_fs_id: WORKSPACE_FS_JOB_BASE,

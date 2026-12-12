@@ -974,3 +974,154 @@ async fn a_chain_mixing_commands_and_awaits_runs_to_the_end() {
     );
     assert_eq!(lua_u64(&rpc, "return _G.ran").await, Some(200));
 }
+
+// ----- btv_exec_lua: the app's Lua, awaited ----------------------------------
+
+/// `btv_exec_lua(code, args)`, as an app embedding the editor sends it.
+async fn exec_awaited(
+    rpc: &Rpc,
+    code: &str,
+    args: Vec<rmpv::Value>,
+) -> anyhow::Result<rmpv::Value> {
+    // Bounded: a reply that never comes fails the test instead of hanging the suite.
+    let request = rpc.request(
+        "btv_exec_lua",
+        vec![rmpv::Value::from(code), rmpv::Value::Array(args)],
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(10), request)
+        .await
+        .unwrap_or_else(|_| panic!("btv_exec_lua never answered: {code}"))
+}
+
+/// A chunk that returns a promise is answered with what the promise settles to, however
+/// many ticks later: a timer resolves it here, off the tick the request ran on.
+#[tokio::test]
+async fn exec_lua_awaits_a_returned_promise() {
+    let (rpc, _incoming) = start().await;
+    let value = exec_awaited(
+        &rpc,
+        "local n = ...; return btv.promise.new(function(resolve) \
+           btv.timer(function() resolve({ n = n * 2, done = true }) end, 30) end)",
+        vec![rmpv::Value::from(21)],
+    )
+    .await
+    .expect("the promise's value");
+    let field = |name: &str| {
+        value
+            .as_map()
+            .and_then(|m| m.iter().find(|(k, _)| k.as_str() == Some(name)))
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(
+        (field("n"), field("done")),
+        (Some(rmpv::Value::from(42)), Some(rmpv::Value::from(true))),
+        "got {value}"
+    );
+    // Already settled: still awaited (its `:next` runs a microtask later).
+    let resolved = exec_awaited(&rpc, "return btv.promise.resolve(7)", vec![])
+        .await
+        .unwrap();
+    assert_eq!(resolved, rmpv::Value::from(7));
+    // A promise of nothing answers nil.
+    let nothing = exec_awaited(&rpc, "return btv.promise.resolve()", vec![])
+        .await
+        .unwrap();
+    assert_eq!(nothing, rmpv::Value::Nil);
+    // A plain value is answered at once, as `nvim_exec_lua` answers it.
+    let plain = exec_awaited(
+        &rpc,
+        "local a, b = ...; return a .. b",
+        vec!["x".into(), "y".into()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(plain, rmpv::Value::from("xy"));
+}
+
+/// A rejected promise, and a chunk that raises, are errors to the caller.
+#[tokio::test]
+async fn exec_lua_rejections_are_errors() {
+    let (rpc, _incoming) = start().await;
+    // What the editor reports, so a rejection reported as unhandled would show.
+    exec_lua(
+        &rpc,
+        "_G.notified = {}; vim.notify = function(m) table.insert(_G.notified, m) end",
+    )
+    .await;
+    let rejected = exec_awaited(
+        &rpc,
+        "return btv.promise.new(function(_, reject) btv.timer(function() reject('nope') end, 10) end)",
+        vec![],
+    )
+    .await
+    .expect_err("a rejection is an error");
+    let text = format!("{rejected:#}");
+    assert!(text.contains("E5108") && text.contains("nope"), "{text}");
+    let raised = exec_awaited(&rpc, "error('raised')", vec![])
+        .await
+        .expect_err("a raise is an error");
+    assert!(format!("{raised:#}").contains("raised"), "{raised:#}");
+    // The request handled the rejection: nothing reports it as unhandled.
+    settle_ms(&rpc, 50).await;
+    assert_eq!(lua_u64(&rpc, "return #_G.notified").await, Some(0));
+}
+
+/// Requests waiting on promises are answered each with its own, whichever settles first,
+/// and one that never settles doesn't hold the editor up.
+#[tokio::test]
+async fn exec_lua_answers_each_request_with_its_promise() {
+    let (rpc, _incoming) = start().await;
+    let slow = exec_awaited(
+        &rpc,
+        "return btv.promise.new(function(resolve) btv.timer(function() resolve('slow') end, 150) end)",
+        vec![],
+    );
+    let fast = exec_awaited(
+        &rpc,
+        "return btv.promise.new(function(resolve) btv.timer(function() resolve('fast') end, 5) end)",
+        vec![],
+    );
+    let waiting = rpc.clone();
+    let never = tokio::spawn(async move {
+        waiting
+            .request(
+                "btv_exec_lua",
+                vec![rmpv::Value::from("return btv.promise.new(function() end)")],
+            )
+            .await
+    });
+    let (slow, fast) = tokio::join!(slow, fast);
+    assert_eq!(
+        (slow.unwrap(), fast.unwrap()),
+        ("slow".into(), "fast".into())
+    );
+    // The editor goes on while one waits.
+    feed(&rpc, "ihello<Esc>");
+    assert_eq!(lines(&rpc).await, ["hello"]);
+    assert!(
+        !never.is_finished(),
+        "a promise that never settles is never answered"
+    );
+    never.abort();
+}
+
+/// `nvim_exec_lua` stays neovim's: it answers as the chunk returns, a promise or not.
+#[tokio::test]
+async fn nvim_exec_lua_does_not_await() {
+    let (rpc, _incoming) = start().await;
+    assert_eq!(
+        lua_bool(
+            &rpc,
+            "return btv._is_promise(btv.promise.new(function() end))"
+        )
+        .await,
+        Some(true)
+    );
+    let value = exec_lua(&rpc, "return btv.promise.new(function() end)").await;
+    assert!(
+        value.as_map().is_some_and(|m| m
+            .iter()
+            .any(|(k, v)| k.as_str() == Some("_state") && v.as_str() == Some("pending"))),
+        "{value}"
+    );
+}

@@ -928,6 +928,10 @@ impl EditHost {
             };
             self.fx.notify("bemtvi_host", params);
         }
+        // `btv_exec_lua` replies held back for a promise that has now settled. RPC is
+        // native's (a daemon's too): the wasm edit-host is driven through its own FFI.
+        #[cfg(feature = "native")]
+        self.answer_exec_lua();
         // `btv.view` requests from the view handle methods drive the core's view
         // registry (plugin-owned, read-only content surfaces). Drained *before* the
         // layer crosses below so a `v:mount{...}` (which focuses the view) followed by

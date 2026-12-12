@@ -482,6 +482,22 @@ M.allSettled = M.all_settled
 M.is_promise = is_promise
 btv._is_promise = is_promise
 
+-- `btv_exec_lua` (the RPC an app embedding the editor runs Lua with) awaits: when its
+-- chunk returned one of our promises, the server holds the reply back and this
+-- answers it as the promise settles, through `btv._exec_answer`. Subscribing marks
+-- the promise handled, so a rejection goes to the app, not to the unhandled report.
+function btv._exec_settle(token, value)
+  if not is_promise(value) then
+    return false
+  end
+  value:next(function(v)
+    btv._exec_answer(token, true, v)
+  end, function(e)
+    btv._exec_answer(token, false, e)
+  end)
+  return true
+end
+
 btv.promise = M
 
 -- ----- btv.async / btv.await: coroutine sugar over the same promises -----------

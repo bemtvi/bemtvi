@@ -627,6 +627,29 @@ pub(crate) fn install_vim(lua: &Lua, shared: &Rc<RefCell<Shared>>) -> mlua::Resu
     })?;
     btv.set("_host_send", host_send)?;
 
+    // `btv._exec_answer(token, ok, value)`: a `btv_exec_lua` chunk's promise settled
+    // (the prelude's `btv._exec_settle` subscribes it). Queued for the server, which sends
+    // the reply it held back. A value that can't cross (a function) fails the request,
+    // saying so, rather than answering with something else.
+    let sh = shared.clone();
+    let exec_answer =
+        lua.create_function(move |_, (token, ok, value): (u64, bool, mlua::Value)| {
+            let result = match (ok, crate::convert::lua_to_rmpv(&value)) {
+                (true, Ok(value)) => Ok(value),
+                (true, Err(e)) => Err(format!("the promise's value can't be sent: {e}")),
+                (false, Ok(rmpv::Value::String(s))) => {
+                    Err(s.as_str().map_or_else(|| format!("{s:?}"), str::to_owned))
+                }
+                (false, Ok(other)) => Err(other.to_string()),
+                (false, Err(_)) => Err(format!("{value:?}")),
+            };
+            sh.borrow_mut()
+                .exec_answers
+                .push(crate::runtime::ExecAnswer { token, result });
+            Ok(())
+        })?;
+    btv.set("_exec_answer", exec_answer)?;
+
     // `btv._user_commands_startup_only()`: whether user commands may only come from the
     // config and the plugins loaded at startup (the prelude's `autocmd.lua` checks it).
     let sh = shared.clone();

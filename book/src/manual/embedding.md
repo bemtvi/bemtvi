@@ -162,7 +162,8 @@ needs. The app's `on_event` handler runs on the UI thread with the editor free, 
 can drive the editor straight back.
 
 The other way, `EditorHandle` has `command` (an ex command, whatever the mode),
-`exec_lua` (a future of what the chunk returns), `exec_lua_with` (the same, with arguments
+`exec_lua` (a future of what the chunk returns; a chunk that returns a promise, as any
+`btv.fs`, LSP or buffer write does, resolves to what the promise settles to), `exec_lua_with` (the same, with arguments
 as the chunk's `...`, so the app's values needn't be quoted into its source), `open(path)`, `focus()`,
 `request_quit()` (`:qa`, which refuses while a buffer is unsaved, as a window's close
 button wants) and `quit_now()` (`:qall!`).

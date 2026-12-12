@@ -237,8 +237,8 @@ impl ClientHandle {
     }
 
     /// Run Lua in the editor and resolve to what it returns (a chunk that raises
-    /// resolves to the error). Values go into the chunk as text: the editor takes no
-    /// arguments with it.
+    /// resolves to the error). A chunk that returns one of `btv`'s promises resolves to
+    /// what the promise settles to, a rejection to the error (`btv_exec_lua`).
     pub fn exec_lua(
         &self,
         code: &str,
@@ -255,7 +255,7 @@ impl ClientHandle {
         let rpc = self.rpc();
         let code = Value::from(code);
         async move {
-            rpc?.request("nvim_exec_lua", vec![code, Value::Array(args)])
+            rpc?.request("btv_exec_lua", vec![code, Value::Array(args)])
                 .await
         }
     }

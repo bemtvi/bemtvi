@@ -1080,6 +1080,10 @@ pub(crate) struct Shared {
     /// editor — the server drains them into a `bemtvi_host` notification for the client,
     /// which hands them to its host.
     pub(crate) host_messages: Vec<rmpv::Value>,
+    /// Answers to `btv_exec_lua` requests whose chunk returned a promise, queued by
+    /// `btv._exec_answer` as each promise settles, for the server to send as the RPC
+    /// replies it held back.
+    pub(crate) exec_answers: Vec<ExecAnswer>,
     /// `btv.view` content / mount / lifecycle requests, applied to the core after the
     /// chunk.
     pub(crate) view_ops: Vec<ViewOp>,
@@ -1392,6 +1396,7 @@ impl Shared {
             connect_fallbacks,
             workspaces,
             host_messages,
+            exec_answers,
             view_ops,
             panel_ops,
             terminal_ops,
@@ -1480,6 +1485,7 @@ impl Shared {
         *connect_fallbacks = Default::default();
         *workspaces = Default::default();
         *host_messages = Default::default();
+        *exec_answers = Default::default();
         *view_ops = Default::default();
         *panel_ops = Default::default();
         *terminal_ops = Default::default();
@@ -1767,6 +1773,23 @@ pub struct LuaRuntime {
 /// per turn by the server's effect drain; all seventeen have the identical body, so
 /// it lives here once rather than being hand-copied (where it is easy to drain the
 /// wrong field). Each invocation still carries its own doc comment.
+/// A `btv_exec_lua` request's answer, once the promise its chunk returned settled.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExecAnswer {
+    /// The token [`LuaRuntime::eval_settling`] was given for the request.
+    pub token: u64,
+    /// `Ok` with the promise's value, `Err` with its rejection, as text.
+    pub result: Result<rmpv::Value, String>,
+}
+
+/// What a `btv_exec_lua` chunk gave: its value now, or a promise whose answer comes
+/// as an [`ExecAnswer`] once it settles.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Settling {
+    Now(rmpv::Value),
+    Later,
+}
+
 macro_rules! take_queue {
     ($(#[$doc:meta])* $method:ident -> $ty:ty = $field:ident) => {
         $(#[$doc])*
@@ -2028,6 +2051,34 @@ impl LuaRuntime {
             .into_function()?;
         let value: mlua::Value = function.call(args)?;
         lua_to_rmpv(&value)
+    }
+
+    /// [`Self::eval_to_value_with`] for `btv_exec_lua`, which awaits: a chunk that
+    /// returns one of `btv`'s promises answers once the promise settles, as an
+    /// [`ExecAnswer`] with `token` ([`Self::take_exec_answers`]), and this returns
+    /// [`Settling::Later`]. Any other value is the answer now.
+    pub fn eval_settling(
+        &self,
+        chunk: &str,
+        args: &[rmpv::Value],
+        token: u64,
+    ) -> mlua::Result<Settling> {
+        let args = args
+            .iter()
+            .map(|arg| crate::convert::rmpv_to_lua(&self.lua, arg))
+            .collect::<mlua::Result<mlua::MultiValue>>()?;
+        let function = self
+            .lua
+            .load(chunk)
+            .set_name("=btv_exec_lua")
+            .into_function()?;
+        let value: mlua::Value = function.call(args)?;
+        let settle: mlua::Function = self.btv()?.get("_exec_settle")?;
+        if settle.call::<bool>((token, value.clone()))? {
+            Ok(Settling::Later)
+        } else {
+            Ok(Settling::Now(lua_to_rmpv(&value)?))
+        }
     }
 
     /// Mirror a buffer's diagnostics into `btv._diagnostics[bufnr]` as the plain
@@ -2408,6 +2459,12 @@ impl LuaRuntime {
         /// `[name, payload]`), for the server to push out to the client as `bemtvi_host`
         /// notifications.
         take_host_messages -> Vec<rmpv::Value> = host_messages
+    }
+
+    take_queue! {
+        /// Take the answers to `btv_exec_lua` requests whose promise settled since the
+        /// last drain, for the server to reply with.
+        take_exec_answers -> Vec<ExecAnswer> = exec_answers
     }
 
     take_queue! {

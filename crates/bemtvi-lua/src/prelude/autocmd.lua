@@ -132,7 +132,7 @@ end
 -- that moment is sealed as the startup roots; from then on a command may be defined by
 -- code from a file under one of them (whenever it runs: a startup plugin's autocmd
 -- registering one later counts), by the prelude itself, or by the client
--- (`nvim_exec_lua`: the app embedding the editor). Anything else is refused: a plugin
+-- (`nvim_exec_lua` or `btv_exec_lua`: the app embedding the editor). Anything else is refused: a plugin
 -- loaded later, typed `:lua`, a `:source`d file elsewhere. It is a policy, not a
 -- sandbox: Lua can name a chunk what it likes, and plugins are trusted code anyway.
 
@@ -171,7 +171,7 @@ end
 
 -- Whether code from `src` may define a command after startup.
 local function from_startup(src)
-  if src == nil or src == "=nvim_exec_lua" or src == "@init.lua" then
+  if src == nil or src == "=nvim_exec_lua" or src == "=btv_exec_lua" or src == "@init.lua" then
     return true
   end
   if src:sub(1, 1) ~= "@" then

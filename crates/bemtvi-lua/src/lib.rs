@@ -62,7 +62,7 @@ pub use ops::{
 };
 pub use runtime::{
     extract_prelude, BoGlobalMirror, BoMirror, BufBytesEdit, BufMirror, CmdlineComplete,
-    DecorQueryResult, ExtmarkMirror, ExtmarkPatch, FloatMirror, GoMirror, HlDefMirror, JumpMirror,
-    LinesDelta, LuaRuntime, OptionCatalogRow, QfMirror, TabMirror, UiMirror, WindowMirror,
-    WoGlobalMirror,
+    DecorQueryResult, ExecAnswer, ExtmarkMirror, ExtmarkPatch, FloatMirror, GoMirror, HlDefMirror,
+    JumpMirror, LinesDelta, LuaRuntime, OptionCatalogRow, QfMirror, Settling, TabMirror, UiMirror,
+    WindowMirror, WoGlobalMirror,
 };

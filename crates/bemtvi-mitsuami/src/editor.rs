@@ -268,7 +268,9 @@ impl EditorHandle {
     }
 
     /// Run Lua in the editor and resolve to what it returns (a chunk that raises
-    /// resolves to the error).
+    /// resolves to the error). A chunk that returns one of `btv`'s promises (any
+    /// `btv.fs`, LSP or buffer write does) resolves to what the promise settles to, a
+    /// rejection to the error.
     pub fn exec_lua(
         &self,
         code: &str,

@@ -65,6 +65,16 @@ impl EditHost {
                     }
                     return;
                 }
+                // `btv_exec_lua` may answer later (a chunk that returned a promise), so it
+                // keeps its msgid, as the image read does.
+                if method == "btv_exec_lua" {
+                    if let Some(answer) = self.exec_lua_settling(id, &params) {
+                        self.fx.respond(id, answer.map_err(Value::from));
+                    }
+                    self.drain_feedkeys();
+                    self.redraw();
+                    return;
+                }
                 match self.dispatch(&method, &params) {
                     Ok(value) => self.fx.respond(id, Ok(value)),
                     Err(err) => self.fx.respond(id, Err(Value::from(err))),
@@ -80,6 +90,56 @@ impl EditHost {
                 let _ = self.dispatch(&method, &params);
                 self.drain_feedkeys();
                 self.redraw();
+            }
+        }
+    }
+
+    /// `btv_exec_lua(code[, args])`: `nvim_exec_lua`, awaiting. The chunk runs the same
+    /// way, its effects drained the same way, but when it returns one of `btv`'s
+    /// promises the reply waits for the promise: its value, or its rejection as an
+    /// `E5108` error. `btv` is promise-only, so for an app running Lua in the editor
+    /// (`EditorHandle::exec_lua`, the C API's `mimiExecuteEditorLuaBTV`) a pending
+    /// promise's internals are never an answer. `None`: the reply comes later
+    /// ([`Self::answer_exec_lua`]).
+    fn exec_lua_settling(&mut self, id: u64, params: &[Value]) -> Option<Result<Value, String>> {
+        let args = match params.get(1) {
+            None | Some(Value::Nil) => &[][..],
+            Some(Value::Array(args)) => &args[..],
+            Some(_) => return Some(Err("btv_exec_lua: args must be a list".to_string())),
+        };
+        let code = text(params.first());
+        // As `nvim_exec_lua`: the chunk reads fresh buffer state.
+        self.push_buf_mirror();
+        let token = self.next_exec_token;
+        self.next_exec_token += 1;
+        let result = self.lua.eval_settling(&code, args, token);
+        // Held before the drains below, which may already answer it.
+        if let Ok(bemtvi_lua::Settling::Later) = result {
+            self.pending_exec_lua.insert(token, id);
+        }
+        self.apply_lua_effects();
+        self.run_pending();
+        self.answer_exec_lua();
+        match result {
+            Ok(bemtvi_lua::Settling::Now(value)) => Some(Ok(value)),
+            Ok(bemtvi_lua::Settling::Later) => None,
+            Err(e) => Some(Err(format!("E5108: Error executing lua: {e}"))),
+        }
+    }
+
+    /// Send the replies of the `btv_exec_lua` requests whose promise settled.
+    pub(crate) fn answer_exec_lua(&mut self) {
+        for answer in self.lua.take_exec_answers() {
+            let id = self.pending_exec_lua.remove(&answer.token);
+            debug_assert!(
+                id.is_some(),
+                "an answer for no btv_exec_lua request: {answer:?}"
+            );
+            if let Some(id) = id {
+                let reply = answer
+                    .result
+                    .map_err(|e| Value::from(format!("E5108: Error executing lua: {e}")));
+                self.fx.respond(id, reply);
             }
         }
     }

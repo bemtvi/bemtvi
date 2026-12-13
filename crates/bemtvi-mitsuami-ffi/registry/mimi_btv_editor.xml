@@ -10,8 +10,8 @@
             <member optional="true"><type>MimiNode</type> <name>parent</name><comment>The node the editor is appended to as it's made; `MIMI_NULL_HANDLE`: in no tree yet.</comment></member>
             <member optional="true"><type>void</type>* <name>userData</name><comment>Given back in the editor's events.</comment></member>
             <member><type>MimiEditorCreateFlagsBTV</type> <name>flags</name></member>
-            <member optional="true" len="null-terminated">const <type>char</type>* <name>configDir</name><comment>The app's own config directory: its `init.lua` is sourced, and it (with the plugins in its pack directories' `start` folders) is the runtimepath. Empty: the user's config with `MIMI_EDITOR_CREATE_USER_CONFIG_BIT_BTV`, else none at all.</comment></member>
-            <member optional="true" len="null-terminated">const <type>char</type>* <name>file</name><comment>The file the editor opens. With `MIMI_EDITOR_CREATE_VIEWS_ONLY_BIT_BTV`, the one file it's locked to.</comment></member>
+            <member optional="true" len="null-terminated" path="true">const <type>char</type>* <name>configDir</name><comment>The app's own config directory: its `init.lua` is sourced, and it (with the plugins in its pack directories' `start` folders) is the runtimepath. Empty: the user's config with `MIMI_EDITOR_CREATE_USER_CONFIG_BIT_BTV`, else none at all.</comment></member>
+            <member optional="true" len="null-terminated" path="true">const <type>char</type>* <name>file</name><comment>The file the editor opens. With `MIMI_EDITOR_CREATE_VIEWS_ONLY_BIT_BTV`, the one file it's locked to. The editor names files by UTF-8 text: a path that isn't is refused (`VALIDATION_FAILURE`).</comment></member>
             <member optional="true" len="null-terminated">const <type>char</type>* <name>shadaNamespace</name><comment>A shada store of the app's own (`[A-Za-z0-9_-]`, up to 128 characters), apart from the user's. Empty: the user's with `MIMI_EDITOR_CREATE_USER_SHADA_BIT_BTV`, else nothing persisted.</comment></member>
             <member optional="true" len="null-terminated">const <type>char</type>* <name>hostName</name><comment>What the editor's Lua sees as `btv.host.name()`: a config tells the app it runs in by it. Empty: none.</comment></member>
             <member><type>uint32_t</type> <name>enabledCommandCount</name></member>
@@ -20,7 +20,7 @@
             <member len="disabledCommandCount">const <type>char</type>* const* <name>disabledCommandNames</name><comment>Ex commands taken away, by any spelling: refused with `E5800` wherever they're run from.</comment></member>
             <member optional="true" len="null-terminated">const <type>char</type>* <name>label</name><comment>The surface's accessible name. Empty: `bemtvi`.</comment></member>
         </type>
-        <type category="struct" name="MimiEventDataEditorMessageReceivedBTV" returnedonly="true" parentstruct="MimiEventDataNodeHeader">
+        <type category="struct" name="MimiEventDataEditorMessageReceivedBTV" returnedonly="true" parentstruct="MimiEventDataNodeHeader" made="mimiCreateEditorBTV.editor">
             <comment>The editor's config or a plugin called `btv.host.send(name, payload)`: a message whose meaning the app and the config agree on (`btv.host.forward` sends `changed` and `wrote`).</comment>
             <member values="MIMI_TYPE_EVENT_DATA_EDITOR_MESSAGE_RECEIVED_BTV"><type>MimiStructureType</type> <name>type</name></member>
             <member optional="true">const <type>void</type>* <name>next</name></member>
@@ -29,7 +29,7 @@
             <member optional="true" len="null-terminated">const <type>char</type>* <name>name</name></member>
             <member optional="true" len="null-terminated">const <type>char</type>* <name>payloadJson</name><comment>The payload as JSON: `null` without one. A map's keys that aren't strings are written as JSON text, and binary data as text, invalid UTF-8 replaced.</comment></member>
         </type>
-        <type category="struct" name="MimiEventDataEditorExitedBTV" returnedonly="true" parentstruct="MimiEventDataNodeHeader">
+        <type category="struct" name="MimiEventDataEditorExitedBTV" returnedonly="true" parentstruct="MimiEventDataNodeHeader" made="mimiCreateEditorBTV.editor">
             <comment>The editor quit (`:qa`, `mimiQuitEditorBTV`, or its server went away), its exit sequence run. The node stays until the app destroys it, which it can do here: the app decides what goes, a pane or a tab.</comment>
             <member values="MIMI_TYPE_EVENT_DATA_EDITOR_EXITED_BTV"><type>MimiStructureType</type> <name>type</name></member>
             <member optional="true">const <type>void</type>* <name>next</name></member>
@@ -77,8 +77,8 @@
         <command successcodes="MIMI_SUCCESS" errorcodes="MIMI_ERROR_VALIDATION_FAILURE,MIMI_ERROR_HANDLE_INVALID,MIMI_ERROR_WRONG_THREAD,MIMI_ERROR_CALL_ORDER_INVALID,MIMI_ERROR_RUNTIME_FAILURE,MIMI_ERROR_EDITOR_EXITED_BTV,MIMI_ERROR_FUNCTION_UNSUPPORTED">
             <proto><type>MimiResult</type> <name>mimiOpenEditorFileBTV</name></proto>
             <param made="mimiCreateEditorBTV.editor"><type>MimiNode</type> <name>editor</name></param>
-            <param optional="true" len="null-terminated">const <type>char</type>* <name>path</name></param>
-            <comment>Opens `path` in the editor, as `:edit` does (the path is one file name, whatever characters it has).
+            <param optional="true" len="null-terminated" path="true">const <type>char</type>* <name>path</name></param>
+            <comment>Opens `path` in the editor, as `:edit` does (the path is one file name, whatever characters it has). The editor names files by UTF-8 text: a path that isn't is refused (`VALIDATION_FAILURE`).
 
 `path` is a NUL-terminated string.</comment>
         </command>

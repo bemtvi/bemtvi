@@ -846,4 +846,33 @@ async fn refuses_lua_it_cant_take(app: TestApp) {
     );
 }
 
+/// A path is the platform's bytes, and the editor names files by UTF-8 text: one that
+/// isn't is refused, naming it, not opened under a mangled name.
+#[cfg(unix)]
+#[mitsuami_test::test]
+async fn refuses_a_path_that_isnt_utf8(app: TestApp) {
+    let instance = Instance::attach(app.ui(), true);
+    let latin1 = c"/tmp/caf\xe9.txt";
+    let mut node = MimiNode::NULL;
+    let mut bad = info(c"x");
+    bad.file = latin1.as_ptr();
+    assert_eq!(
+        unsafe { mimiCreateEditorBTV(instance.0, &bad, &mut node) },
+        MIMI_ERROR_VALIDATION_FAILURE
+    );
+    assert_eq!(node, MimiNode::NULL);
+    assert_eq!(last_id(), "MIMI-CreateEditorBTV-createInfo-file-utf8");
+
+    let editor = create(&instance, &info(c"paths"));
+    app.mount(move || Adopt(editor));
+    app.settle().await;
+    assert_eq!(
+        unsafe { mimiOpenEditorFileBTV(editor, latin1.as_ptr()) },
+        MIMI_ERROR_VALIDATION_FAILURE
+    );
+    assert_eq!(last_id(), "MIMI-OpenEditorFileBTV-path-utf8");
+    // The editor's buffer is untouched.
+    assert_eq!(lines(&app, editor).await, serde_json::json!([""]));
+}
+
 mitsuami_test::main!();

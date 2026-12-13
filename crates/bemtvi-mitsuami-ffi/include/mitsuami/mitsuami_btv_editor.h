@@ -90,7 +90,8 @@ struct MimiEditorCreateInfoBTV {
   const char* configDir;
   /**
    * The file the editor opens. With `MIMI_EDITOR_CREATE_VIEWS_ONLY_BIT_BTV`,
-   * the one file it's locked to.
+   * the one file it's locked to. The editor names files by UTF-8 text: a path
+   * that isn't is refused (`VALIDATION_FAILURE`).
    */
   const char* file;
   /**
@@ -220,7 +221,8 @@ MIMI_API MimiResult mimiRunEditorCommandBTV(MimiNode editor,
 
 /**
  * Opens `path` in the editor, as `:edit` does (the path is one file name,
- * whatever characters it has).
+ * whatever characters it has). The editor names files by UTF-8 text: a path
+ * that isn't is refused (`VALIDATION_FAILURE`).
  *
  * `path` is a NUL-terminated string.
  */

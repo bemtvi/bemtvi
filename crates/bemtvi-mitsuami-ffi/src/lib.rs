@@ -102,9 +102,14 @@ pub struct MimiEditorCreateInfoBTV {
     /// The app's own config directory: its `init.lua` is sourced, and it (with the
     /// plugins in its pack directories' `start` folders) is the runtimepath. Empty: the user's config
     /// with `MIMI_EDITOR_CREATE_USER_CONFIG_BIT_BTV`, else none at all.
+    ///
+    /// @path
     pub configDir: *const c_char,
     /// The file the editor opens. With `MIMI_EDITOR_CREATE_VIEWS_ONLY_BIT_BTV`, the one
-    /// file it's locked to.
+    /// file it's locked to. The editor names files by UTF-8 text: a path that isn't is
+    /// refused (`VALIDATION_FAILURE`).
+    ///
+    /// @path
     pub file: *const c_char,
     /// A shada store of the app's own (`[A-Za-z0-9_-]`, up to 128 characters), apart
     /// from the user's. Empty: the user's with `MIMI_EDITOR_CREATE_USER_SHADA_BIT_BTV`,
@@ -133,6 +138,8 @@ mitsuami_ffi::mimi_structure!(MimiEditorCreateInfoBTV = MIMI_TYPE_EDITOR_CREATE_
 /// The editor's config or a plugin called `btv.host.send(name, payload)`: a message
 /// whose meaning the app and the config agree on (`btv.host.forward` sends `changed`
 /// and `wrote`).
+///
+/// @made mimiCreateEditorBTV.editor
 #[repr(C)]
 pub struct MimiEventDataEditorMessageReceivedBTV {
     pub r#type: MimiStructureType,
@@ -148,6 +155,8 @@ pub struct MimiEventDataEditorMessageReceivedBTV {
 /// The editor quit (`:qa`, `mimiQuitEditorBTV`, or its server went away), its exit
 /// sequence run. The node stays until the app destroys it, which it can do here: the
 /// app decides what goes, a pane or a tab.
+///
+/// @made mimiCreateEditorBTV.editor
 #[repr(C)]
 pub struct MimiEventDataEditorExitedBTV {
     pub r#type: MimiStructureType,
@@ -214,6 +223,18 @@ pub fn editor_handle(node: MimiNode) -> Option<EditorHandle> {
     EDITORS.with(|e| e.borrow().get(&node.0).cloned())
 }
 
+/// A path as the editor takes it: UTF-8 text, which is how it names files. One that
+/// isn't is refused, naming it, rather than opened under a mangled name.
+fn utf8(path: std::path::PathBuf, what: &str) -> Result<String> {
+    path.into_os_string().into_string().map_err(|path| {
+        Error::of(
+            what,
+            "utf8",
+            format!("{what} isn't UTF-8 ({path:?}), and the editor names files by UTF-8 text"),
+        )
+    })
+}
+
 /// A string list the app passed.
 ///
 /// # Safety
@@ -265,8 +286,11 @@ pub unsafe extern "C" fn mimiCreateEditorBTV(
                 ));
             }
             let flag = |bit: MimiEditorCreateFlagsBTV| info.flags & bit != 0;
-            let config_dir = unsafe { extend::text(info.configDir, "createInfo.configDir")? };
-            let file = unsafe { extend::text(info.file, "createInfo.file")? };
+            let config_dir = unsafe { extend::path(info.configDir, "createInfo.configDir")? };
+            let file = utf8(
+                unsafe { extend::path(info.file, "createInfo.file")? },
+                "createInfo.file",
+            )?;
             let namespace =
                 unsafe { extend::text(info.shadaNamespace, "createInfo.shadaNamespace")? };
             let host = unsafe { extend::text(info.hostName, "createInfo.hostName")? };
@@ -286,7 +310,7 @@ pub unsafe extern "C" fn mimiCreateEditorBTV(
                 )?
             };
             let config = match (
-                config_dir.is_empty(),
+                config_dir.as_os_str().is_empty(),
                 flag(MIMI_EDITOR_CREATE_USER_CONFIG_BIT_BTV),
             ) {
                 (false, true) => {
@@ -296,7 +320,7 @@ pub unsafe extern "C" fn mimiCreateEditorBTV(
                     "createInfo.configDir is set with MIMI_EDITOR_CREATE_USER_CONFIG_BIT_BTV: one config or the other",
                 ));
                 }
-                (false, false) => Config::Dir(config_dir.into()),
+                (false, false) => Config::Dir(config_dir),
                 (true, true) => Config::User,
                 (true, false) => Config::None,
             };
@@ -453,13 +477,15 @@ pub unsafe extern "C" fn mimiRunEditorCommandBTV(
 }
 
 /// Opens `path` in the editor, as `:edit` does (the path is one file name, whatever
-/// characters it has).
+/// characters it has). The editor names files by UTF-8 text: a path that isn't is
+/// refused (`VALIDATION_FAILURE`).
 ///
 /// # Safety
 /// `path` is a NUL-terminated string.
 ///
 /// @errors node EDITOR_EXITED_BTV
 /// @param editor made=mimiCreateEditorBTV.editor
+/// @param path path
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mimiOpenEditorFileBTV(
     editor: MimiNode,
@@ -470,7 +496,7 @@ pub unsafe extern "C" fn mimiOpenEditorFileBTV(
         "mimiOpenEditorFileBTV",
         &[("editor", editor.0)],
         || {
-            let path = unsafe { extend::text(path, "path")? };
+            let path = utf8(unsafe { extend::path(path, "path")? }, "path")?;
             if path.is_empty() {
                 return Err(Error::of("path", "empty", "path is empty"));
             }

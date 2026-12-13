@@ -39,9 +39,13 @@ static void build(App* app) {
 
   MimiLayoutInfo column_layout = {
       .type = MIMI_TYPE_LAYOUT_INFO,
-      .mask = MIMI_LAYOUT_GAP_BIT | MIMI_LAYOUT_PADDING_BIT,
+      .mask = MIMI_LAYOUT_GAP_BIT | MIMI_LAYOUT_PADDING_BIT |
+              MIMI_LAYOUT_HEIGHT_BIT,
       .gap = mimiLengthSpacing(MIMI_SPACING_MD),
       .padding = mimiEdgesAll(mimiLengthSpacing(MIMI_SPACING_MD)),
+      /* The window's height: the editor has no size of its own and grows
+         into what the column leaves. */
+      .height = mimiLengthPercent(100),
   };
   MimiNodeCreateInfo column_info = {
       .type = MIMI_TYPE_NODE_CREATE_INFO,

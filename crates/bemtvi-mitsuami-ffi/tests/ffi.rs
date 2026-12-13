@@ -875,4 +875,82 @@ async fn refuses_a_path_that_isnt_utf8(app: TestApp) {
     assert_eq!(lines(&app, editor).await, serde_json::json!([""]));
 }
 
+fn length(unit: MimiLengthUnit, value: f32) -> MimiLength {
+    MimiLength { unit, value }
+}
+
+fn layout(mask: MimiLayoutFlags) -> MimiLayoutInfo {
+    MimiLayoutInfo {
+        r#type: MIMI_TYPE_LAYOUT_INFO,
+        mask,
+        ..unsafe { std::mem::zeroed() }
+    }
+}
+
+fn container(instance: &Instance, parent: MimiNode, layout: &MimiLayoutInfo) -> MimiNode {
+    let info = MimiNodeCreateInfo {
+        r#type: MIMI_TYPE_NODE_CREATE_INFO,
+        next: (layout as *const MimiLayoutInfo).cast(),
+        kind: MIMI_NODE_KIND_CONTAINER,
+        parent,
+        userData: std::ptr::null_mut(),
+        text: std::ptr::null(),
+    };
+    let mut made = MimiNode::NULL;
+    assert_eq!(
+        unsafe { mimiCreateNode(instance.0, &info, &mut made) },
+        MIMI_SUCCESS
+    );
+    made
+}
+
+/// The editor has no size of its own: it grows into what its column leaves, so the
+/// column must have the window's size. The examples' window: a 900 by 600 window, a
+/// column in it, a row of buttons, and the editor under them, which takes the rest.
+#[mitsuami_test::test]
+async fn an_editor_takes_the_space_its_column_leaves(app: TestApp) {
+    let instance = Instance::attach(app.ui(), true);
+    let window_info = MimiWindowCreateInfo {
+        r#type: MIMI_TYPE_WINDOW_CREATE_INFO,
+        size: MimiExtent2Df {
+            width: 900.0,
+            height: 600.0,
+        },
+        ..unsafe { std::mem::zeroed() }
+    };
+    let mut window = MimiNode::NULL;
+    assert_eq!(
+        unsafe { mimiCreateWindow(instance.0, &window_info, &mut window) },
+        MIMI_SUCCESS
+    );
+    // The window's height: a column is otherwise as tall as what's in it, which
+    // leaves the editor none (it was 0 in the examples before they said this).
+    let mut column_layout = layout(MIMI_LAYOUT_HEIGHT_BIT);
+    column_layout.height = length(MIMI_LENGTH_UNIT_PERCENT, 100.0);
+    let column = container(&instance, window, &column_layout);
+    let mut row_layout = layout(MIMI_LAYOUT_DIRECTION_BIT | MIMI_LAYOUT_HEIGHT_BIT);
+    row_layout.direction = MIMI_LAYOUT_DIRECTION_ROW;
+    row_layout.height = length(MIMI_LENGTH_UNIT_POINTS, 40.0);
+    container(&instance, column, &row_layout);
+    let mut in_column = info(c"in a window");
+    in_column.parent = column;
+    let editor = create(&instance, &in_column);
+    let mut grow = layout(MIMI_LAYOUT_GROW_BIT);
+    grow.grow = 1.0;
+    assert_eq!(unsafe { mimiSetLayout(editor, &grow) }, MIMI_SUCCESS);
+    app.settle().await;
+
+    let mut frame: MimiRect2Df = unsafe { std::mem::zeroed() };
+    assert_eq!(
+        unsafe { mimiGetNodeFrame(editor, &mut frame) },
+        MIMI_SUCCESS
+    );
+    assert_eq!(
+        (frame.extent.width, frame.extent.height),
+        (900.0, 560.0),
+        "the editor fills the window under the row"
+    );
+    assert_eq!(mimiDestroyNode(window), MIMI_SUCCESS);
+}
+
 mitsuami_test::main!();

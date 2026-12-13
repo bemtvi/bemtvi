@@ -17,8 +17,12 @@ int run(const char* file) {
   app.onReady([&] {
     const auto window = app.window({.title = "bemtvi in a mimi app",
                                     .size = {.width = 900, .height = 600}});
-    const auto column = window.addColumn(
-        mimi::Layout{}.gap(mimi::Spacing::eMd).padding(mimi::Spacing::eMd));
+    // The column has the window's height: the editor has no size of its own and
+    // grows into what the column leaves.
+    const auto column = window.addColumn(mimi::Layout{}
+                                             .gap(mimi::Spacing::eMd)
+                                             .padding(mimi::Spacing::eMd)
+                                             .height(mimiLengthPercent(100)));
     const auto row = column.addRow(mimi::Layout{}.gap(mimi::Spacing::eSm));
     // A normal editor that reads no config and keeps no history, with the file
     // from the command line, and a host name, which lets its Lua message the

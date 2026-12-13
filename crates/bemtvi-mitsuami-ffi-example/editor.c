@@ -30,7 +30,10 @@ static void build(App* app) {
       mimiWindow(app->instance, "bemtvi in a mimi app", .size = {900, 600});
   MimiNode column =
       mimiColumn(app->window, .gap = mimiLengthSpacing(MIMI_SPACING_MD),
-                 .padding = mimiEdgesAll(mimiLengthSpacing(MIMI_SPACING_MD)));
+                 .padding = mimiEdgesAll(mimiLengthSpacing(MIMI_SPACING_MD)),
+                 /* The window's height: the editor has no size of its own and
+                    grows into what the column leaves. */
+                 .height = mimiLengthPercent(100));
   MimiNode row = mimiRow(column, .gap = mimiLengthSpacing(MIMI_SPACING_SM));
   /* Each button's events carry its action. */
   mimiButton(row, "Shout the line", "shout");

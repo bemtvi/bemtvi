@@ -2,7 +2,7 @@
 <registry>
     <comment>The MIMI_BTV_editor extension to mitsuami's C API: a fragment to merge with mimi.xml. Generated from the crate's Rust source by mitsuami-ffi-gen: don't edit.</comment>
     <types>
-        <type category="bitmask" bitvalues="MimiEditorCreateFlagsBTVFlagBits">typedef <type>MimiFlags64</type> <name>MimiEditorCreateFlagsBTV</name>;<comment>How an editor starts, beside its create info's strings. Left out, an editor is a normal one that reads no config and persists nothing.</comment></type>
+        <type category="bitmask" bitvalues="MimiEditorCreateFlagBitsBTV">typedef <type>MimiFlags64</type> <name>MimiEditorCreateFlagsBTV</name>;<comment>How an editor starts, beside its create info's strings. Left out, an editor is a normal one that reads no config and persists nothing.</comment></type>
         <type category="struct" name="MimiEditorCreateInfoBTV">
             <comment>What `mimiCreateEditorBTV` makes: an editor, on a session of its own.</comment>
             <member values="MIMI_TYPE_EDITOR_CREATE_INFO_BTV"><type>MimiStructureType</type> <name>type</name></member>
@@ -49,7 +49,7 @@
     </types>
     <enums name="API Constants" comment="Constants that aren't an enum's">
     </enums>
-    <enums name="MimiEditorCreateFlagsBTVFlagBits" type="bitmask">
+    <enums name="MimiEditorCreateFlagBitsBTV" type="bitmask">
         <enum value="0x1" name="MIMI_EDITOR_CREATE_VIEWS_ONLY_BIT_BTV" comment="Locked to its `file`, or to no file without one: the single-file preset, for an app whose editor edits one given file, or with no file only shows what its config's plugins put in views (a diff, a blame). Lua, processes, other files and session changes are refused; `enabledCommandNames` gives commands back."/>
         <enum value="0x2" name="MIMI_EDITOR_CREATE_AUTOFOCUS_BIT_BTV" comment="The editor takes the keyboard focus as it shows."/>
         <enum value="0x4" name="MIMI_EDITOR_CREATE_NATIVE_DIALOGS_BIT_BTV" comment="`&lt;CR&gt;` over `:e` or `:w` with no file opens the platform's file dialog."/>
@@ -57,7 +57,7 @@
         <enum value="0x10" name="MIMI_EDITOR_CREATE_USER_SHADA_BIT_BTV" comment="The user's own shada (marks, history, registers), shared with their bemtvi, where `shadaNamespace` is empty."/>
     </enums>
     <commands>
-        <command successcodes="MIMI_SUCCESS" errorcodes="MIMI_ERROR_VALIDATION_FAILURE,MIMI_ERROR_HANDLE_INVALID,MIMI_ERROR_WRONG_THREAD,MIMI_ERROR_CALL_ORDER_INVALID,MIMI_ERROR_RUNTIME_FAILURE,MIMI_ERROR_FUNCTION_UNSUPPORTED,MIMI_ERROR_INITIALIZATION_FAILED">
+        <command successcodes="MIMI_SUCCESS" errorcodes="MIMI_ERROR_VALIDATION_FAILURE,MIMI_ERROR_HANDLE_INVALID,MIMI_ERROR_WRONG_THREAD,MIMI_ERROR_CALL_ORDER_INVALID,MIMI_ERROR_RUNTIME_FAILURE,MIMI_ERROR_INITIALIZATION_FAILED,MIMI_ERROR_FUNCTION_UNSUPPORTED">
             <proto><type>MimiResult</type> <name>mimiCreateEditorBTV</name></proto>
             <param><type>MimiInstance</type> <name>instance</name></param>
             <param>const <type>MimiEditorCreateInfoBTV</type>* <name>createInfo</name></param>
@@ -66,7 +66,7 @@
 
 `createInfo` points to a valid `MimiEditorCreateInfoBTV`; `editor` is valid for a write.</comment>
         </command>
-        <command successcodes="MIMI_SUCCESS" errorcodes="MIMI_ERROR_VALIDATION_FAILURE,MIMI_ERROR_HANDLE_INVALID,MIMI_ERROR_WRONG_THREAD,MIMI_ERROR_CALL_ORDER_INVALID,MIMI_ERROR_RUNTIME_FAILURE,MIMI_ERROR_FUNCTION_UNSUPPORTED,MIMI_ERROR_EDITOR_EXITED_BTV">
+        <command successcodes="MIMI_SUCCESS" errorcodes="MIMI_ERROR_VALIDATION_FAILURE,MIMI_ERROR_HANDLE_INVALID,MIMI_ERROR_WRONG_THREAD,MIMI_ERROR_CALL_ORDER_INVALID,MIMI_ERROR_RUNTIME_FAILURE,MIMI_ERROR_EDITOR_EXITED_BTV,MIMI_ERROR_FUNCTION_UNSUPPORTED">
             <proto><type>MimiResult</type> <name>mimiRunEditorCommandBTV</name></proto>
             <param made="mimiCreateEditorBTV.editor"><type>MimiNode</type> <name>editor</name></param>
             <param optional="true" len="null-terminated">const <type>char</type>* <name>command</name></param>
@@ -74,7 +74,7 @@
 
 `command` is a NUL-terminated string.</comment>
         </command>
-        <command successcodes="MIMI_SUCCESS" errorcodes="MIMI_ERROR_VALIDATION_FAILURE,MIMI_ERROR_HANDLE_INVALID,MIMI_ERROR_WRONG_THREAD,MIMI_ERROR_CALL_ORDER_INVALID,MIMI_ERROR_RUNTIME_FAILURE,MIMI_ERROR_FUNCTION_UNSUPPORTED,MIMI_ERROR_EDITOR_EXITED_BTV">
+        <command successcodes="MIMI_SUCCESS" errorcodes="MIMI_ERROR_VALIDATION_FAILURE,MIMI_ERROR_HANDLE_INVALID,MIMI_ERROR_WRONG_THREAD,MIMI_ERROR_CALL_ORDER_INVALID,MIMI_ERROR_RUNTIME_FAILURE,MIMI_ERROR_EDITOR_EXITED_BTV,MIMI_ERROR_FUNCTION_UNSUPPORTED">
             <proto><type>MimiResult</type> <name>mimiOpenEditorFileBTV</name></proto>
             <param made="mimiCreateEditorBTV.editor"><type>MimiNode</type> <name>editor</name></param>
             <param optional="true" len="null-terminated">const <type>char</type>* <name>path</name></param>
@@ -82,17 +82,17 @@
 
 `path` is a NUL-terminated string.</comment>
         </command>
-        <command successcodes="MIMI_SUCCESS" errorcodes="MIMI_ERROR_VALIDATION_FAILURE,MIMI_ERROR_HANDLE_INVALID,MIMI_ERROR_WRONG_THREAD,MIMI_ERROR_CALL_ORDER_INVALID,MIMI_ERROR_RUNTIME_FAILURE,MIMI_ERROR_FUNCTION_UNSUPPORTED,MIMI_ERROR_EDITOR_EXITED_BTV">
+        <command successcodes="MIMI_SUCCESS" errorcodes="MIMI_ERROR_VALIDATION_FAILURE,MIMI_ERROR_HANDLE_INVALID,MIMI_ERROR_WRONG_THREAD,MIMI_ERROR_CALL_ORDER_INVALID,MIMI_ERROR_RUNTIME_FAILURE,MIMI_ERROR_EDITOR_EXITED_BTV,MIMI_ERROR_FUNCTION_UNSUPPORTED">
             <proto><type>MimiResult</type> <name>mimiRequestEditorQuitBTV</name></proto>
             <param made="mimiCreateEditorBTV.editor"><type>MimiNode</type> <name>editor</name></param>
             <comment>Asks the editor to quit, as a window's close button does: `:qa`, which refuses with `E37` while a buffer is unsaved, leaving the editor up. If it quits, `MIMI_TYPE_EVENT_DATA_EDITOR_EXITED_BTV` follows.</comment>
         </command>
-        <command successcodes="MIMI_SUCCESS" errorcodes="MIMI_ERROR_VALIDATION_FAILURE,MIMI_ERROR_HANDLE_INVALID,MIMI_ERROR_WRONG_THREAD,MIMI_ERROR_CALL_ORDER_INVALID,MIMI_ERROR_RUNTIME_FAILURE,MIMI_ERROR_FUNCTION_UNSUPPORTED,MIMI_ERROR_EDITOR_EXITED_BTV">
+        <command successcodes="MIMI_SUCCESS" errorcodes="MIMI_ERROR_VALIDATION_FAILURE,MIMI_ERROR_HANDLE_INVALID,MIMI_ERROR_WRONG_THREAD,MIMI_ERROR_CALL_ORDER_INVALID,MIMI_ERROR_RUNTIME_FAILURE,MIMI_ERROR_EDITOR_EXITED_BTV,MIMI_ERROR_FUNCTION_UNSUPPORTED">
             <proto><type>MimiResult</type> <name>mimiQuitEditorBTV</name></proto>
             <param made="mimiCreateEditorBTV.editor"><type>MimiNode</type> <name>editor</name></param>
             <comment>Quits the editor now, unsaved changes dropped (`:qall!`): its exit sequence runs, so its config and plugins save their state, and its shada is written. For an app that is ending. `MIMI_TYPE_EVENT_DATA_EDITOR_EXITED_BTV` follows.</comment>
         </command>
-        <command successcodes="MIMI_SUCCESS" errorcodes="MIMI_ERROR_VALIDATION_FAILURE,MIMI_ERROR_HANDLE_INVALID,MIMI_ERROR_WRONG_THREAD,MIMI_ERROR_CALL_ORDER_INVALID,MIMI_ERROR_RUNTIME_FAILURE,MIMI_ERROR_FUNCTION_UNSUPPORTED,MIMI_ERROR_EDITOR_EXITED_BTV" answer="MIMI_TYPE_EVENT_DATA_EDITOR_LUA_ANSWERED_BTV">
+        <command successcodes="MIMI_SUCCESS" errorcodes="MIMI_ERROR_VALIDATION_FAILURE,MIMI_ERROR_HANDLE_INVALID,MIMI_ERROR_WRONG_THREAD,MIMI_ERROR_CALL_ORDER_INVALID,MIMI_ERROR_RUNTIME_FAILURE,MIMI_ERROR_EDITOR_EXITED_BTV,MIMI_ERROR_FUNCTION_UNSUPPORTED" answer="MIMI_TYPE_EVENT_DATA_EDITOR_LUA_ANSWERED_BTV">
             <proto><type>MimiResult</type> <name>mimiExecuteEditorLuaBTV</name></proto>
             <param made="mimiCreateEditorBTV.editor"><type>MimiNode</type> <name>editor</name></param>
             <param optional="true" len="null-terminated">const <type>char</type>* <name>code</name></param>

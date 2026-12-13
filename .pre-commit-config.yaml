@@ -5,6 +5,7 @@
 # Bypass in an emergency:  git commit --no-verify
 #
 # Install the runner with one of:  pipx install pre-commit | brew install pre-commit
+# The C/C++ hook needs clang-format on PATH (any recent LLVM's).
 # The Lua hooks need stylua + selene on PATH:
 #     cargo install stylua
 #     cargo install selene --features selene-lib/lua54
@@ -71,3 +72,15 @@ repos:
         language: system
         types: [lua]
         files: ^crates/bemtvi-lua/src/prelude/.*\.lua$
+
+      # --- The C and C++ examples of the editor's mimi extension ---------------
+      # clang-format lays them out (crates/bemtvi-mitsuami-ffi-example/.clang-format).
+      # clang-tidy lints them in that crate's `examples` test instead: it needs the
+      # headers the crate's build script generates, which only a build has.
+      - id: clang-format
+        name: clang-format
+        description: Check C and C++ formatting (clang-format)
+        entry: clang-format --dry-run --Werror
+        language: system
+        types_or: [c, c++]
+        files: ^crates/bemtvi-mitsuami-ffi-example/

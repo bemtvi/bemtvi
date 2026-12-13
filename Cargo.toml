@@ -11,6 +11,7 @@ members = [
     "crates/bemtvi-gpu",
     "crates/bemtvi-mitsuami",
     "crates/bemtvi-mitsuami-ffi",
+    "crates/bemtvi-mitsuami-ffi-example",
     "crates/bemtvi-ts",
     "crates/bemtvi-git",
     "crates/bemtvi-lsp",
@@ -58,6 +59,8 @@ bemtvi-gui = { path = "crates/bemtvi-gui", version = "0.1.0" }
 bemtvi-gpu = { path = "crates/bemtvi-gpu", version = "0.1.0" }
 # The editor as a mitsuami view an app embeds; `bemtvi-gui`'s window is one.
 bemtvi-mitsuami = { path = "crates/bemtvi-mitsuami", version = "0.1.0" }
+# The editor as a mimi extension (`MIMI_BTV_editor`); unpublished until mitsuami-ffi is.
+bemtvi-mitsuami-ffi = { path = "crates/bemtvi-mitsuami-ffi" }
 bemtvi-ts = { path = "crates/bemtvi-ts", version = "0.1.0" }
 # `default-features = false` so the wasm build (`bemtvi-server --no-default-features`)
 # drops bemtvi-lsp's `native` (tokio + async-lsp); native consumers turn it back on
@@ -172,6 +175,10 @@ mitsuami-ffi = { git = "https://github.com/Roboport-Tecnologia/mitsuami", branch
 # Generates `bemtvi-mitsuami-ffi`'s C header and registry fragment from its source (its
 # header test), as mitsuami's own crates are; the same branch and revision.
 mitsuami-ffi-gen = { git = "https://github.com/Roboport-Tecnologia/mitsuami", branch = "c-api" }
+# mitsuami's C and C++ wrappers (`mitsuami_helpers.h`, `mitsuami.hpp`), generated from
+# the registry for a library of the C API and its extensions: what
+# `bemtvi-mitsuami-ffi-example`'s build script makes for its library.
+libmitsuami-gen = { git = "https://github.com/Roboport-Tecnologia/libmitsuami" }
 wgpu = "30.0.2"
 # The window handle a host's toolkit gives `bemtvi-gpu`'s renderer: the version wgpu
 # and mitsuami both speak, so a handle from one is a surface target for the other.

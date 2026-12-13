@@ -30,11 +30,6 @@ harness = false
 name = "header"
 harness = false
 
-# The library `examples/editor.c` links (`examples/run-editor.sh` builds and runs both).
-[[example]]
-name = "editor_library"
-crate-type = ["cdylib"]
-
 [dependencies]
 bemtvi-mitsuami.workspace = true
 mitsuami.workspace = true

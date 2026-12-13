@@ -1,0 +1,2 @@
+# Google's style, as clang-format ships it. Checked by the pre-commit hook.
+BasedOnStyle: Google

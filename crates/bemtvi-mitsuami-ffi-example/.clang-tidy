@@ -1,0 +1,4 @@
+# The Clang static analyzer, as LLVM ships it, and the compiler's warnings; every
+# finding an error. Run by tests/examples.rs.
+Checks: 'clang-diagnostic-*,clang-analyzer-*'
+WarningsAsErrors: '*'

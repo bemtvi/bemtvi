@@ -552,6 +552,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bemtvi-mitsuami-ffi-example"
+version = "0.1.0"
+dependencies = [
+ "bemtvi-mitsuami-ffi",
+ "libmitsuami-gen",
+ "mitsuami-ffi",
+ "mitsuami-ffi-gen",
+]
+
+[[package]]
 name = "bemtvi-regex"
 version = "0.1.0"
 dependencies = [
@@ -1584,7 +1594,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1793,7 +1803,7 @@ version = "0.5.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbc773e24e02d4ddd8395fd30dc147524273a83e54e0f312d986ea30de5f5646"
 dependencies = [
- "roxmltree",
+ "roxmltree 0.20.0",
 ]
 
 [[package]]
@@ -2072,7 +2082,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps 9.0.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4048,6 +4058,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "libmitsuami-gen"
+version = "1.0.0"
+source = "git+https://github.com/Roboport-Tecnologia/libmitsuami#2cd982f20e2328d97829f07ec0a10f953d743258"
+dependencies = [
+ "roxmltree 0.21.2",
+]
+
+[[package]]
 name = "line-clipping"
 version = "0.3.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4302,7 +4320,7 @@ dependencies = [
 [[package]]
 name = "mitsuami"
 version = "3.0.0-alpha.1"
-source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#56f1a4b430202f89428f83b5603290dc9c335f69"
+source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#96325266114d68ce9f1a825b2dbcfe42af4fea99"
 dependencies = [
  "mitsuami-appkit",
  "mitsuami-core",
@@ -4316,7 +4334,7 @@ dependencies = [
 [[package]]
 name = "mitsuami-appkit"
 version = "3.0.0-alpha.1"
-source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#56f1a4b430202f89428f83b5603290dc9c335f69"
+source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#96325266114d68ce9f1a825b2dbcfe42af4fea99"
 dependencies = [
  "block2",
  "dispatch2",
@@ -4336,7 +4354,7 @@ dependencies = [
 [[package]]
 name = "mitsuami-core"
 version = "3.0.0-alpha.1"
-source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#56f1a4b430202f89428f83b5603290dc9c335f69"
+source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#96325266114d68ce9f1a825b2dbcfe42af4fea99"
 dependencies = [
  "fluent-bundle",
  "fluent-langneg",
@@ -4352,7 +4370,7 @@ dependencies = [
 [[package]]
 name = "mitsuami-ffi"
 version = "3.0.0-alpha.1"
-source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#56f1a4b430202f89428f83b5603290dc9c335f69"
+source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#96325266114d68ce9f1a825b2dbcfe42af4fea99"
 dependencies = [
  "mitsuami",
  "png",
@@ -4361,7 +4379,7 @@ dependencies = [
 [[package]]
 name = "mitsuami-ffi-gen"
 version = "3.0.0-alpha.1"
-source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#56f1a4b430202f89428f83b5603290dc9c335f69"
+source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#96325266114d68ce9f1a825b2dbcfe42af4fea99"
 dependencies = [
  "cbindgen",
  "cc",
@@ -4373,7 +4391,7 @@ dependencies = [
 [[package]]
 name = "mitsuami-gtk"
 version = "3.0.0-alpha.1"
-source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#56f1a4b430202f89428f83b5603290dc9c335f69"
+source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#96325266114d68ce9f1a825b2dbcfe42af4fea99"
 dependencies = [
  "gtk4",
  "libadwaita",
@@ -4386,7 +4404,7 @@ dependencies = [
 [[package]]
 name = "mitsuami-headless"
 version = "3.0.0-alpha.1"
-source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#56f1a4b430202f89428f83b5603290dc9c335f69"
+source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#96325266114d68ce9f1a825b2dbcfe42af4fea99"
 dependencies = [
  "mitsuami-core",
 ]
@@ -4394,7 +4412,7 @@ dependencies = [
 [[package]]
 name = "mitsuami-linux"
 version = "3.0.0-alpha.1"
-source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#56f1a4b430202f89428f83b5603290dc9c335f69"
+source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#96325266114d68ce9f1a825b2dbcfe42af4fea99"
 dependencies = [
  "gio",
  "glib",
@@ -4409,7 +4427,7 @@ dependencies = [
 [[package]]
 name = "mitsuami-macros"
 version = "3.0.0-alpha.1"
-source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#56f1a4b430202f89428f83b5603290dc9c335f69"
+source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#96325266114d68ce9f1a825b2dbcfe42af4fea99"
 dependencies = [
  "fluent-syntax",
  "proc-macro2",
@@ -4421,7 +4439,7 @@ dependencies = [
 [[package]]
 name = "mitsuami-reactive"
 version = "3.0.0-alpha.1"
-source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#56f1a4b430202f89428f83b5603290dc9c335f69"
+source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#96325266114d68ce9f1a825b2dbcfe42af4fea99"
 dependencies = [
  "slotmap",
 ]
@@ -4429,7 +4447,7 @@ dependencies = [
 [[package]]
 name = "mitsuami-test"
 version = "3.0.0-alpha.1"
-source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#56f1a4b430202f89428f83b5603290dc9c335f69"
+source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#96325266114d68ce9f1a825b2dbcfe42af4fea99"
 dependencies = [
  "inventory",
  "mitsuami-appkit",
@@ -4447,7 +4465,7 @@ dependencies = [
 [[package]]
 name = "mitsuami-test-macros"
 version = "3.0.0-alpha.1"
-source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#56f1a4b430202f89428f83b5603290dc9c335f69"
+source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#96325266114d68ce9f1a825b2dbcfe42af4fea99"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4457,7 +4475,7 @@ dependencies = [
 [[package]]
 name = "mitsuami-widgets"
 version = "3.0.0-alpha.1"
-source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#56f1a4b430202f89428f83b5603290dc9c335f69"
+source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#96325266114d68ce9f1a825b2dbcfe42af4fea99"
 dependencies = [
  "mitsuami-core",
  "mitsuami-reactive",
@@ -4466,7 +4484,7 @@ dependencies = [
 [[package]]
 name = "mitsuami-winui"
 version = "3.0.0-alpha.1"
-source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#56f1a4b430202f89428f83b5603290dc9c335f69"
+source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#96325266114d68ce9f1a825b2dbcfe42af4fea99"
 dependencies = [
  "mitsuami-core",
  "mitsuami-widgets",
@@ -5602,7 +5620,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6164,6 +6182,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
+name = "roxmltree"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "rquickjs"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6245,7 +6272,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6304,7 +6331,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6927,10 +6954,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8157,7 +8184,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

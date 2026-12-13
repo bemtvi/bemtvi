@@ -1,6 +1,7 @@
 # The editor as a mimi extension (`MIMI_BTV_editor`)
 
-**Status:** phases 1–4b done (2026-12-12). Branch `mimi-editor-extension`.
+**Status:** done (2026-12-12), phases 1–4b. Branch `mimi-editor-extension`. The
+scope is the extension and its examples; porting a host onto it is that host's work.
 
 **Goal.** Any app on mitsuami's C API (mimi: C, C++, mitsuamia's C#, any language
 with bindings generated from `mimi.xml`) can put a bemtvi editor in its window as an
@@ -8,8 +9,9 @@ ordinary node, drive it, and hear from it, without writing Rust. bemtvi ships th
 as `MIMI_BTV_editor`, an extension in the sense of mitsuami-ffi's `DESIGN.md` §10:
 a crate, `bemtvi-mitsuami-ffi`, that a host's C library lists in
 `mitsuami_ffi::extensions![…]` beside mitsuami's own and extras'. SourceGit's port
-is the first user; its `sourcegit-codeview` crate stops carrying its own C ABI for
-the editor.
+is the first host that will use it, and can then drop the C ABI its
+`sourcegit-codeview` crate carries for the editor; that port is the port's own work,
+outside this plan.
 
 ## Where things are today
 
@@ -244,14 +246,11 @@ Each phase is committed and paused for review.
    were out of the enum's range: `-Wswitch` and the analyzer's enum-cast check
    refused them), the flag bits named `MimiEditorCreateFlagBitsBTV`, and libmitsuami's
    helpers' bounded `vsnprintf` kept off the analyzer.
-5. **SourceGit on the extension** (in the sourcegit repo). `sourcegit-codeview`
-   becomes the library that lists `mitsuami_extras_ffi`, `bemtvi_mitsuami_ffi` and
-   `mitsuami_ffi_platform::EXTENSIONS`, plus its test host; its own exports go.
-   `Views/CodeView.cs` moves to the generated API: the session options it set in
-   Rust (`views_only` / `single_file`, `Shada::Off`, host `sourcegit`,
-   `enable_commands(["TSInstall"])`, native dialogs off) become its create info,
-   and its `call` becomes `mimiExecuteEditorLuaBTV` with the `require(…)` wrapper as
-   code. Its C# tests pass on the port's harness.
+
+Out of scope: moving SourceGit's code view onto the extension (its
+`sourcegit-codeview` library listing `mitsuami_extras_ffi`, `bemtvi_mitsuami_ffi` and
+the platform extensions, and `Views/CodeView.cs` on the generated API). That's the
+port's own work, in its repository.
 
 ## Open questions
 

@@ -17,15 +17,12 @@ int run(const char* file) {
   app.onReady([&] {
     const auto window = app.window({.title = "bemtvi in a mimi app",
                                     .size = {.width = 900, .height = 600}});
-    const auto column = window.add<mimi::Container>(
+    const auto column = window.addColumn(
         mimi::Layout{}.gap(mimi::Spacing::eMd).padding(mimi::Spacing::eMd));
-    const auto row =
-        column.add<mimi::Container>(mimi::Layout{}
-                                        .direction(mimi::LayoutDirection::eRow)
-                                        .gap(mimi::Spacing::eSm));
+    const auto row = column.addRow(mimi::Layout{}.gap(mimi::Spacing::eSm));
     // A normal editor that reads no config and keeps no history, with the file
     // from the command line, and a host name, which lets its Lua message the
-    // app.
+    // app. An extension's kind is made with add<T>.
     const auto editor = column.add<mimi::EditorBTV>(
         mimi::EditorCreateInfoBTV{
             .flags = mimi::EditorCreateFlagBitsBTV::eAutofocusBTV,
@@ -33,10 +30,10 @@ int run(const char* file) {
             .hostName = "mimi-example"},
         mimi::Layout{}.grow(1));
 
-    row.add<mimi::Button>("Shout the line").onClicked([editor] {
+    row.addButton("Shout the line").onClicked([editor] {
       editor.runEditorCommand("normal! gUU");
     });
-    row.add<mimi::Button>("Count lines").onClicked([editor] {
+    row.addButton("Count lines").onClicked([editor] {
       // Its arguments are a JSON array, the chunk's `...`.
       editor.executeEditorLua(
           "local buf = ...; return #btv.buf.lines(buf, 0, -1)", "[0]",
@@ -47,13 +44,12 @@ int run(const char* file) {
               std::printf("count failed: %s\n", answer.message);
           });
     });
-    row.add<mimi::Button>("Say hello").onClicked([editor] {
+    row.addButton("Say hello").onClicked([editor] {
       editor.runEditorCommand(
           "lua btv.host.send('hello', { from = btv.host.name() })");
     });
     // `:qa`: with unsaved changes the editor refuses (E37) and stays.
-    row.add<mimi::Button>("Quit").onClicked(
-        [editor] { editor.requestEditorQuit(); });
+    row.addButton("Quit").onClicked([editor] { editor.requestEditorQuit(); });
 
     editor.onEditorMessageReceived(
         [](const mimi::EditorMessageReceivedBTVEvent& message) {

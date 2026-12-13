@@ -55,14 +55,14 @@ int run(const char* file) {
     row.add<mimi::Button>("Quit").onClicked(
         [editor] { editor.requestEditorQuit(); });
 
-    editor.on<mimi::EditorMessageReceivedBTVEvent>(
+    editor.onEditorMessageReceived(
         [](const mimi::EditorMessageReceivedBTVEvent& message) {
           std::printf("the editor says %s: %s\n", message.name,
                       message.payloadJson);
         });
     // However it quits, the app destroys the window, and the last window going
     // ends the run.
-    editor.on<mimi::EditorExitedBTVEvent>([window] {
+    editor.onEditorExited([window] {
       std::printf("the editor quit\n");
       window.destroy();
     });

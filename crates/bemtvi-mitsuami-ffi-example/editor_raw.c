@@ -34,6 +34,8 @@ static void build(App* app) {
       .type = MIMI_TYPE_WINDOW_CREATE_INFO,
       .title = "bemtvi in a mimi app",
       .size = {900, 600},
+      /* Its own size, not its content's: the editor has none. */
+      .sizing = MIMI_WINDOW_SIZING_FIXED,
   };
   mimiCreateWindow(app->instance, &window_info, &app->window);
 

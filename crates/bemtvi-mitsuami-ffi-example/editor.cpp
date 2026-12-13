@@ -16,7 +16,8 @@ int run(const char* file) {
                 {MIMI_BTV_EDITOR_EXTENSION_NAME}};
   app.onReady([&] {
     const auto window = app.window({.title = "bemtvi in a mimi app",
-                                    .size = {.width = 900, .height = 600}});
+                                    .size = {.width = 900, .height = 600},
+                                    .sizing = mimi::WindowSizing::eFixed});
     // The column has the window's height: the editor has no size of its own and
     // grows into what the column leaves.
     const auto column = window.addColumn(mimi::Layout{}

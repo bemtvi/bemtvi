@@ -918,6 +918,10 @@ async fn an_editor_takes_the_space_its_column_leaves(app: TestApp) {
             width: 900.0,
             height: 600.0,
         },
+        // Its own size, not its content's: the editor has none, so a window fitting
+        // its content leaves it a height of 0 (zero is FIT_CONTENT_HEIGHT since
+        // mitsuami d7f5522).
+        sizing: MIMI_WINDOW_SIZING_FIXED,
         ..unsafe { std::mem::zeroed() }
     };
     let mut window = MimiNode::NULL;

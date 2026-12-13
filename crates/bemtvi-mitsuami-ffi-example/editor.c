@@ -27,7 +27,9 @@ typedef struct App {
 
 static void build(App* app) {
   app->window =
-      mimiWindow(app->instance, "bemtvi in a mimi app", .size = {900, 600});
+      mimiWindow(app->instance, "bemtvi in a mimi app", .size = {900, 600},
+                 /* Its own size, not its content's: the editor has none. */
+                 .sizing = MIMI_WINDOW_SIZING_FIXED);
   MimiNode column =
       mimiColumn(app->window, .gap = mimiLengthSpacing(MIMI_SPACING_MD),
                  .padding = mimiEdgesAll(mimiLengthSpacing(MIMI_SPACING_MD)),

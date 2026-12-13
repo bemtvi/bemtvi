@@ -4,8 +4,9 @@
 //! check, with every compiler it knows, MSVC's on Windows), and the C++ one as C++20,
 //! the form `mitsuami.hpp` is written for (designated initializers, as libmitsuami's
 //! counter.cpp), with `c++` where it's installed. Then clang-tidy lints each with this
-//! crate's `.clang-tidy`, any finding an error, where clang-tidy is installed. (Their
-//! layout is clang-format's, which the pre-commit hook checks.)
+//! crate's `.clang-tidy`, any finding an error, where clang-tidy is installed
+//! (mitsuami-ffi-gen's `check_tidy`). Their layout is clang-format's, which the
+//! pre-commit hook and CI check.
 
 use std::path::Path;
 use std::process::Command;
@@ -22,21 +23,7 @@ fn main() {
         ("editor.c", "-std=c11"),
         ("editor.cpp", "-std=c++20"),
     ] {
-        tidy(dir, include, example, std);
-    }
-}
-
-/// `file` has nothing clang-tidy finds, with this crate's `.clang-tidy` (which makes
-/// every finding an error); skipped where there's no clang-tidy.
-fn tidy(dir: &Path, include: &str, file: &str, std: &str) {
-    let status = Command::new("clang-tidy")
-        .current_dir(dir)
-        .args(["--quiet", file, "--", std])
-        .arg(format!("-I{include}"))
-        .status();
-    match status {
-        Ok(status) => assert!(status.success(), "clang-tidy finds something in {file}"),
-        Err(_) => println!("clang-tidy isn't installed: {file} isn't linted"),
+        mitsuami_ffi_gen::check_tidy(dir, &[include], example, std);
     }
 }
 

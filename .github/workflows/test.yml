@@ -38,10 +38,21 @@ jobs:
             libx11-dev libxrandr-dev libxi-dev libxcursor-dev \
             libgl1-mesa-dev libegl1-mesa-dev
 
+      # The C and C++ of the editor's mimi extension: mitsuami-ffi-gen lays out the
+      # extension's generated header with this exact clang-format (and without it can't
+      # tell the committed header is current), and the examples crate's test lints its
+      # examples with clang-tidy (PyPI has no 23.1.5 build of it; 23.1.6 is the same
+      # LLVM release line).
+      - name: Install clang-format and clang-tidy
+        run: pipx install clang-format==23.1.5 && pipx install clang-tidy==23.1.6
+
       - name: Cache cargo + target
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: test-linux
+
+      - name: Format the C and C++ examples
+        run: clang-format --dry-run --Werror crates/bemtvi-mitsuami-ffi-example/*.c crates/bemtvi-mitsuami-ffi-example/*.cpp
 
       - name: Format
         run: cargo fmt --all -- --check

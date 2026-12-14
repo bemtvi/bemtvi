@@ -20,8 +20,12 @@ tokio.workspace = true
 # The client without a toolkit (renderer, sessions, the IO thread); this crate is its
 # mitsuami view.
 bemtvi-gpu.workspace = true
-# The view, its surface, input, dialogs and clipboard (see the root Cargo.toml).
-mitsuami.workspace = true
+# The view, its surface, input, dialogs and clipboard: mitsuami's model, controls and
+# reactive layer without its core, so a plug-in on the C API's calls links this view
+# too (`bemtvi-mitsuami-ffi`). An app's `mitsuami` re-exports the same types.
+mitsuami-model.workspace = true
+mitsuami-widgets.workspace = true
+mitsuami-reactive.workspace = true
 bemtvi-rpc.workspace = true
 bemtvi-view.workspace = true
 # `ex_names::escape_file_arg`, for `EditorHandle::open`.
@@ -31,5 +35,7 @@ bemtvi-server = { workspace = true, features = ["native"] }
 
 [dev-dependencies]
 bemtvi-test-harness.workspace = true
-# mitsuami's test kit: `tests/embed.rs` mounts the editor in a (headless) mitsuami app.
+# mitsuami's test kit: `tests/embed.rs` mounts the editor in a (headless) mitsuami app,
+# with mitsuami's core under it as an app has.
 mitsuami-test.workspace = true
+mitsuami.workspace = true

@@ -169,6 +169,15 @@ windows-sys = "0.101.0"
 mitsuami = "=3.0.0-alpha.1"
 # `bemtvi-mitsuami`'s embed tests; same release as `mitsuami`, so the two can't drift apart.
 mitsuami-test = "=3.0.0-alpha.1"
+# mitsuami's model, controls and reactive layer without its core (its `DESIGN.md` §14, "The
+# seam"): what `bemtvi-mitsuami`'s view is built on, so the plug-in links it. The same crates
+# `mitsuami` re-exports, from the same branch and revision.
+mitsuami-model = { git = "https://github.com/Roboport-Tecnologia/mitsuami", branch = "c-api" }
+mitsuami-widgets = { git = "https://github.com/Roboport-Tecnologia/mitsuami", branch = "c-api" }
+mitsuami-reactive = { git = "https://github.com/Roboport-Tecnologia/mitsuami", branch = "c-api" }
+# A `Ui` over the C API's calls, for a plug-in's views: the plug-in builds the editor's
+# view on it.
+mitsuami-calls = { git = "https://github.com/Roboport-Tecnologia/mitsuami", branch = "c-api" }
 # mitsuami's C API declared for Rust: all `bemtvi-mitsuami-ffi`, a plug-in, has of mitsuami.
 # Like the rest of the C API crates below, unpublished until its ABI settles, so from the
 # branch the lock holds.

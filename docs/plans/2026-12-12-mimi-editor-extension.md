@@ -288,3 +288,28 @@ about a host's library listing the crate no longer holds.
   the file. GTK's private test display (Broadway) has no GPU surface, so the editor
   runs without a renderer there, as headless. The X11, AppKit and Win32 handles
   (`src/surface.rs`) are untried.
+
+## Next: one editor view on both sides of the calls (mitsuami's seam, step 5)
+
+mitsuami's seam (its `DESIGN.md` §14, "The seam") makes the `Ui` a view builds on a
+handle over operations, with two sides that carry them out: the core, and the calls
+(`mitsuami-calls`: `Calls::start(api, instance)`, a `Ui` over `mimi*`, for a plug-in).
+Then `bemtvi-mitsuami`'s view is the plug-in's editor too, and `src/host.rs`, the
+second host, goes. mitsuami-agent coordinates the seam; bemtvi's part is this step.
+
+1. **`bemtvi-mitsuami` without a core.** It builds on `mitsuami-model`,
+   `mitsuami-widgets` and `mitsuami-reactive` instead of `mitsuami`, so a plug-in can
+   link it ("a plug-in has the reactive layer in it, its own copy … It has no core in
+   it"). `bemtvi-gui` and the embed tests keep `mitsuami`, whose types are the same
+   ones re-exported. Nothing else changes; its suites are the check.
+2. **The plug-in on the view.** `mimiCreateEditorBTV` builds `Editor` on one
+   `Calls::start` `Ui` per instance, in a reactive scope of its own, and returns its
+   node. What stays the plug-in's: checking the create info and starting the session,
+   the app's `userData` and parent, the two events (`EDITOR_EXITED_BTV` from
+   `on_exit`, `EDITOR_MESSAGE_RECEIVED_BTV` from `on_event`), its record of the
+   instance's editors (a node another instance reaches isn't one), and ending the
+   scope when the node is destroyed. The C signatures and registry don't change; the
+   14 `ffi` tests are the check.
+3. **Gaps go upstream.** What the calls can't carry yet (`Calls::gaps()`, the debug
+   messenger's `MIMI-calls-gap`) goes to mitsuami-agent with what the editor needs
+   from it, and is closed in mitsuami's `c-api`, not worked around here.

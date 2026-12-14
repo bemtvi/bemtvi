@@ -7,12 +7,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bemtvi_gpu::{report_session_error, Answer, Client, CursorShape, Effect};
-use mitsuami::prelude::{
-    clipboard_text, node_ref, on_cleanup, open_file, save_file, signal, sleep, spawn_local, Cursor,
-    ElementBuilder, GpuSurface, OpenFile, Rect, SaveFile, Signal, SurfaceHandle, SurfaceSize,
-    SystemCursor,
+use mitsuami_model::raw_window_handle::HasWindowHandle;
+use mitsuami_model::services::{clipboard_text, open_file, save_file, OpenFile, SaveFile};
+use mitsuami_model::task::{sleep, spawn_local};
+use mitsuami_model::{
+    node_ref, Cursor, ElementBuilder, NodeRef, Rect, SurfaceHandle, SurfaceSize, SystemCursor, Ui,
 };
-use mitsuami::raw_window_handle::HasWindowHandle;
+use mitsuami_reactive::{on_cleanup, signal, Signal};
+use mitsuami_widgets::GpuSurface;
 
 use crate::{editor, input};
 
@@ -27,7 +29,7 @@ pub(crate) struct App {
     /// first non-empty size.
     surface: Option<SurfaceHandle>,
     /// The surface, and the UI it's in, for the host to focus.
-    pub(crate) node: Option<(mitsuami::prelude::NodeRef, mitsuami::prelude::Ui)>,
+    pub(crate) node: Option<(NodeRef, Ui)>,
     /// What the editor's host does when the editor quits (`bemtvi_exit`, or the
     /// connection closed): `bemtvi-gui` closes its window. Called once.
     on_exit: Rc<dyn Fn()>,
@@ -233,7 +235,7 @@ impl App {
     pub(crate) fn surface(
         this: Rc<RefCell<Self>>,
         wake: Arc<tokio::sync::Notify>,
-        ui: &mitsuami::prelude::Ui,
+        ui: &Ui,
         label: String,
         autofocus: bool,
     ) -> GpuSurface {

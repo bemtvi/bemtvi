@@ -9,7 +9,8 @@ use std::sync::Arc;
 use anyhow::{anyhow, Result};
 use bemtvi_rpc::Rpc;
 use bemtvi_server::ConfigSource;
-use mitsuami::prelude::{on_cleanup, NodeId, Owner, Ui, View};
+use mitsuami_model::{NodeId, Ui, View};
+use mitsuami_reactive::{on_cleanup, Owner};
 use rmpv::Value;
 
 use bemtvi_gpu::{
@@ -161,7 +162,7 @@ impl Editor {
 
     /// Start the IO thread on the session and make the surface, in the editor's own
     /// reactive scope: its tasks end with it, and so do its threads.
-    fn mount(self, ui: &Ui) -> mitsuami::prelude::GpuSurface {
+    fn mount(self, ui: &Ui) -> mitsuami_widgets::GpuSurface {
         let Editor {
             session,
             on_exit,

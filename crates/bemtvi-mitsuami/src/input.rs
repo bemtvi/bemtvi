@@ -8,7 +8,7 @@
 //! them.
 
 use bemtvi_gpu::{InputEvent, KeyCode, Modifiers, MouseButton, Point, ScrollDelta};
-use mitsuami::prelude as m;
+use mitsuami_model as m;
 
 /// The client's event for a mitsuami surface input, or `None` for one the client has
 /// no use for (the pointer leaving, raw motion).

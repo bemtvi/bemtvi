@@ -782,13 +782,14 @@ async fn takes_keys_typed_on_its_surface(app: TestApp) {
     let instance = Instance::attach(app.ui(), true);
     let mut info = info(c"typed");
     info.label = c"typed editor".as_ptr();
-    // Focused as it's made, as the keyboard's keys go to the focused node.
-    info.flags = MIMI_EDITOR_CREATE_AUTOFOCUS_BIT_BTV;
     let editor = create(&instance, &info);
     app.mount(move || Adopt(editor));
     app.settle().await;
 
     let surface = app.get_by_label("typed editor");
+    // Focused as assistive technology does, as the keyboard's keys go to the focused
+    // node: the view hears it through the calls too.
+    surface.focus().await;
     surface.type_text("ihello").await;
     surface.press(mitsuami::core::Key::Escape).await;
     // The keys go to the editor's server as typed; asked again until they've landed.

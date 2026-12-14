@@ -465,11 +465,18 @@ async fn runs_commands_and_sends_its_messages(app: TestApp) {
 }
 
 /// `mimiOpenEditorFileBTV` opens a file by its path, whatever characters it has: a `|`
-/// would end an unescaped `:edit`, a space split it.
+/// would end an unescaped `:edit`, a space split it, and `%` and `#` would stand for the
+/// current and alternate file. Windows refuses `|` in a file name, and its `:edit`
+/// escapes only `%` and `#`.
 #[mitsuami_test::test]
 async fn opens_a_file_by_its_path(app: TestApp) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a |b.txt");
+    let name = if cfg!(windows) {
+        "a b%#.txt"
+    } else {
+        "a |b%#.txt"
+    };
+    let path = dir.path().join(name);
     std::fs::write(&path, "from disk\n").unwrap();
     let instance = Instance::attach(app.ui(), true);
     let editor = create(&instance, &info(c"open"));

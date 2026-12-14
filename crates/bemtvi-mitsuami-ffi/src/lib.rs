@@ -65,6 +65,12 @@ pub static EXTENSION: Extension = Extension {
         sys::function!(mimiQuitEditorBTV),
         sys::function!(mimiExecuteEditorLuaBTV),
     ],
+    // Nothing to let go of as an instance ends: what the plug-in keeps per instance
+    // goes with what the end does anyway. Its editors are kept by their nodes'
+    // listeners, which hear their nodes end (the editor's scope ends there); a running
+    // Lua chunk by its request, whose `pfnCancelled` drops it; and the instance's `Ui`
+    // over the calls by its editors.
+    instance_ending: None,
 };
 
 /// Called by the library that loads the plug-in: it gets the C API's functions through

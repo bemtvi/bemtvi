@@ -44,7 +44,7 @@ use bemtvi_gpu::{
 use bemtvi_mitsuami::{Editor, EditorHandle};
 use bemtvi_server::ConfigSource;
 use clap::Parser;
-use mitsuami::core::{CurrentWindow, UiEvent};
+use mitsuami::core::{CurrentWindow, UiCore, UiEvent};
 use mitsuami::prelude::{
     effect, inject, signal, spawn_local, Column, ElementBuilder, LengthExt, NodeId, Placement,
     Signal, Size, Ui, Window, WindowFrame, WindowSize,
@@ -444,9 +444,10 @@ fn window(
                 let WindowSizing::Screen { width, height } = sizing.get_untracked() else {
                     return;
                 };
-                let (Some(here), Some(primary)) =
-                    (fitting.work_area(Some(window)), fitting.work_area(None))
-                else {
+                let (Some(here), Some(primary)) = (
+                    fitting.core().work_area(Some(window)),
+                    fitting.core().work_area(None),
+                ) else {
                     return;
                 };
                 let differs = |a: f32, b: f32| (a - b).abs() > b * 0.02;
@@ -489,7 +490,7 @@ fn window(
                     // A maximized window keeps the screen; centred is how it opens
                     // next time.
                     if mode == WindowPosition::Centered && !maximized.get_untracked() {
-                        ui.centre_window(window);
+                        ui.core().centre_window(window);
                     }
                 })
                 .on_window_sizing(move |mode| {
@@ -501,7 +502,7 @@ fn window(
                     // next time.
                     if let WindowSizing::Screen { width, height } = mode {
                         if !maximized.get_untracked() {
-                            if let Some(area) = sized.work_area(Some(window)) {
+                            if let Some(area) = sized.core().work_area(Some(window)) {
                                 let centred = position.get_untracked() == WindowPosition::Centered;
                                 resize_to_share(
                                     &sized,
@@ -541,6 +542,7 @@ fn opening(ui: &Ui, saved: window_state::Saved) -> (WindowSize, Option<WindowFra
         position: f.position,
         size: match size {
             WindowSize::Screen { width, height } => ui
+                .core()
                 .work_area(None)
                 .map_or(FIRST_SIZE, |area| share(area, width, height)),
             _ => f.size,
@@ -565,9 +567,9 @@ fn resize_to_share(
     match frame.get_untracked() {
         Some(now) if !centred => frame.set(Some(WindowFrame { size, ..now })),
         _ => {
-            ui.set_window_size(window, size);
+            ui.core().set_window_size(window, size);
             if centred {
-                ui.centre_window(window);
+                ui.core().centre_window(window);
             }
         }
     }

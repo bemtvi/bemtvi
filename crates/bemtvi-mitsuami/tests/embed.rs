@@ -15,6 +15,7 @@ use bemtvi_mitsuami::{
     Config, Editor, EditorEvent, EditorHandle, SessionOptions, Shada, Value,
     SINGLE_FILE_DISABLED_COMMANDS, SINGLE_FILE_DISABLED_PICKERS,
 };
+use mitsuami::core::UiCore;
 use mitsuami::prelude::*;
 use mitsuami_test::{by_role, TestApp};
 
@@ -199,7 +200,7 @@ async fn unmounting_stops_the_editor(app: TestApp) {
 /// ends too.
 #[mitsuami_test::test]
 async fn unmounting_from_on_exit_lets_the_editor_go(app: TestApp) {
-    let tasks = app.ui().pending_tasks();
+    let tasks = app.ui().core().pending_tasks();
     let handle = EditorHandle::new();
     let shown = signal(true);
     // What only the editor's `on_exit` holds: gone once the editor is.
@@ -231,7 +232,7 @@ async fn unmounting_from_on_exit_lets_the_editor_go(app: TestApp) {
     })
     .await;
     until(&app, "the editor's tasks to end", || {
-        app.ui().pending_tasks() <= tasks
+        app.ui().core().pending_tasks() <= tasks
     })
     .await;
 }

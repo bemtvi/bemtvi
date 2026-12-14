@@ -313,3 +313,12 @@ second host, goes. mitsuami-agent coordinates the seam; bemtvi's part is this st
 3. **Gaps go upstream.** What the calls can't carry yet (`Calls::gaps()`, the debug
    messenger's `MIMI-calls-gap`) goes to mitsuami-agent with what the editor needs
    from it, and is closed in mitsuami's `c-api`, not worked around here.
+
+**Done (2026-12-14).** Both parts landed: `bemtvi-mitsuami` without a core, then the
+plug-in on its view over `Calls` (`src/host.rs` is the plug-in's part alone, and
+`src/surface.rs` is gone; the calls' side acquires the surface and builds its handles).
+The gaps it found were closed in mitsuami's `c-api` (surface events and handles, window
+activity, the text cursor, dialogs and the clipboard as futures, `mimiSetNodeUserData`,
+one `Ui` per instance). The 14 `ffi` tests pass headless and on GTK on Wayland, where it
+draws (a headless sway with `WLR_RENDERER=gles2`: with `pixman` no renderer can present,
+the old host's no more than this one; and with floating windows, as sway tiles them).

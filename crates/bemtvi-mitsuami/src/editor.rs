@@ -360,6 +360,40 @@ impl EditorHandle {
         self.0.borrow().retired.len()
     }
 
+    /// How many of the IO threads this handle has had haven't ended, joining those that
+    /// have. For a host that checks an editor's threads end with it (the plug-in's
+    /// tests), without blocking as `close` does.
+    #[doc(hidden)]
+    pub fn running_threads(&self) -> usize {
+        let mut state = self.0.borrow_mut();
+        // Unmounted, its last thread is one to join too.
+        if !state.mounted {
+            if let Some(io) = state.io.take() {
+                state.retired.push(io);
+            }
+        }
+        let (ended, running) = std::mem::take(&mut state.retired)
+            .into_iter()
+            .partition::<Vec<_>, _>(IoThread::is_finished);
+        for io in ended {
+            state.panicked |= io.join();
+        }
+        state.retired = running;
+        state.retired.len() + usize::from(state.io.is_some())
+    }
+
+    /// Whether the mounted editor draws: its renderer is on its surface. For the
+    /// plug-in's tests.
+    #[doc(hidden)]
+    pub fn renders(&self) -> bool {
+        let state = self.0.borrow();
+        state.mounted
+            && state
+                .app
+                .upgrade()
+                .is_some_and(|app| app.borrow().client.has_renderer())
+    }
+
     /// The editor was unmounted: its IO thread stops (without waiting for it).
     fn stop(&self) {
         let mut state = self.0.borrow_mut();

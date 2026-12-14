@@ -9,11 +9,12 @@
 //! extension the library has (`MIMI_ROP_wayland_surface`, `…_xlib_surface`,
 //! `…_appkit_surface`, `…_win32_surface`), through which the editor draws.
 //!
-//! It's written on the C API alone, as any app is, so it has no mitsuami in it: the
-//! app's library has the one core. The editor is `bemtvi-gpu`'s client on a session of
-//! its own (an in-process server), behind a GPU surface the plug-in makes: the core's
-//! functions place, size, focus and destroy it, and destroying it stops the editor.
-//! (`bemtvi-mitsuami` is the same editor as a view, for apps on mitsuami's Rust API.)
+//! It has no mitsuami core in it: the app's library has the one. The editor is
+//! `bemtvi-mitsuami`'s view, the same one an app on mitsuami's Rust API mounts, built on
+//! a `Ui` over the C API's calls (mitsuami-calls) rather than the core: `bemtvi-gpu`'s
+//! client on a session of its own (an in-process server), behind the view's GPU
+//! surface. The core's functions place, size, focus and destroy it, and destroying it
+//! stops the editor.
 //!
 //! What the editor's Lua sends the app (`btv.host.send`) crosses as JSON, so no binding
 //! has to mirror msgpack.
@@ -29,7 +30,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 
-use bemtvi_gpu::{ClientHandle, Config, SessionOptions, Shada};
+use bemtvi_mitsuami::{Config, EditorHandle, SessionOptions, Shada};
 use mitsuami_sys::plugin::{Error, Result};
 use mitsuami_sys::{self as sys, Extension};
 use rmpv::Value;
@@ -38,7 +39,6 @@ use sys::*;
 mod api;
 mod host;
 mod json;
-mod surface;
 
 pub use api::*;
 
@@ -84,11 +84,11 @@ const KNOWN_FLAGS: MimiEditorCreateFlagsBTV = MIMI_EDITOR_CREATE_VIEWS_ONLY_BIT_
     | MIMI_EDITOR_CREATE_USER_SHADA_BIT_BTV;
 
 /// The editor `node` is, still running.
-fn editor(node: MimiNode) -> Result<ClientHandle> {
+fn editor(node: MimiNode) -> Result<EditorHandle> {
     let handle = host::handle(node).ok_or_else(|| {
         Error::of("editor", "kind", format!("node {} isn't an editor", node.0)).about(node)
     })?;
-    if handle.exited() {
+    if !handle.is_running() {
         return Err(Error::new(
             MIMI_ERROR_EDITOR_EXITED_BTV,
             "exited",

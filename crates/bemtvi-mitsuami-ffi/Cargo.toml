@@ -35,14 +35,18 @@ harness = false
 
 [dependencies]
 anyhow.workspace = true
-# The client without a toolkit (renderer, sessions, the IO thread): the plug-in is its
-# host on mitsuami's C API, as `bemtvi-mitsuami` is on the Rust one.
-bemtvi-gpu.workspace = true
+# The editor's view, the one an app on mitsuami's Rust API mounts: the plug-in builds it
+# on the calls. Its client is `bemtvi-gpu`'s; sessions come through it.
+bemtvi-mitsuami.workspace = true
 # `ex_names::escape_file_arg`, for `mimiOpenEditorFileBTV`.
 bemtvi-core.workspace = true
 # The C API's declarations, and nothing to link.
 mitsuami-sys.workspace = true
-raw-window-handle.workspace = true
+# A `Ui` over the C API's calls, which the view is built on, and the model and reactive
+# layer it's written in: no core, the app's library has the one.
+mitsuami-calls.workspace = true
+mitsuami-model.workspace = true
+mitsuami-reactive.workspace = true
 rmpv.workspace = true
 serde_json.workspace = true
 

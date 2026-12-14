@@ -10,7 +10,6 @@
 //! one-shot timers here.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -53,14 +52,19 @@ pub(crate) struct Editor {
 }
 
 thread_local! {
-    /// The editors, by node, while their node lives.
-    static EDITORS: RefCell<HashMap<u64, Rc<RefCell<Editor>>>> = RefCell::new(HashMap::new());
     /// The IO threads of editors that are gone, until they end and are joined.
     static RETIRED: RefCell<Vec<IoThread>> = const { RefCell::new(Vec::new()) };
 }
 
+/// The editor the node `id` is, while its node lives: what its listener (`on_node`)
+/// was added with, a boxed `Rc`, which the listener lets go of at the node's end. The
+/// library has none for a node that's gone or isn't an editor, so what was posted or
+/// timed for an editor before it went finds nothing.
 fn get(id: u64) -> Option<Rc<RefCell<Editor>>> {
-    EDITORS.with(|e| e.borrow().get(&id).cloned())
+    let kept = listener_data(MimiNode(id), on_node)?.cast::<Rc<RefCell<Editor>>>();
+    // SAFETY: `create` added the listener with it, and `on_node` frees it only as the
+    // node ends, after which the library no longer gives it.
+    Some(unsafe { (*kept).clone() })
 }
 
 /// Whether `node` is an editor whose node lives.
@@ -122,8 +126,7 @@ pub(crate) fn create(
         ok(unsafe { (api.mimiSetLayout)(node, &grow) })?;
         // Text as a text field takes it: layouts, dead keys, AltGr and input methods.
         ok(unsafe { (api.mimiSetBoolProperty)(node, MIMI_BOOL_PROPERTY_TAKES_INPUT, MIMI_TRUE) })?;
-        ok(unsafe { (api.mimiSetBoolProperty)(node, MIMI_BOOL_PROPERTY_TEXT_INPUT, MIMI_TRUE) })?;
-        ok(unsafe { (api.mimiAddNodeListener)(node, Some(on_node), node.0 as *mut c_void) })
+        ok(unsafe { (api.mimiSetBoolProperty)(node, MIMI_BOOL_PROPERTY_TEXT_INPUT, MIMI_TRUE) })
     };
     if let Err(error) = set() {
         unsafe { (api.mimiDestroyNode)(node) };
@@ -167,7 +170,14 @@ pub(crate) fn create(
         deadline: None,
         alive,
     };
-    EDITORS.with(|e| e.borrow_mut().insert(id, Rc::new(RefCell::new(editor))));
+    // Its listener keeps it: the editor is found again from its node, and ends with it.
+    let kept = Box::into_raw(Box::new(Rc::new(RefCell::new(editor))));
+    if let Err(error) = ok(unsafe { (api.mimiAddNodeListener)(node, Some(on_node), kept.cast()) }) {
+        let editor = unsafe { Box::from_raw(kept) };
+        end(&editor);
+        unsafe { (api.mimiDestroyNode)(node) };
+        return Err(error);
+    }
     join_ended();
     if options.autofocus {
         focus(node);
@@ -462,16 +472,23 @@ unsafe extern "C" fn on_deadline(event: *const MimiEventDataBaseHeader, id: *mut
     drive(id, |c| c.tick(Instant::now()));
 }
 
-/// Hears the editor's node: its surface, its focus and its input, and its end.
-unsafe extern "C" fn on_node(event: *const MimiEventDataBaseHeader, id: *mut c_void) {
-    let id = id as u64;
+/// Hears the editor's node: its surface, its focus and its input, and its end. `kept`
+/// is the editor (see `get`).
+unsafe extern "C" fn on_node(event: *const MimiEventDataBaseHeader, kept: *mut c_void) {
+    let kept = kept.cast::<Rc<RefCell<Editor>>>();
+    let id = unsafe { (*kept).borrow().node.0 };
     macro_rules! event {
         ($ty:ty) => {
             unsafe { &*event.cast::<$ty>() }
         };
     }
     match unsafe { (*event).r#type } {
-        MIMI_TYPE_EVENT_DATA_NODE_DESTROYED => close(id),
+        MIMI_TYPE_EVENT_DATA_NODE_DESTROYED => {
+            // The last the listener hears: what it kept goes here.
+            let editor = unsafe { Box::from_raw(kept) };
+            end(&editor);
+            join_ended();
+        }
         MIMI_TYPE_EVENT_DATA_SURFACE_READY => {
             ready(id);
             resized(id, event!(MimiEventDataSurfaceReady).size);
@@ -498,7 +515,8 @@ unsafe extern "C" fn on_node(event: *const MimiEventDataBaseHeader, id: *mut c_v
 }
 
 /// Hears the editor's window: it stopping being the active one takes no focus from the
-/// surface, and its caret stops all the same.
+/// surface, and its caret stops all the same. `id` is the editor's node: the window may
+/// outlive it.
 unsafe extern "C" fn on_window(event: *const MimiEventDataBaseHeader, id: *mut c_void) {
     let id = id as u64;
     if unsafe { (*event).r#type } != MIMI_TYPE_EVENT_DATA_WINDOW_ACTIVE_CHANGED {
@@ -580,10 +598,7 @@ fn resized(id: u64, size: MimiSurfaceSize) {
 }
 
 /// The node is gone: the editor stops. Its IO thread is told to, and joined once it has.
-fn close(id: u64) {
-    let Some(editor) = EDITORS.with(|e| e.borrow_mut().remove(&id)) else {
-        return;
-    };
+fn end(editor: &Rc<RefCell<Editor>>) {
     let api = api();
     let mut editor = editor.borrow_mut();
     editor
@@ -601,8 +616,6 @@ fn close(id: u64) {
     if let Some((timer, _)) = editor.deadline.take() {
         unsafe { (api.mimiDestroyTimer)(timer) };
     }
-    drop(editor);
-    join_ended();
 }
 
 /// Joins the IO threads that ended: one nobody joins keeps its stack.

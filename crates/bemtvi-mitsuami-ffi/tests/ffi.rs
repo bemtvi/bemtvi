@@ -741,6 +741,19 @@ async fn refuses_what_it_cant_take(app: TestApp) {
     assert_eq!(last_id(), "MIMI-CreateEditorBTV-not-enabled");
 }
 
+/// A plug-in never unloads, so its functions stay callable after `mimiDestroyInstance`:
+/// with no instance they refuse the call (`CALL_ORDER_INVALID`) and leave the editor
+/// alone.
+#[mitsuami_test::test]
+async fn outlives_its_instance(app: TestApp) {
+    let instance = Instance::attach(app.ui(), true);
+    let editor = create(&instance, &info(c"x"));
+    drop(instance);
+    assert_eq!(run(editor, "normal! ix"), MIMI_ERROR_CALL_ORDER_INVALID);
+    assert_eq!(mimiQuitEditorBTV(editor), MIMI_ERROR_CALL_ORDER_INVALID);
+    assert_eq!(exits(editor), 0, "a refused quit quit the editor");
+}
+
 /// `mimiExecuteEditorLuaBTV(editor, code, args)`, its `userData` the string `user`:
 /// the request's handle, or the call's result if it failed.
 fn execute(

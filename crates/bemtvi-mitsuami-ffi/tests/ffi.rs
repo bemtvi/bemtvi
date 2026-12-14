@@ -997,6 +997,59 @@ async fn a_request_ends_with_the_app_or_the_editor(app: TestApp) {
     assert_eq!(result, Some(serde_json::json!("still here")));
 }
 
+/// A request still running when its instance is destroyed is answered `CANCELLED`,
+/// once: the plug-in lets go of the chunk (its `pfnCancelled`) as the library answers
+/// it. (The app hears nothing of the editor's node after that: its instance is gone.)
+#[mitsuami_test::test]
+async fn a_request_ends_with_its_instance(app: TestApp) {
+    let instance = Instance::attach(app.ui(), true);
+    let editor = create(&instance, &info(c"instance"));
+    app.mount(move || Adopt(editor));
+    app.settle().await;
+
+    // A promise that never settles: the chunk runs until something ends it.
+    let waiting = execute(
+        editor,
+        "return btv.promise.new(function() end)",
+        None,
+        c"by the instance",
+    )
+    .unwrap();
+    for _ in 0..5 {
+        app.settle().await;
+    }
+    assert!(
+        answers(waiting).is_empty(),
+        "the chunk answered before its instance went"
+    );
+    drop(instance);
+    for _ in 0..5 {
+        app.settle().await;
+    }
+
+    let heard = heard();
+    let answered: Vec<usize> = heard
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| matches!(h, Heard::Answered { request, .. } if *request == waiting.0))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(answered.len(), 1, "answered once; heard {heard:?}");
+    let Heard::Answered {
+        outcome,
+        result,
+        message,
+        ..
+    } = &heard[answered[0]]
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (*outcome, result.clone(), message.clone()),
+        (MIMI_REQUEST_OUTCOME_CANCELLED, None, None)
+    );
+}
+
 /// Lua the app can get wrong is refused before anything runs.
 #[mitsuami_test::test]
 async fn refuses_lua_it_cant_take(app: TestApp) {

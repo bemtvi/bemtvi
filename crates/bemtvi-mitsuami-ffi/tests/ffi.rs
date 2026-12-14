@@ -743,7 +743,9 @@ async fn refuses_what_it_cant_take(app: TestApp) {
 
 /// A plug-in never unloads, so its functions stay callable after `mimiDestroyInstance`:
 /// with no instance they refuse the call (`CALL_ORDER_INVALID`) and leave the editor
-/// alone.
+/// alone. An instance attached to a host's `Ui` doesn't own its tree, so the node lives
+/// on there and a later instance on the same `Ui` reaches it; but that instance never
+/// made it an editor, so it's refused as none (`VALIDATION_FAILURE`), not driven.
 #[mitsuami_test::test]
 async fn outlives_its_instance(app: TestApp) {
     let instance = Instance::attach(app.ui(), true);
@@ -752,6 +754,17 @@ async fn outlives_its_instance(app: TestApp) {
     assert_eq!(run(editor, "normal! ix"), MIMI_ERROR_CALL_ORDER_INVALID);
     assert_eq!(mimiQuitEditorBTV(editor), MIMI_ERROR_CALL_ORDER_INVALID);
     assert_eq!(exits(editor), 0, "a refused quit quit the editor");
+
+    let _next = Instance::attach(app.ui(), true);
+    assert_eq!(run(editor, "normal! ix"), MIMI_ERROR_VALIDATION_FAILURE);
+    assert_eq!(last_id(), "MIMI-RunEditorCommandBTV-editor-kind");
+    assert_eq!(mimiQuitEditorBTV(editor), MIMI_ERROR_VALIDATION_FAILURE);
+    assert_eq!(last_id(), "MIMI-QuitEditorBTV-editor-kind");
+    assert_eq!(
+        exits(editor),
+        0,
+        "the next instance quit the last one's editor"
+    );
 }
 
 /// `mimiExecuteEditorLuaBTV(editor, code, args)`, its `userData` the string `user`:

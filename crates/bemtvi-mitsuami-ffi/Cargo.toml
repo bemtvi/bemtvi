@@ -1,6 +1,6 @@
 [package]
 name = "bemtvi-mitsuami-ffi"
-description = "bemtvi as MIMI_BTV_editor, an extension to mitsuami's C API: an editor node any mimi app (C, C++, C#, …) makes, drives and hears from."
+description = "bemtvi as MIMI_BTV_editor, an extension to mitsuami's C API, in a library of its own: an editor node any mimi app (C, C++, C#, …) makes, drives and hears from."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,14 +9,17 @@ repository.workspace = true
 rust-version.workspace = true
 # Not published until mitsuami-ffi is: its ABI isn't settled.
 publish = false
-# Its C header and registry fragment, for crates that package it: in their build scripts,
+# Its C header and registry fragment, for what packages it: in its build script,
 # `DEP_BEMTVI_EDITOR_INCLUDE` and `DEP_BEMTVI_EDITOR_REGISTRY`.
 links = "bemtvi-editor"
 
 [lib]
-# An extension, not a library: a host's library is a crate that lists it
-# (`mitsuami_ffi::extensions![bemtvi_mitsuami_ffi, …]`), beside mitsuami's own.
-crate-type = ["rlib"]
+# A plug-in: libmimi_btv.so (mimi_btv.dll, libmimi_btv.dylib), which a library that has
+# mitsuami's C API loads as the app runs (`mimiLoadExtensionLibrary`, `mitsuami/extensions`
+# beside the library, or a folder of `MIMI_EXTENSION_PATH`). It's written on the C API
+# alone, so it has no mitsuami of its own: the app's library has the one core.
+name = "mimi_btv"
+crate-type = ["cdylib"]
 doctest = false
 
 # mitsuami runs its tests itself (native UI must own the main thread).
@@ -31,12 +34,26 @@ name = "header"
 harness = false
 
 [dependencies]
-bemtvi-mitsuami.workspace = true
-mitsuami.workspace = true
-mitsuami-ffi.workspace = true
+anyhow.workspace = true
+# The client without a toolkit (renderer, sessions, the IO thread): the plug-in is its
+# host on mitsuami's C API, as `bemtvi-mitsuami` is on the Rust one.
+bemtvi-gpu.workspace = true
+# `ex_names::escape_file_arg`, for `mimiOpenEditorFileBTV`.
+bemtvi-core.workspace = true
+# The C API's declarations, and nothing to link.
+mitsuami-sys.workspace = true
+raw-window-handle.workspace = true
+rmpv.workspace = true
 serde_json.workspace = true
 
+# The tests are a host: an app with mitsuami and its C API in it, which loads the plug-in.
 [dev-dependencies]
+mitsuami.workspace = true
+mitsuami-ffi.workspace = true
+# The platform's extensions, in the tests' host: the editor draws through its surface's.
+mitsuami-ffi-platform.workspace = true
 mitsuami-ffi-gen.workspace = true
 mitsuami-test.workspace = true
+# Takes the plug-in's functions by name from the library the tests load.
+libloading.workspace = true
 tempfile.workspace = true

@@ -9,14 +9,154 @@ use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::time::{Duration, Instant};
 
-use bemtvi_mitsuami::EditorHandle;
-use bemtvi_mitsuami_ffi::*;
 use mitsuami::core::{NodeId, Ui, View};
 use mitsuami_ffi::*;
 use mitsuami_test::TestApp;
 
-// The test binary is a library of the core and the editor, as a host's is.
-mitsuami_ffi::extensions![bemtvi_mitsuami_ffi];
+// The extension's types, on the host's: the plug-in's own source.
+mod sys {
+    pub use mitsuami_ffi::*;
+}
+#[path = "../src/api.rs"]
+mod api;
+use api::*;
+
+// The test is a host: mitsuami, its C API and its platform's extensions (the editor
+// draws through its surface's), as libmitsuami is. The editor isn't in it: it's the
+// plug-in the crate builds, loaded as the tests run.
+mitsuami_ffi::extensions![; mitsuami_ffi_platform::EXTENSIONS];
+
+/// The plug-in's functions, and the two it has for these tests.
+struct Plugin {
+    create: unsafe extern "C" fn(
+        MimiInstance,
+        *const MimiEditorCreateInfoBTV,
+        *mut MimiNode,
+    ) -> MimiResult,
+    run: unsafe extern "C" fn(MimiNode, *const c_char) -> MimiResult,
+    open: unsafe extern "C" fn(MimiNode, *const c_char) -> MimiResult,
+    request_quit: extern "C" fn(MimiNode) -> MimiResult,
+    quit: extern "C" fn(MimiNode) -> MimiResult,
+    execute: unsafe extern "C" fn(
+        MimiNode,
+        *const c_char,
+        *const c_char,
+        *mut c_void,
+        *mut MimiRequest,
+    ) -> MimiResult,
+    retired: extern "C" fn() -> u32,
+    is_editor: extern "C" fn(MimiNode) -> MimiBool32,
+    renders: extern "C" fn(MimiNode) -> MimiBool32,
+}
+
+/// The plug-in's library, built now: Cargo builds a test's own crate for the tests to
+/// link, and a plug-in isn't linked, so a stale one would be loaded. Cargo says where
+/// it put it.
+fn built() -> std::path::PathBuf {
+    let mut build = std::process::Command::new(env!("CARGO"));
+    build.args([
+        "build",
+        "--package",
+        env!("CARGO_PKG_NAME"),
+        "--lib",
+        "--message-format=json",
+    ]);
+    build
+        .arg("--manifest-path")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+    if !cfg!(debug_assertions) {
+        build.arg("--release");
+    }
+    let out = build
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .expect("cargo runs");
+    assert!(out.status.success(), "the plug-in doesn't build");
+    // The line of the library's artifact names its files: the one with the platform's
+    // ending is the library.
+    let report = String::from_utf8(out.stdout).expect("cargo's report is UTF-8");
+    report
+        .lines()
+        .filter(|line| line.contains("\"compiler-artifact\"") && line.contains("\"cdylib\""))
+        .flat_map(|line| line.split('"'))
+        .find(|text| text.ends_with(std::env::consts::DLL_SUFFIX))
+        .map(std::path::PathBuf::from)
+        .expect("cargo built the plug-in's library")
+}
+
+/// Loads the plug-in into the host's library, once, as an app would
+/// (`mimiLoadExtensionLibrary`). Its functions
+/// are taken by name from the same library, so the tests call them whether an instance
+/// enabled the extension or not.
+fn plugin() -> &'static Plugin {
+    static PLUGIN: std::sync::OnceLock<Plugin> = std::sync::OnceLock::new();
+    PLUGIN.get_or_init(|| {
+        let path = built();
+        assert!(path.exists(), "{} isn't built", path.display());
+        let c_path = CString::new(path.to_str().expect("a UTF-8 path")).unwrap();
+        assert_eq!(
+            unsafe { mimiLoadExtensionLibrary(c_path.as_ptr()) },
+            MIMI_SUCCESS
+        );
+        // The same library, already loaded: kept for the process, as the host keeps it.
+        let library = Box::leak(Box::new(
+            unsafe { libloading::Library::new(&path) }.expect("the plug-in loads"),
+        ));
+        unsafe {
+            Plugin {
+                create: *library.get(b"mimiCreateEditorBTV\0").unwrap(),
+                run: *library.get(b"mimiRunEditorCommandBTV\0").unwrap(),
+                open: *library.get(b"mimiOpenEditorFileBTV\0").unwrap(),
+                request_quit: *library.get(b"mimiRequestEditorQuitBTV\0").unwrap(),
+                quit: *library.get(b"mimiQuitEditorBTV\0").unwrap(),
+                execute: *library.get(b"mimiExecuteEditorLuaBTV\0").unwrap(),
+                retired: *library.get(b"bemtviRetiredEditorThreads\0").unwrap(),
+                is_editor: *library.get(b"bemtviIsEditor\0").unwrap(),
+                renders: *library.get(b"bemtviEditorRenders\0").unwrap(),
+            }
+        }
+    })
+}
+
+#[allow(non_snake_case)]
+unsafe fn mimiCreateEditorBTV(
+    instance: MimiInstance,
+    info: *const MimiEditorCreateInfoBTV,
+    node: *mut MimiNode,
+) -> MimiResult {
+    unsafe { (plugin().create)(instance, info, node) }
+}
+
+#[allow(non_snake_case)]
+unsafe fn mimiRunEditorCommandBTV(editor: MimiNode, command: *const c_char) -> MimiResult {
+    unsafe { (plugin().run)(editor, command) }
+}
+
+#[allow(non_snake_case)]
+unsafe fn mimiOpenEditorFileBTV(editor: MimiNode, path: *const c_char) -> MimiResult {
+    unsafe { (plugin().open)(editor, path) }
+}
+
+#[allow(non_snake_case)]
+fn mimiRequestEditorQuitBTV(editor: MimiNode) -> MimiResult {
+    (plugin().request_quit)(editor)
+}
+
+#[allow(non_snake_case)]
+fn mimiQuitEditorBTV(editor: MimiNode) -> MimiResult {
+    (plugin().quit)(editor)
+}
+
+#[allow(non_snake_case)]
+unsafe fn mimiExecuteEditorLuaBTV(
+    editor: MimiNode,
+    code: *const c_char,
+    args: *const c_char,
+    user: *mut c_void,
+    request: *mut MimiRequest,
+) -> MimiResult {
+    unsafe { (plugin().execute)(editor, code, args, user, request) }
+}
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -139,6 +279,8 @@ struct Instance(MimiInstance);
 
 impl Instance {
     fn attach(ui: &Ui, enabled: bool) -> Instance {
+        // Loaded before the instance that enables it.
+        plugin();
         HEARD.with(|h| h.borrow_mut().clear());
         let messenger = MimiDebugMessengerCreateInfo {
             r#type: MIMI_TYPE_DEBUG_MESSENGER_CREATE_INFO,
@@ -278,22 +420,6 @@ fn exits(editor: MimiNode) -> usize {
         .iter()
         .filter(|h| matches!(h, Heard::Exited { node, .. } if *node == editor.0))
         .count()
-}
-
-/// `close(&handle)`, failing the run if it doesn't come back: the threads of an editor
-/// whose node went must end.
-fn close(handle: &EditorHandle) -> bool {
-    let (done, finished) = std::sync::mpsc::channel::<()>();
-    let watchdog = std::thread::spawn(move || {
-        if finished.recv_timeout(TIMEOUT).is_err() {
-            eprintln!("EditorHandle::close did not return within {TIMEOUT:?}");
-            std::process::exit(1);
-        }
-    });
-    let panicked = handle.close();
-    let _ = done.send(());
-    let _ = watchdog.join();
-    panicked
 }
 
 /// The editor runs: commands edit its buffer, and what its Lua sends comes as an event
@@ -488,14 +614,15 @@ async fn destroying_the_node_stops_the_editor(app: TestApp) {
     app.mount(move || Adopt(editor));
     app.settle().await;
     assert_eq!(lines(&app, editor).await, serde_json::json!([""]));
-    let handle = editor_handle(editor).expect("an editor's handle");
-    assert!(handle.is_running());
+    assert_ne!((plugin().is_editor)(editor), MIMI_FALSE);
 
     assert_eq!(mimiDestroyNode(editor), MIMI_SUCCESS);
     app.settle().await;
-    assert!(editor_handle(editor).is_none());
-    assert!(!handle.is_running());
-    assert!(!close(&handle), "no editor thread panicked");
+    assert_eq!((plugin().is_editor)(editor), MIMI_FALSE);
+    until(&app, "the editor's threads to end", || {
+        (plugin().retired)() == 0
+    })
+    .await;
     for _ in 0..5 {
         app.settle().await;
     }
@@ -957,6 +1084,54 @@ async fn an_editor_takes_the_space_its_column_leaves(app: TestApp) {
         "the editor fills the window under the row"
     );
     assert_eq!(mimiDestroyNode(window), MIMI_SUCCESS);
+}
+
+/// On a platform, the editor draws: it gets its surface's native handles through the
+/// platform's surface extension, which enabling the editor enabled (the app named the
+/// editor alone), and builds its renderer on them at the surface's first size. Where
+/// there's no window to present to, it runs without one.
+#[mitsuami_test::test]
+async fn draws_on_its_surface_where_theres_one(app: TestApp) {
+    let instance = Instance::attach(app.ui(), true);
+    let column = container(&instance, MimiNode::NULL, &{
+        let mut sized = layout(MIMI_LAYOUT_WIDTH_BIT | MIMI_LAYOUT_HEIGHT_BIT);
+        sized.width = length(MIMI_LENGTH_UNIT_POINTS, 640.0);
+        sized.height = length(MIMI_LENGTH_UNIT_POINTS, 400.0);
+        sized
+    });
+    let mut info = info(c"drawn");
+    info.parent = column;
+    let editor = create(&instance, &info);
+    app.mount(move || Adopt(column));
+    app.settle().await;
+    assert_eq!(lines(&app, editor).await, serde_json::json!([""]));
+    // Whether there's a native surface to draw on: none headless, nor on the private
+    // display GTK's tests run on unless they're shown (Broadway has no GPU surface).
+    let mut surface = MimiSurface(0);
+    let mut platform = MIMI_SURFACE_PLATFORM_UNKNOWN;
+    let native = unsafe { mimiAcquireSurface(editor, &mut surface) } == MIMI_SUCCESS
+        && unsafe { mimiGetSurfacePlatform(surface, &mut platform) } == MIMI_SUCCESS
+        && platform != MIMI_SURFACE_PLATFORM_UNKNOWN;
+    if surface != MimiSurface(0) {
+        assert_eq!(mimiReleaseSurface(surface), MIMI_SUCCESS);
+    }
+    if !native {
+        assert_eq!((plugin().renders)(editor), MIMI_FALSE);
+        return;
+    }
+    println!("drawing on surface platform {platform}");
+    until(&app, "the editor's renderer on its surface", || {
+        (plugin().renders)(editor) != MIMI_FALSE
+    })
+    .await;
+    // It keeps running with it: what's typed is drawn and the buffer has it.
+    assert_eq!(run(editor, "normal! idrawn"), MIMI_SUCCESS);
+    assert_eq!(lines(&app, editor).await, serde_json::json!(["drawn"]));
+    assert_eq!(
+        exits(editor),
+        0,
+        "the editor didn't quit for want of a surface"
+    );
 }
 
 mitsuami_test::main!();

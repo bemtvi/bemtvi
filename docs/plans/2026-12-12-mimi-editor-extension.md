@@ -261,3 +261,30 @@ port's own work, in its repository.
 - **When this reaches `main`.** Kept on this branch until mitsuami 3.0 is on
   crates.io, or landed earlier with the workspace on the git pin (which holds back
   publishing bemtvi's crates meanwhile).
+
+## Since: a plug-in (2026-12-13, branch `runtime-extensions`, not committed)
+
+mitsuami's C API takes extensions as libraries of their own now, loaded as an app runs
+(its `DESIGN.md` §10, on mitsuami's `runtime-extensions-audit` branch), and
+`MIMI_BTV_editor` is one: `bemtvi-mitsuami-ffi` builds `libmimi_btv`, which a library
+with the C API (libmitsuami) loads from `mitsuami/extensions` beside it. What's above
+about a host's library listing the crate no longer holds.
+
+- It's written on the C API alone (mitsuami-sys), so it has no mitsuami in it and can't
+  use `bemtvi-mitsuami`'s view: `src/host.rs` is that view's glue done on C calls, over
+  the same `bemtvi-gpu` client. The view stays, for apps on mitsuami's Rust API.
+- Its tasks became the library's calls: the IO thread's wake is `mimiPostCallback`, the
+  paint loop and the deadlines are one-shot timers with listeners, a Lua chunk's future
+  is polled from a posted callback, and dialogs and the clipboard are requests whose
+  answers come to listeners of its own.
+- It draws through the platform's surface extension, which it names as used, so an
+  instance that enables the editor has it: the app's code didn't change.
+- Its 12 tests pass as a host that builds and loads the plug-in (headless, Linux); the
+  three examples compile against its header, which gives C each function as an inline
+  call. `run.sh` puts the plug-in beside the examples' library.
+- On GTK on Wayland (a headless sway, `MITSUAMI_NATIVE=1 MITSUAMI_SHOW_WINDOWS=1`) its
+  13 tests pass, `draws_on_its_surface_where_theres_one` among them (the renderer is
+  built on the surface's Wayland handles), and `run.sh c <file>` shows the editor with
+  the file. GTK's private test display (Broadway) has no GPU surface, so the editor
+  runs without a renderer there, as headless. The X11, AppKit and Win32 handles
+  (`src/surface.rs`) are untried.

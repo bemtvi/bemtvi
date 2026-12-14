@@ -1151,6 +1151,45 @@ async fn an_editor_takes_the_space_its_column_leaves(app: TestApp) {
     assert_eq!(mimiDestroyNode(window), MIMI_SUCCESS);
 }
 
+/// `MIMI_EDITOR_CREATE_AUTOFOCUS_BIT_BTV` focuses the editor as it's made, so keys go to
+/// it from the start. (Without it, where focus starts is the app's and the toolkit's
+/// call: GTK focuses a new window's first control that takes it, which here is the
+/// editor all the same, so only the flag's half is the editor's to check.)
+#[mitsuami_test::test]
+async fn autofocus_focuses_it_in_its_window(app: TestApp) {
+    let instance = Instance::attach(app.ui(), true);
+    let window_info = MimiWindowCreateInfo {
+        r#type: MIMI_TYPE_WINDOW_CREATE_INFO,
+        size: MimiExtent2Df {
+            width: 640.0,
+            height: 400.0,
+        },
+        sizing: MIMI_WINDOW_SIZING_FIXED,
+        ..unsafe { std::mem::zeroed() }
+    };
+    let mut window = MimiNode::NULL;
+    assert_eq!(
+        unsafe { mimiCreateWindow(instance.0, &window_info, &mut window) },
+        MIMI_SUCCESS
+    );
+    let mut made = info(c"focus");
+    made.parent = window;
+    made.flags = MIMI_EDITOR_CREATE_AUTOFOCUS_BIT_BTV;
+    let editor = create(&instance, &made);
+    app.settle().await;
+
+    let mut focused = MimiNode::NULL;
+    assert_eq!(
+        unsafe { mimiGetFocusedNode(window, &mut focused) },
+        MIMI_SUCCESS
+    );
+    assert_eq!(
+        focused, editor,
+        "the editor made with the flag has the focus"
+    );
+    assert_eq!(mimiDestroyNode(window), MIMI_SUCCESS);
+}
+
 /// On a platform, the editor draws: it gets its surface's native handles through the
 /// platform's surface extension, which enabling the editor enabled (the app named the
 /// editor alone), and builds its renderer on them at the surface's first size. Where

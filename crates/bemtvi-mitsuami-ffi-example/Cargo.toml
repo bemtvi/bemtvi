@@ -1,6 +1,6 @@
 [package]
 name = "bemtvi-mitsuami-ffi-example"
-description = "A C library with mitsuami's C API and MIMI_BTV_editor in it, with mitsuami's wrappers generated for both, and the C and C++ examples built on it."
+description = "A C library with mitsuami's C API in it, which loads MIMI_BTV_editor's plug-in, with mitsuami's wrappers generated for both, and the C and C++ examples built on it."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,8 +10,10 @@ rust-version.workspace = true
 publish = false
 
 [lib]
-# What a C or C++ app links: mitsuami's API and the editor's, one library, as libmitsuami
-# is mitsuami's (two copies of mitsuami in one process would be two cores).
+# What a C or C++ app links: mitsuami's C API, as libmitsuami is (an app would link
+# that; this stands in for it so the examples need no install). The editor isn't in it:
+# it's a plug-in, `libmimi_btv` (`bemtvi-mitsuami-ffi`), which this library loads as the
+# app runs, from `mitsuami/extensions` beside it. `run.sh` puts it there.
 name = "bemtvi_editor"
 crate-type = ["cdylib", "rlib"]
 doctest = false
@@ -22,8 +24,9 @@ name = "examples"
 harness = false
 
 [dependencies]
-bemtvi-mitsuami-ffi.workspace = true
 mitsuami-ffi.workspace = true
+# The platform's extensions: the editor draws through its surface's.
+mitsuami-ffi-platform.workspace = true
 
 [build-dependencies]
 libmitsuami-gen.workspace = true

@@ -3,8 +3,9 @@
 //! extension's (`mitsuami_btv_editor.h`), and mitsuami's wrappers generated for exactly
 //! this library's API by libmitsuami-gen, from the registry: `mitsuami_helpers.h`,
 //! `mitsuami.hpp`, and the editor's `mitsuami_btv_editor_helpers.h` and
-//! `mitsuami_btv_editor.hpp`. The headers and registries come from the FFI crates'
-//! `links` metadata, so they're the ones the library is built from. The folder reaches
+//! `mitsuami_btv_editor.hpp`. The library's headers and registries come from the FFI
+//! crates' `links` metadata, so they're the ones it's built from; the editor's, a
+//! plug-in's, from its crate's folder. The folder reaches
 //! the examples' test as `BEMTVI_EXAMPLE_INCLUDE`; `run.sh` asks cargo for it.
 
 use std::env;
@@ -23,11 +24,16 @@ fn main() {
             env::var(key).unwrap_or_else(|_| panic!("{key} (a links crate publishes it)")),
         )
     };
+    // The editor's: a plug-in, not linked, so Cargo passes nothing of it. It's this
+    // workspace's, beside this crate.
+    let editor = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bemtvi-mitsuami-ffi");
     let mut fragments = vec![dep("DEP_MITSUAMI_REGISTRY").join("mimi.xml")];
-    fragments.extend(files(&dep("DEP_BEMTVI_EDITOR_REGISTRY"), "xml"));
+    fragments.extend(files(&dep("DEP_MITSUAMI_PLATFORM_REGISTRY"), "xml"));
+    fragments.extend(files(&editor.join("registry"), "xml"));
     for dir in [
         dep("DEP_MITSUAMI_INCLUDE"),
-        dep("DEP_BEMTVI_EDITOR_INCLUDE"),
+        dep("DEP_MITSUAMI_PLATFORM_INCLUDE"),
+        editor.join("include"),
     ] {
         for header in files(&dir.join("mitsuami"), "h") {
             let to = headers.join(header.file_name().expect("a file name"));

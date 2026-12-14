@@ -169,9 +169,14 @@ windows-sys = "0.101.0"
 mitsuami = "=3.0.0-alpha.1"
 # `bemtvi-mitsuami`'s embed tests; same release as `mitsuami`, so the two can't drift apart.
 mitsuami-test = "=3.0.0-alpha.1"
-# mitsuami's C API (mimi), which `bemtvi-mitsuami-ffi` extends with the editor
-# (`MIMI_BTV_editor`): unpublished until its ABI settles, so from the branch the lock holds.
+# mitsuami's C API declared for Rust: all `bemtvi-mitsuami-ffi`, a plug-in, has of mitsuami.
+# Like the rest of the C API crates below, unpublished until its ABI settles, so from the
+# branch the lock holds.
+mitsuami-sys = { git = "https://github.com/Roboport-Tecnologia/mitsuami", branch = "c-api" }
+# mitsuami's C API (mimi), which `bemtvi-mitsuami-ffi` extends with the editor (`MIMI_BTV_editor`).
 mitsuami-ffi = { git = "https://github.com/Roboport-Tecnologia/mitsuami", branch = "c-api" }
+# mitsuami's platform extensions (a GPU surface's handles), in the examples' library.
+mitsuami-ffi-platform = { git = "https://github.com/Roboport-Tecnologia/mitsuami", branch = "c-api" }
 # Generates `bemtvi-mitsuami-ffi`'s C header and registry fragment from its source (its
 # header test), as mitsuami's own crates are; the same branch and revision.
 mitsuami-ffi-gen = { git = "https://github.com/Roboport-Tecnologia/mitsuami", branch = "c-api" }

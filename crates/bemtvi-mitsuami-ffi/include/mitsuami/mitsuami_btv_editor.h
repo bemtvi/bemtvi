@@ -204,9 +204,16 @@ typedef MimiResult (*PFN_mimiExecuteEditorLuaBTV)(MimiNode editor,
  * `createInfo` points to a valid `MimiEditorCreateInfoBTV`; `editor` is valid
  * for a write.
  */
-MIMI_API MimiResult mimiCreateEditorBTV(
+static inline MimiResult mimiCreateEditorBTV(
     MimiInstance instance, const MimiEditorCreateInfoBTV* createInfo,
-    MimiNode* editor);
+    MimiNode* editor) {
+  PFN_mimiVoidFunction mimiFound_ = 0;
+  MimiResult mimiResult_;
+  mimiResult_ =
+      mimiGetInstanceProcAddr(instance, "mimiCreateEditorBTV", &mimiFound_);
+  if (MIMI_FAILED(mimiResult_)) return mimiResult_;
+  return ((PFN_mimiCreateEditorBTV)mimiFound_)(instance, createInfo, editor);
+}
 
 /**
  * Runs an ex command in the editor, whatever mode it's in: `normal! gg`, `wq`,
@@ -216,8 +223,18 @@ MIMI_API MimiResult mimiCreateEditorBTV(
  *
  * `command` is a NUL-terminated string.
  */
-MIMI_API MimiResult mimiRunEditorCommandBTV(MimiNode editor,
-                                            const char* command);
+static inline MimiResult mimiRunEditorCommandBTV(MimiNode editor,
+                                                 const char* command) {
+  PFN_mimiVoidFunction mimiFound_ = 0;
+  MimiResult mimiResult_;
+  MimiInstance mimiInstance_ = MIMI_NULL_HANDLE;
+  mimiResult_ = mimiGetNodeInstance(editor, &mimiInstance_);
+  if (MIMI_FAILED(mimiResult_)) return mimiResult_;
+  mimiResult_ = mimiGetInstanceProcAddr(mimiInstance_,
+                                        "mimiRunEditorCommandBTV", &mimiFound_);
+  if (MIMI_FAILED(mimiResult_)) return mimiResult_;
+  return ((PFN_mimiRunEditorCommandBTV)mimiFound_)(editor, command);
+}
 
 /**
  * Opens `path` in the editor, as `:edit` does (the path is one file name,
@@ -226,21 +243,52 @@ MIMI_API MimiResult mimiRunEditorCommandBTV(MimiNode editor,
  *
  * `path` is a NUL-terminated string.
  */
-MIMI_API MimiResult mimiOpenEditorFileBTV(MimiNode editor, const char* path);
+static inline MimiResult mimiOpenEditorFileBTV(MimiNode editor,
+                                               const char* path) {
+  PFN_mimiVoidFunction mimiFound_ = 0;
+  MimiResult mimiResult_;
+  MimiInstance mimiInstance_ = MIMI_NULL_HANDLE;
+  mimiResult_ = mimiGetNodeInstance(editor, &mimiInstance_);
+  if (MIMI_FAILED(mimiResult_)) return mimiResult_;
+  mimiResult_ = mimiGetInstanceProcAddr(mimiInstance_, "mimiOpenEditorFileBTV",
+                                        &mimiFound_);
+  if (MIMI_FAILED(mimiResult_)) return mimiResult_;
+  return ((PFN_mimiOpenEditorFileBTV)mimiFound_)(editor, path);
+}
 
 /**
  * Asks the editor to quit, as a window's close button does: `:qa`, which
  * refuses with `E37` while a buffer is unsaved, leaving the editor up. If it
  * quits, `MIMI_TYPE_EVENT_DATA_EDITOR_EXITED_BTV` follows.
  */
-MIMI_API MimiResult mimiRequestEditorQuitBTV(MimiNode editor);
+static inline MimiResult mimiRequestEditorQuitBTV(MimiNode editor) {
+  PFN_mimiVoidFunction mimiFound_ = 0;
+  MimiResult mimiResult_;
+  MimiInstance mimiInstance_ = MIMI_NULL_HANDLE;
+  mimiResult_ = mimiGetNodeInstance(editor, &mimiInstance_);
+  if (MIMI_FAILED(mimiResult_)) return mimiResult_;
+  mimiResult_ = mimiGetInstanceProcAddr(
+      mimiInstance_, "mimiRequestEditorQuitBTV", &mimiFound_);
+  if (MIMI_FAILED(mimiResult_)) return mimiResult_;
+  return ((PFN_mimiRequestEditorQuitBTV)mimiFound_)(editor);
+}
 
 /**
  * Quits the editor now, unsaved changes dropped (`:qall!`): its exit sequence
  * runs, so its config and plugins save their state, and its shada is written.
  * For an app that is ending. `MIMI_TYPE_EVENT_DATA_EDITOR_EXITED_BTV` follows.
  */
-MIMI_API MimiResult mimiQuitEditorBTV(MimiNode editor);
+static inline MimiResult mimiQuitEditorBTV(MimiNode editor) {
+  PFN_mimiVoidFunction mimiFound_ = 0;
+  MimiResult mimiResult_;
+  MimiInstance mimiInstance_ = MIMI_NULL_HANDLE;
+  mimiResult_ = mimiGetNodeInstance(editor, &mimiInstance_);
+  if (MIMI_FAILED(mimiResult_)) return mimiResult_;
+  mimiResult_ =
+      mimiGetInstanceProcAddr(mimiInstance_, "mimiQuitEditorBTV", &mimiFound_);
+  if (MIMI_FAILED(mimiResult_)) return mimiResult_;
+  return ((PFN_mimiQuitEditorBTV)mimiFound_)(editor);
+}
 
 /**
  * Runs the Lua chunk `code` in the editor, with the values of the JSON array
@@ -259,10 +307,22 @@ MIMI_API MimiResult mimiQuitEditorBTV(MimiNode editor);
  * `code` is a NUL-terminated string; `argsJson` is null or one; `request` is
  * null or valid for a write.
  */
-MIMI_API MimiResult mimiExecuteEditorLuaBTV(MimiNode editor, const char* code,
-                                            const char* argsJson,
-                                            void* userData,
-                                            MimiRequest* request);
+static inline MimiResult mimiExecuteEditorLuaBTV(MimiNode editor,
+                                                 const char* code,
+                                                 const char* argsJson,
+                                                 void* userData,
+                                                 MimiRequest* request) {
+  PFN_mimiVoidFunction mimiFound_ = 0;
+  MimiResult mimiResult_;
+  MimiInstance mimiInstance_ = MIMI_NULL_HANDLE;
+  mimiResult_ = mimiGetNodeInstance(editor, &mimiInstance_);
+  if (MIMI_FAILED(mimiResult_)) return mimiResult_;
+  mimiResult_ = mimiGetInstanceProcAddr(mimiInstance_,
+                                        "mimiExecuteEditorLuaBTV", &mimiFound_);
+  if (MIMI_FAILED(mimiResult_)) return mimiResult_;
+  return ((PFN_mimiExecuteEditorLuaBTV)mimiFound_)(editor, code, argsJson,
+                                                   userData, request);
+}
 
 #if defined(__cplusplus)
 } /* extern "C" */

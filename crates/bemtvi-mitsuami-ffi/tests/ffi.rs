@@ -774,6 +774,37 @@ async fn outlives_its_instance(app: TestApp) {
     );
 }
 
+/// Keys typed on the editor's surface reach it as a user's do: the platform's key
+/// events on its node, which the calls' side decodes (`SURFACE_KEY`) for the view, and
+/// not the editor's C functions. Only reading the buffer back goes through those.
+#[mitsuami_test::test]
+async fn takes_keys_typed_on_its_surface(app: TestApp) {
+    let instance = Instance::attach(app.ui(), true);
+    let mut info = info(c"typed");
+    info.label = c"typed editor".as_ptr();
+    // Focused as it's made, as the keyboard's keys go to the focused node.
+    info.flags = MIMI_EDITOR_CREATE_AUTOFOCUS_BIT_BTV;
+    let editor = create(&instance, &info);
+    app.mount(move || Adopt(editor));
+    app.settle().await;
+
+    let surface = app.get_by_label("typed editor");
+    surface.type_text("ihello").await;
+    surface.press(mitsuami::core::Key::Escape).await;
+    // The keys go to the editor's server as typed; asked again until they've landed.
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let typed = lines(&app, editor).await;
+        if typed == serde_json::json!(["hello"]) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the keys typed never reached the buffer: {typed}"
+        );
+    }
+}
+
 /// `mimiExecuteEditorLuaBTV(editor, code, args)`, its `userData` the string `user`:
 /// the request's handle, or the call's result if it failed.
 fn execute(

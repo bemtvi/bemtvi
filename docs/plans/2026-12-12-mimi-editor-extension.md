@@ -322,3 +322,10 @@ activity, the text cursor, dialogs and the clipboard as futures, `mimiSetNodeUse
 one `Ui` per instance). The 14 `ffi` tests pass headless and on GTK on Wayland, where it
 draws (a headless sway with `WLR_RENDERER=gles2`: with `pixman` no renderer can present,
 the old host's no more than this one; and with floating windows, as sway tiles them).
+
+**Where it has run, on the calls (2026-12-14).** The `ffi` tests and the examples, at
+8037c83b, on mitsuami's platform sessions: macOS natively on AppKit (14/14, drawing on
+the surface; the examples as C99, C11 and C++20 with `-Werror`, clean under clang-tidy)
+and Windows on WinUI (drawing on the surface; the examples under MSVC). Windows' one
+failure was the test's own file name, which Windows refuses (`|`): it opens `a b%#.txt`
+there now. X11 remains untried.

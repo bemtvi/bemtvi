@@ -31,7 +31,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 
 use bemtvi_mitsuami::{Config, EditorHandle, SessionOptions, Shada};
-use mitsuami_sys::plugin::{Error, Result};
+use mitsuami_sys::plugin::{guard, Error, Result};
 use mitsuami_sys::{self as sys, Extension};
 use rmpv::Value;
 use sys::*;
@@ -390,9 +390,37 @@ impl Wake for Again {
     }
 }
 
-/// Polls a chunk; done, its request is answered.
+/// The instance and app `userData` of a chunk still running, by its request.
+fn running_of(id: u64) -> Option<(MimiInstance, usize)> {
+    RUNNING.with(|r| r.borrow().get(&id).map(|r| (r.instance, r.user)))
+}
+
+/// Polls a chunk; done, its request is answered. A panic polling it (the editor's
+/// client, not its Lua: a chunk's error is an answer) is said to the app's debug
+/// messenger and answered `FAILED`, so the request doesn't wait forever.
 unsafe extern "C" fn poll(request: *mut c_void) {
     let id = request as u64;
+    let Some((instance, user)) = running_of(id) else {
+        return;
+    };
+    if guard(instance, c"MIMI_BTV_editor's Lua poll", || poll_chunk(id)).is_none() {
+        RUNNING.with(|r| r.borrow_mut().remove(&id));
+        let message = json::c_text("the editor failed running the chunk: it panicked");
+        let answer = MimiEventDataEditorLuaAnsweredBTV {
+            r#type: MIMI_TYPE_EVENT_DATA_EDITOR_LUA_ANSWERED_BTV,
+            next: std::ptr::null(),
+            request: MimiRequest(id),
+            userData: user as *mut c_void,
+            outcome: MIMI_REQUEST_OUTCOME_FAILED,
+            resultJson: std::ptr::null(),
+            message: message.as_ptr(),
+        };
+        unsafe { (sys::api().mimiAnswerRequest)(MimiRequest(id), (&raw const answer).cast()) };
+    }
+}
+
+/// [`poll`]'s work.
+fn poll_chunk(id: u64) {
     let Some(mut running) = RUNNING.with(|r| r.borrow_mut().remove(&id)) else {
         return;
     };
@@ -439,7 +467,11 @@ unsafe extern "C" fn poll(request: *mut c_void) {
 /// The app cancelled a chunk's request, or its editor's node or the instance went: what
 /// waits for it is let go of, and the library sends the cancelled answer.
 unsafe extern "C" fn cancelled(request: MimiRequest, _: *mut c_void) {
-    RUNNING.with(|r| r.borrow_mut().remove(&request.0));
+    let instance = running_of(request.0).map_or(MimiInstance::NULL, |(instance, _)| instance);
+    // Dropping the chunk drops its future: a panic there goes no further.
+    let _ = guard(instance, c"MIMI_BTV_editor's pfnCancelled", || {
+        RUNNING.with(|r| r.borrow_mut().remove(&request.0));
+    });
 }
 
 /// Runs the Lua chunk `code` in the editor, with the values of the JSON array

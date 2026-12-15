@@ -18,7 +18,7 @@ use bemtvi_mitsuami::{Editor, EditorEvent, EditorHandle, Session};
 use mitsuami_calls::Calls;
 use mitsuami_model::{NodeId, Ui, View};
 use mitsuami_reactive::Owner;
-use mitsuami_sys::plugin::{listener_data, say, Result};
+use mitsuami_sys::plugin::{guard, listener_data, say, Result};
 use mitsuami_sys::*;
 
 use crate::api::*;
@@ -27,6 +27,8 @@ use crate::json;
 /// An editor of the plug-in's, kept by its node's listener (`on_node`): found again
 /// from its node, by the instance that made it, and ended with the node.
 struct Record {
+    /// The instance that made it, for what its listener reports.
+    instance: MimiInstance,
     handle: EditorHandle,
     /// The editor's reactive scope: disposing it unmounts the view, which stops the
     /// editor.
@@ -131,6 +133,7 @@ pub(crate) fn create(
     }
     // Its listener keeps it: the editor is found again from its node, and ends with it.
     let record = Rc::new(Record {
+        instance,
         handle,
         scope: RefCell::new(Some(scope)),
     });
@@ -187,8 +190,13 @@ unsafe extern "C" fn on_node(event: *const MimiEventDataBaseHeader, kept: *mut c
     }
     // The last the listener hears: what it kept goes here.
     let record = unsafe { Box::from_raw(kept.cast::<Rc<Record>>()) };
-    end(&record);
-    join_ended();
+    // Ending the editor runs its view's cleanups: a panic in them is said to the app's
+    // debug messenger and goes no further, rather than unwinding into the core.
+    let instance = record.instance;
+    let _ = guard(instance, c"MIMI_BTV_editor's node listener", move || {
+        end(&record);
+        join_ended();
+    });
 }
 
 /// The editor's node is gone: its scope ends, which stops the editor, and its IO

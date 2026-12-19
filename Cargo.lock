@@ -4072,7 +4072,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 [[package]]
 name = "libmitsuami-gen"
 version = "1.0.0"
-source = "git+https://github.com/Roboport-Tecnologia/libmitsuami#e87712712ca1b51b05a451a08db0dcea7dc3f43f"
+source = "git+https://github.com/Roboport-Tecnologia/libmitsuami#81e38f81302e2016ff95fe906ae77ba165a6c218"
 dependencies = [
  "roxmltree 0.21.2",
 ]

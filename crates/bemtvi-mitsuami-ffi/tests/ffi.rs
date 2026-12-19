@@ -806,6 +806,71 @@ async fn takes_keys_typed_on_its_surface(app: TestApp) {
     }
 }
 
+/// The editor's functions run on its instance's thread alone, where everything the
+/// plug-in keeps for it lives (the view, its signals, the editors' records, the Lua
+/// chunks that wait): from another thread they're refused (`WRONG_THREAD`) before they
+/// reach any of it, and the editor goes on as before.
+#[mitsuami_test::test]
+async fn refuses_a_call_from_another_thread(app: TestApp) {
+    let instance = Instance::attach(app.ui(), true);
+    let editor = create(&instance, &info(c"threaded"));
+    app.mount(move || Adopt(editor));
+    app.settle().await;
+
+    let (run_there, execute_there, create_there) =
+        (plugin().run, plugin().execute, plugin().create);
+    let raw_instance = instance.0;
+    let refused = std::thread::spawn(move || {
+        // Making one takes the instance, not a node: only the plug-in's own check has
+        // the thread to go by.
+        let made_there = info(c"made elsewhere");
+        let mut made = MimiNode::NULL;
+        let created = unsafe { create_there(raw_instance, &made_there, &mut made) };
+        assert_eq!((created, made), (MIMI_ERROR_WRONG_THREAD, MimiNode::NULL));
+        // Refused at the door, before a session starts or a view is built on this
+        // thread: earlier, the core refused it only at its node listener, after both.
+        assert_eq!(
+            MESSAGES.lock().unwrap().last().map(String::as_str),
+            Some("MIMI-CreateEditorBTV-thread")
+        );
+        let command = c"normal! ifrom elsewhere";
+        let ran = unsafe { run_there(editor, command.as_ptr()) };
+        let mut request = MimiRequest(0);
+        let executed = unsafe {
+            execute_there(
+                editor,
+                c"return 1".as_ptr(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                &mut request,
+            )
+        };
+        (ran, executed, request)
+    })
+    .join()
+    .unwrap();
+    assert_eq!(
+        refused,
+        (
+            MIMI_ERROR_WRONG_THREAD,
+            MIMI_ERROR_WRONG_THREAD,
+            MimiRequest(0)
+        )
+    );
+    assert!(
+        MESSAGES
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|id| id.ends_with("-thread")),
+        "the refusal was said (by the core, finding the node's instance, or the plug-in)"
+    );
+    // Nothing reached it, and it takes the next call from its own thread.
+    assert_eq!(lines(&app, editor).await, serde_json::json!([""]));
+    assert_eq!(run(editor, "normal! ihome"), MIMI_SUCCESS);
+    assert_eq!(lines(&app, editor).await, serde_json::json!(["home"]));
+}
+
 /// A parent that can't hold the editor (a text) refuses it as it refuses any node, and
 /// no editor is made: `*editor` stays NULL and its threads end.
 #[mitsuami_test::test]

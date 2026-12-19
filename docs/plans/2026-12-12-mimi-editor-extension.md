@@ -331,3 +331,12 @@ the examples under MSVC). 13 is Windows' full count: `refuses_a_path_that_isnt_u
 Unix-only, so 14 is the count elsewhere. Windows' one failure before that was the test's
 own file name, which Windows refuses (`|`): it opens `a b%#.txt` there now. X11 remains
 untried.
+
+**Open: the client's clock (2026-12-19).** `bemtvi-gpu`'s client times its deadlines
+(the `'timeoutlen'` flush, the caret's blink, a drag's auto-scroll) with the real clock
+(`Instant`), while the view's timer task sleeps on the instance's clock: the calls'
+side reads `mimiGetInstanceTime`, which mitsuami-test drives by hand (`TestApp::advance`).
+In a real run the two agree; under the test clock a deadline is only met when both move,
+as `a_held_key_is_flushed_after_timeoutlen` does by hand. Giving the toolkit-free client
+its time from its host would make test runs and real runs agree. It's bemtvi's to do,
+not mitsuami's, and not scheduled.

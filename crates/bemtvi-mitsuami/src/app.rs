@@ -80,13 +80,21 @@ impl App {
     /// app let go of, so a host callback (`on_exit`, `on_event`) can drive the editor
     /// again from in there (through its `EditorHandle`).
     fn drive(this: &Rc<RefCell<Self>>, call: impl FnOnce(&mut Client)) {
-        let effects = {
+        let (effects, moved) = {
             let mut app = this.borrow_mut();
+            let before = app.client.next_deadline();
             call(&mut app.client);
-            app.client.take_effects()
+            (
+                app.client.take_effects(),
+                app.client.next_deadline() != before,
+            )
         };
-        // The call may have moved the next deadline.
-        this.borrow().timer.notify_one();
+        // The timer task waits for the deadline it last read: it's told only when the
+        // call moved it. Most calls (a pointer move, a paint) don't, and waking it for
+        // each would have it drop and remake its timer as often as input comes.
+        if moved {
+            this.borrow().timer.notify_one();
+        }
         for effect in effects {
             Self::effect(this, effect);
             // A host callback (`on_exit`, `on_event`) may have unmounted the editor,

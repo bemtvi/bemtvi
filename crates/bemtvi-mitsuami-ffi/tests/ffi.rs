@@ -806,6 +806,69 @@ async fn takes_keys_typed_on_its_surface(app: TestApp) {
     }
 }
 
+/// The editor's deadlines fire on the calls' timers: a key typed alone that's the start of
+/// a longer mapping (`j` of an insert-mode `jj`) is held, and after `'timeoutlen'` with
+/// no more keys the editor's timer task flushes it, so it's typed after all. Only where
+/// it draws: the client learns `'timeoutlen'` from the frames it's sent, and an editor
+/// with no renderer (headless) is sent none, so it holds the key for good.
+#[mitsuami_test::test]
+async fn a_held_key_is_flushed_after_timeoutlen(app: TestApp) {
+    let config = tempfile::tempdir().unwrap();
+    std::fs::write(
+        config.path().join("init.lua"),
+        "btv.o.timeoutlen = 50\nbtv.keymap.set('i', 'jj', '<Esc>')\nbtv.host.send('ready')\n",
+    )
+    .unwrap();
+    let instance = Instance::attach(app.ui(), true);
+    let config_dir = CString::new(config.path().to_str().unwrap()).unwrap();
+    let mut made = info(c"held");
+    made.label = c"held editor".as_ptr();
+    made.configDir = config_dir.as_ptr();
+    let editor = create(&instance, &made);
+    app.mount(move || Adopt(editor));
+    until(&app, "the config ran", || {
+        !messages(editor, "ready").is_empty()
+    })
+    .await;
+
+    // Whether there's a native surface to draw on, as for the drawing test.
+    let mut native = MimiSurface(0);
+    let mut platform = MIMI_SURFACE_PLATFORM_UNKNOWN;
+    let draws = unsafe { mimiAcquireSurface(editor, &mut native) } == MIMI_SUCCESS
+        && unsafe { mimiGetSurfacePlatform(native, &mut platform) } == MIMI_SUCCESS
+        && platform != MIMI_SURFACE_PLATFORM_UNKNOWN;
+    if native != MimiSurface(0) {
+        assert_eq!(mimiReleaseSurface(native), MIMI_SUCCESS);
+    }
+    if !draws {
+        assert_eq!((plugin().renders)(editor), MIMI_FALSE);
+        return;
+    }
+    until(&app, "the editor's renderer", || {
+        (plugin().renders)(editor) != MIMI_FALSE
+    })
+    .await;
+
+    let surface = app.get_by_label("held editor");
+    surface.focus().await;
+    surface.type_text("ij").await;
+    // The editor's timer task sleeps on the instance's clock, which is the test's here,
+    // while the client measures its deadline in real time: both have to pass it.
+    std::thread::sleep(Duration::from_millis(60));
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        app.advance(Duration::from_millis(60)).await;
+        let typed = lines(&app, editor).await;
+        if typed == serde_json::json!(["j"]) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the held key was never flushed: {typed}"
+        );
+    }
+}
+
 /// `mimiExecuteEditorLuaBTV(editor, code, args)`, its `userData` the string `user`:
 /// the request's handle, or the call's result if it failed.
 fn execute(

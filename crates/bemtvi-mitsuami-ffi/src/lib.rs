@@ -554,8 +554,16 @@ pub unsafe extern "C" fn mimiExecuteEditorLuaBTV(
                 },
             )
         });
-        // Its first poll is the instance's next turn: the answer never comes in here.
-        sys::ok(unsafe { (api.mimiPostCallback)(instance, Some(poll), made.0 as *mut c_void) })?;
+        // Its first poll is the instance's next turn: the answer never comes in here. If
+        // it can't be posted, the request is let go of (its pfnCancelled drops the chunk)
+        // rather than left waiting for an answer nothing would give.
+        if let Err(error) =
+            sys::ok(unsafe { (api.mimiPostCallback)(instance, Some(poll), made.0 as *mut c_void) })
+        {
+            unsafe { (api.mimiCancelRequest)(made) };
+            RUNNING.with(|r| r.borrow_mut().remove(&made.0));
+            return Err(error);
+        }
         if let Some(request) = unsafe { request.as_mut() } {
             *request = made;
         }
@@ -564,23 +572,33 @@ pub unsafe extern "C" fn mimiExecuteEditorLuaBTV(
 }
 
 /// How many IO threads of editors that are gone haven't ended yet, for the tests: they
-/// check an editor's threads end with its node. Not a function of the extension.
+/// check an editor's threads end with its node. Not a function of the extension. Like
+/// the others below, it's in the library the app loads, so a panic in it stops here.
 #[doc(hidden)]
 #[unsafe(no_mangle)]
 pub extern "C" fn bemtviRetiredEditorThreads() -> u32 {
-    host::retired() as u32
+    guard(MimiInstance::NULL, c"bemtviRetiredEditorThreads", || {
+        host::retired() as u32
+    })
+    .unwrap_or(0)
 }
 
 /// Whether `node` is an editor whose node lives, for the tests.
 #[doc(hidden)]
 #[unsafe(no_mangle)]
 pub extern "C" fn bemtviIsEditor(node: MimiNode) -> MimiBool32 {
-    u32::from(host::alive(node))
+    guard(MimiInstance::NULL, c"bemtviIsEditor", || {
+        u32::from(host::alive(node))
+    })
+    .unwrap_or(MIMI_FALSE)
 }
 
 /// Whether the editor `node` is draws: its renderer is on its surface. For the tests.
 #[doc(hidden)]
 #[unsafe(no_mangle)]
 pub extern "C" fn bemtviEditorRenders(node: MimiNode) -> MimiBool32 {
-    u32::from(host::renders(node))
+    guard(MimiInstance::NULL, c"bemtviEditorRenders", || {
+        u32::from(host::renders(node))
+    })
+    .unwrap_or(MIMI_FALSE)
 }

@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 use bemtvi_mitsuami::{Editor, EditorEvent, EditorHandle, Session};
 use mitsuami_calls::Calls;
-use mitsuami_model::{NodeId, Ui, View};
+use mitsuami_model::{Ui, View};
 use mitsuami_reactive::Owner;
 use mitsuami_sys::plugin::{guard, listener_data, say, Result};
 use mitsuami_sys::*;
@@ -128,8 +128,16 @@ pub(crate) fn create(
     ui.host::<Calls>()
         .expect("the plug-in's Ui is over the calls")
         .set_user_data(id, options.user);
+    // Into the app's parent by the call itself, not the Ui's `append_child`, which
+    // reports a refusal only to the messenger: a parent that can't hold the editor fails
+    // this call, as it would `mimiCreateNode`, and no editor is left behind.
     if options.parent != MimiNode::NULL {
-        ui.append_child(NodeId::from_raw(options.parent.0), id);
+        if let Err(error) = ok(unsafe { (api().mimiAppendChildren)(options.parent, 1, &made) }) {
+            scope.dispose();
+            ui.destroy(id);
+            RETIRED.with(|r| r.borrow_mut().push(handle));
+            return Err(error);
+        }
     }
     // Its listener keeps it: the editor is found again from its node, and ends with it.
     let record = Rc::new(Record {

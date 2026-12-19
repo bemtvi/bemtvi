@@ -806,6 +806,49 @@ async fn takes_keys_typed_on_its_surface(app: TestApp) {
     }
 }
 
+/// A parent that can't hold the editor (a text) refuses it as it refuses any node, and
+/// no editor is made: `*editor` stays NULL and its threads end.
+#[mitsuami_test::test]
+async fn refuses_a_parent_that_cant_hold_it(app: TestApp) {
+    let instance = Instance::attach(app.ui(), true);
+    let text_info = MimiNodeCreateInfo {
+        r#type: MIMI_TYPE_NODE_CREATE_INFO,
+        next: std::ptr::null(),
+        kind: MIMI_NODE_KIND_TEXT,
+        flags: 0,
+        parent: MimiNode::NULL,
+        userData: std::ptr::null_mut(),
+        text: std::ptr::null(),
+    };
+    let mut text = MimiNode::NULL;
+    assert_eq!(
+        unsafe { mimiCreateNode(instance.0, &text_info, &mut text) },
+        MIMI_SUCCESS
+    );
+    let mut under_text = info(c"under a text");
+    under_text.parent = text;
+    let mut editor = MimiNode::NULL;
+    assert_eq!(
+        unsafe { mimiCreateEditorBTV(instance.0, &under_text, &mut editor) },
+        MIMI_ERROR_VALIDATION_FAILURE
+    );
+    // The library's refusal, as for a core node under a text.
+    assert!(
+        MESSAGES
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|id| id == "MIMI-AppendChildren-parent-kind"),
+        "the refusal was said"
+    );
+    assert_eq!(editor, MimiNode::NULL);
+    until(&app, "the refused editor's threads to end", || {
+        (plugin().retired)() == 0
+    })
+    .await;
+    assert_eq!(mimiDestroyNode(text), MIMI_SUCCESS);
+}
+
 /// The editor's deadlines fire on the calls' timers: a key typed alone that's the start of
 /// a longer mapping (`j` of an insert-mode `jj`) is held, and after `'timeoutlen'` with
 /// no more keys the editor's timer task flushes it, so it's typed after all. Only where

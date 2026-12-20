@@ -1906,6 +1906,9 @@ impl Renderer {
                 // This window's `'winhighlight'` override of `Normal` (else global),
                 // so a dock with `winhighlight = 'Normal:NormalSB'` paints its own bg.
                 let normal_bg = style_bg(&win.normal(view)).unwrap_or(DEFAULT_BG);
+                // The bare surface its cells sit on (the frame's clear), unless a
+                // `'winhighlight'` `Normal` override repaints the window below.
+                let surface = win.chrome.normal.is_none().then_some(normal_bg);
                 // `'cursorline'` tint: the colorscheme's `CursorLine` background (with
                 // any per-window `winhighlight` override), or a subtle lightening of the
                 // window background when it leaves it undefined, so the cursor row still
@@ -1967,6 +1970,7 @@ impl Renderer {
                             text_x0,
                             row,
                             (ox + wcols) as f32 * self.cell_w,
+                            surface,
                         );
                         self.push_text(items, &segs, pos, fg, text_clip);
                         // A row drawn in place of a line's text (`virt_lines_replace`)
@@ -2124,6 +2128,7 @@ impl Renderer {
                                 gutter_text_x0,
                                 row,
                                 text_x0 as f32 * self.cell_w,
+                                surface,
                             );
                             let pos = self.cell_px(gutter_text_x0, row as u16);
                             self.push_text(items, &segs, pos, fg, win_clip);
@@ -2218,6 +2223,7 @@ impl Renderer {
                         text_run_origin(text_x0, row_left),
                         row,
                         (ox + wcols) as f32 * self.cell_w,
+                        surface,
                     );
                     self.push_attr_rules(quads, win, view, text_x0, row, hl, inlay, vtext);
 
@@ -2299,6 +2305,7 @@ impl Renderer {
                                         x,
                                         row,
                                         right_px,
+                                        surface,
                                     );
                                     self.push_text(
                                         items,
@@ -2340,6 +2347,7 @@ impl Renderer {
                                         rx,
                                         row,
                                         right_px,
+                                        surface,
                                     );
                                     self.push_text(
                                         items,
@@ -2692,7 +2700,14 @@ impl Renderer {
                     Seg::plain(after.to_string(), fg),
                 ];
                 let right_px = self.config.width as f32;
-                self.push_seg_backgrounds(quads, &segs, 0, cmd_row as usize, right_px);
+                self.push_seg_backgrounds(
+                    quads,
+                    &segs,
+                    0,
+                    cmd_row as usize,
+                    right_px,
+                    Some(style_bg(&view.normal).unwrap_or(DEFAULT_BG)),
+                );
                 self.push_text(items, &segs, pos, fg, full);
             }
             None => self.push_plain(items, &text, pos, fg, full),
@@ -4056,6 +4071,12 @@ impl Renderer {
     /// cells; the quad's right edge is clamped to `right_px` (the window's content
     /// edge) so a chunk near the edge doesn't bleed into the next split. Quads render
     /// under the glyphs, so the chunk reads as a filled badge rather than dark-on-dark.
+    ///
+    /// `surface` is the background these cells sit on when nothing repaints it: the
+    /// global `Normal` background, or `None` where a `'winhighlight'` override fills
+    /// the window with its own. A run on exactly that colour is painted as the surface
+    /// (see [`seg_bg_paint`]).
+    #[allow(clippy::too_many_arguments)]
     fn push_seg_backgrounds(
         &self,
         quads: &mut Vec<Quad>,
@@ -4063,18 +4084,26 @@ impl Renderer {
         start_col: u16,
         row: usize,
         right_px: f32,
+        surface: Option<u32>,
     ) {
-        for (col, w, bg) in seg_bg_spans(segments, start_col) {
+        let cols = run_columns(segments.iter().map(|s| s.text.as_str()), start_col);
+        for ((col, w), seg) in cols.into_iter().zip(segments) {
+            let Some(bg) = seg.bg.filter(|_| w > 0) else {
+                continue;
+            };
             let (px, py) = self.cell_px(col, row as u16);
             let right = (px + self.cell_w * w as f32).min(right_px);
             if right > px {
+                let picture = is_block_art(&seg.text);
+                let (color, punch) =
+                    seg_bg_paint(bg, surface, self.opacity, self.hl_opacity, picture);
                 quads.push(Quad {
                     x: px,
                     y: py,
                     w: right - px,
                     h: self.cell_h,
-                    color: self.bg_rgba(bg),
-                    punch: false,
+                    color,
+                    punch,
                 });
             }
         }
@@ -4780,6 +4809,14 @@ pub fn run_columns<'a>(
 /// grid has to follow the server, not the crate.
 pub fn cells(s: &str) -> usize {
     s.graphemes(true).map(UnicodeWidthStr::width).sum()
+}
+
+/// Whether `text` is block-element art: non-empty and made only of block elements
+/// (U+2580–U+259F), the characters the GUI draws as geometry
+/// ([`block_element_rects`]). A background behind such a run is part of its picture
+/// ([`seg_bg_paint`]). Pure, so it's tested in `tests/color.rs`.
+pub fn is_block_art(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| ('\u{2580}'..='\u{259f}').contains(&c))
 }
 
 /// The rectangles a Unicode block element (U+2580–U+259F) fills, as fractions of its
@@ -6541,6 +6578,37 @@ pub fn color_to_rgba(c: Color) -> [f32; 4] {
     let [b, g, r, a] = c.0.to_le_bytes();
     let lin = srgb_u32_to_linear((r as u32) << 16 | (g as u32) << 8 | b as u32);
     [lin[0], lin[1], lin[2], a as f32 / 255.0]
+}
+
+/// How a text run's background `bg` paints: its colour and whether it replaces the
+/// frame under it (a [`Quad::punch`]) rather than blending over it.
+///
+/// A run whose background *is* the `surface` (the `Normal` background the cells sit
+/// on) is painted as that surface: at `'guiopacity'` (`opacity`), replacing what's
+/// under it. It still hides what it was drawn to hide — the intro screen's box over a
+/// `'colorcolumn'` ruler — and it thins with the clear instead of standing out as a
+/// solid block on a translucent window. Any other background is a highlight, blended
+/// at `'guihlopacity'` (`hl_opacity`). At `100` both are the same opaque colour.
+///
+/// Except behind a `picture` (a run of block elements, [`is_block_art`]): there the
+/// background is the rest of the cell's drawing — the bottom pixel under the intro
+/// logo's `▀` — not a highlight, so it is as solid as the glyph over it.
+///
+/// Pure, so it's tested in `tests/color.rs`.
+pub fn seg_bg_paint(
+    bg: u32,
+    surface: Option<u32>,
+    opacity: u8,
+    hl_opacity: u8,
+    picture: bool,
+) -> ([f32; 4], bool) {
+    if surface == Some(bg) {
+        (clear_color(bg, opacity), true)
+    } else if picture {
+        (srgb_to_color_rgba(bg, 1.0), false)
+    } else {
+        (srgb_to_color_rgba(bg, hl_opacity as f32 / 100.0), false)
+    }
 }
 
 /// The frame's clear colour: the `Normal` background `bg` (packed sRGB) at `opacity`

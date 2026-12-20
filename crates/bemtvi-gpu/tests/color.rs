@@ -5,7 +5,9 @@
 //! on desaturated chrome but glaring on a saturated bemtvi-line mode block (a blue
 //! NORMAL fill rendered orange, while green/purple — with R == B — looked fine).
 
-use bemtvi_gpu::{clear_color, color_to_rgba, srgb_to_color, srgb_to_color_rgba};
+use bemtvi_gpu::{
+    clear_color, color_to_rgba, is_block_art, seg_bg_paint, srgb_to_color, srgb_to_color_rgba,
+};
 
 /// The quad path (`color_to_rgba ∘ srgb_to_color`) and the direct path
 /// (`srgb_to_color_rgba`) must agree: both take a packed `0xRRGGBB` and yield the
@@ -85,4 +87,81 @@ fn partial_opacity_premultiplies_in_the_stored_space() {
 #[test]
 fn zero_opacity_clears_to_transparent() {
     assert_eq!(clear_color(0xff_ff_ff, 0), [0.0, 0.0, 0.0, 0.0]);
+}
+
+/// A span background that *is* the `Normal` background (the intro screen's box, the
+/// transparent halves of its logo) paints as the surface: under `'guiopacity'` it
+/// thins with the clear, and it replaces what's under it so it still hides a
+/// `'colorcolumn'` ruler. Painting it as a highlight instead (`'guihlopacity'`, 100
+/// by default) left a solid square over a transparent window.
+#[test]
+fn a_normal_coloured_span_background_follows_guiopacity() {
+    let normal = 0x1e_1e_24;
+    let (color, punch) = seg_bg_paint(normal, Some(normal), 0, 100, false);
+    assert_eq!(color, [0.0, 0.0, 0.0, 0.0], "transparent at guiopacity=0");
+    assert!(
+        punch,
+        "replaces what's under it (hides a colorcolumn ruler)"
+    );
+    let (color, punch) = seg_bg_paint(normal, Some(normal), 40, 100, false);
+    assert_eq!((color, punch), (clear_color(normal, 40), true));
+}
+
+/// Any other background is a highlight: blended over the frame at `'guihlopacity'`.
+#[test]
+fn another_span_background_follows_guihlopacity() {
+    let normal = 0x1e_1e_24;
+    let code = 0x30_30_30;
+    assert_eq!(
+        seg_bg_paint(code, Some(normal), 0, 100, false),
+        (srgb_to_color_rgba(code, 1.0), false)
+    );
+    assert_eq!(
+        seg_bg_paint(code, Some(normal), 0, 50, false),
+        (srgb_to_color_rgba(code, 0.5), false)
+    );
+    // No plain surface here (a window whose `'winhighlight'` repaints `Normal`): even
+    // the global `Normal` colour is a highlight over the window's own fill.
+    assert_eq!(
+        seg_bg_paint(normal, None, 0, 100, false),
+        (srgb_to_color_rgba(normal, 1.0), false)
+    );
+}
+
+/// At full opacity both forms paint the same opaque colour, so an opaque window looks
+/// exactly as before.
+#[test]
+fn at_full_opacity_the_surface_form_is_the_opaque_colour() {
+    let normal = 0x1e_1e_24;
+    let (color, _) = seg_bg_paint(normal, Some(normal), 100, 100, false);
+    assert_eq!(color, srgb_to_color_rgba(normal, 1.0));
+}
+
+/// Behind a block element (`▀`, `▄`, `▌`, `░`…) the background is the rest of the
+/// cell's picture — the intro logo's bottom pixel under a `▀` — so it stays as solid
+/// as the glyph drawn over it. Painted at `'guihlopacity'`, half of every logo row
+/// went see-through.
+#[test]
+fn a_block_element_background_is_solid_under_guihlopacity() {
+    let normal = 0x1e_1e_24;
+    let pixel = 0x5f_af_ff;
+    assert_eq!(
+        seg_bg_paint(pixel, Some(normal), 0, 30, true),
+        (srgb_to_color_rgba(pixel, 1.0), false)
+    );
+    // A transparent half (the logo's `Normal`-coloured background) is still surface.
+    assert_eq!(
+        seg_bg_paint(normal, Some(normal), 0, 30, true),
+        (clear_color(normal, 0), true)
+    );
+}
+
+/// What counts as a picture: a run made only of block elements.
+#[test]
+fn only_block_element_runs_are_pictures() {
+    assert!(is_block_art("▀▀▄█"));
+    assert!(is_block_art("░▒▓▌"));
+    assert!(!is_block_art("▀ ▀"));
+    assert!(!is_block_art("code"));
+    assert!(!is_block_art(""));
 }

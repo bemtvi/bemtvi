@@ -111,7 +111,9 @@ pub use render::{menu_box_origin, text_anchor};
 pub use render::physical_font_size;
 // The sRGB→linear color conversions feeding the quad pipeline, exported so the Tier-1
 // `color` test can pin the channel order without a GPU.
-pub use render::{clear_color, color_to_rgba, srgb_to_color, srgb_to_color_rgba};
+pub use render::{
+    clear_color, color_to_rgba, is_block_art, seg_bg_paint, srgb_to_color, srgb_to_color_rgba,
+};
 pub use render::{Renderer, ScrollFrame};
 // Re-exported for the Tier-1 band data-contract tests (`tests/scroll_band.rs`).
 pub use bemtvi_view::ScrollAnim;

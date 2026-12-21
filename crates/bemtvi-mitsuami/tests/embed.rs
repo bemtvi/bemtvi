@@ -317,10 +317,15 @@ async fn remounting_leaves_no_threads_behind(app: TestApp) {
 async fn remounting_without_close_lets_old_threads_go(app: TestApp) {
     let handle = EditorHandle::new();
     let exits = Rc::new(Cell::new(0));
-    let shown = signal(true);
+    // Mounted hidden first, so the count is taken with the window up: natively the
+    // toolkit starts threads of its own as it shows one (GTK's main loop and D-Bus,
+    // Qt's render thread), which outlive every editor.
+    let shown = signal(false);
     let (h, e) = (handle.clone(), exits.clone());
-    let threads_before = threads();
     app.mount(move || Column::new().child(Show::new(shown, move || editor(&h, &e))));
+    app.settle().await;
+    let threads_before = threads();
+    shown.set(true);
     for _ in 0..3 {
         app.settle().await;
         lua(&app, &handle, "return true").await;
@@ -685,7 +690,8 @@ async fn forwarded_edits_reach_the_app(app: TestApp) {
 }
 
 /// The client follows the surface's focus, which is what shows its caret and blinks it, as a
-/// text field's. Headless has no frames, so no caret to look at.
+/// text field's: it moves from one editor to the other with the focus. Headless has no
+/// frames, so no caret to look at.
 #[mitsuami_test::test]
 async fn the_editor_knows_when_it_has_the_focus(app: TestApp) {
     let (first, second) = (EditorHandle::new(), EditorHandle::new());
@@ -693,8 +699,12 @@ async fn the_editor_knows_when_it_has_the_focus(app: TestApp) {
     let (a, b) = (editor(&first, &exits), editor(&second, &exits));
     app.mount(move || Column::new().children((a, b)));
     app.settle().await;
-    assert!(!first.has_focus(), "nothing has focused it");
-    assert!(!second.has_focus(), "nothing has focused it");
+    // Where focus starts is the toolkit's call: headless nothing has it, and natively GTK
+    // gives a new window's first control that takes it the focus. Never both.
+    assert!(
+        !(first.has_focus() && second.has_focus()),
+        "both say they have the focus"
+    );
 
     first.focus().unwrap();
     until(&app, "the first to have it", || first.has_focus()).await;

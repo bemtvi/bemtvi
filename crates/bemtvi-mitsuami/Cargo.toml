@@ -36,6 +36,7 @@ bemtvi-server = { workspace = true, features = ["native"] }
 [dev-dependencies]
 bemtvi-test-harness.workspace = true
 # mitsuami's test kit: `tests/embed.rs` mounts the editor in a (headless) mitsuami app,
-# with mitsuami's core under it as an app has.
-mitsuami-test.workspace = true
-mitsuami.workspace = true
+# with mitsuami's core under it as an app has; both Linux toolkits (`gtk-kde`), as
+# bemtvi-gui has them, the one to run on chosen as mitsuami does or by MITSUAMI_BACKEND.
+mitsuami-test = { workspace = true, features = ["gtk-kde"] }
+mitsuami = { workspace = true, features = ["gtk-kde"] }

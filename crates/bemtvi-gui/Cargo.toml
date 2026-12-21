@@ -27,8 +27,10 @@ bemtvi-gpu.workspace = true
 # between runs, and `host::StdHostFs`'s atomic write that saves it.
 bemtvi-core.workspace = true
 bemtvi-mitsuami.workspace = true
-# The window and its run loop (see the root Cargo.toml).
-mitsuami.workspace = true
+# The window and its run loop (see the root Cargo.toml). Both Linux toolkits are built
+# (`gtk-kde`): it links GTK, runs on Kirigami in a KDE session where Qt and Kirigami are
+# installed (loading them as it starts), and on GTK elsewhere. No difference elsewhere.
+mitsuami = { workspace = true, features = ["gtk-kde"] }
 # The process signals the binary answers (`bemtvi_view::signals`).
 bemtvi-view.workspace = true
 # The workspace dep is `default-features = false`, so re-enable `native`

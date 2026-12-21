@@ -52,12 +52,14 @@ serde_json.workspace = true
 
 # The tests are a host: an app with mitsuami and its C API in it, which loads the plug-in.
 [dev-dependencies]
-mitsuami.workspace = true
+# Both Linux toolkits (`gtk-kde`), as bemtvi-gui has them: the tests run on the one
+# mitsuami would choose, or on MITSUAMI_BACKEND's (`gtk`, `kirigami`).
+mitsuami = { workspace = true, features = ["gtk-kde"] }
 mitsuami-ffi.workspace = true
 # The platform's extensions, in the tests' host: the editor draws through its surface's.
 mitsuami-ffi-platform.workspace = true
 mitsuami-ffi-gen.workspace = true
-mitsuami-test.workspace = true
+mitsuami-test = { workspace = true, features = ["gtk-kde"] }
 # Takes the plug-in's functions by name from the library the tests load.
 libloading.workspace = true
 tempfile.workspace = true

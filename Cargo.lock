@@ -4337,6 +4337,7 @@ dependencies = [
  "mitsuami-appkit",
  "mitsuami-core",
  "mitsuami-gtk",
+ "mitsuami-kirigami",
  "mitsuami-macros",
  "mitsuami-reactive",
  "mitsuami-widgets",
@@ -4441,6 +4442,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "mitsuami-kirigami"
+version = "3.0.0-alpha.1"
+source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#0decdfe93e7dfa3c1fde53fe96f1d15e91951f0b"
+dependencies = [
+ "cc",
+ "glib",
+ "libc",
+ "mitsuami-core",
+ "mitsuami-linux",
+ "mitsuami-widgets",
+ "pkg-config",
+]
+
+[[package]]
 name = "mitsuami-linux"
 version = "3.0.0-alpha.1"
 source = "git+https://github.com/Roboport-Tecnologia/mitsuami?branch=c-api#0decdfe93e7dfa3c1fde53fe96f1d15e91951f0b"
@@ -4505,6 +4520,7 @@ dependencies = [
  "mitsuami-core",
  "mitsuami-gtk",
  "mitsuami-headless",
+ "mitsuami-kirigami",
  "mitsuami-reactive",
  "mitsuami-test-macros",
  "mitsuami-winui",

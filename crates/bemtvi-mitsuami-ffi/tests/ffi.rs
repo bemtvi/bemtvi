@@ -960,12 +960,18 @@ async fn a_held_key_is_flushed_after_timeoutlen(app: TestApp) {
     let surface = app.get_by_label("held editor");
     surface.focus().await;
     surface.type_text("ij").await;
-    // The editor's timer task sleeps on the instance's clock, which is the test's here,
-    // while the client measures its deadline in real time: both have to pass it.
+    // The editor's deadlines are on the instance's clock, the test's here: real time
+    // alone doesn't meet one, and the clock alone does.
     std::thread::sleep(Duration::from_millis(60));
+    app.advance(Duration::from_millis(40)).await;
+    assert_eq!(
+        lines(&app, editor).await,
+        serde_json::json!([""]),
+        "the j is held until 'timeoutlen'"
+    );
+    app.advance(Duration::from_millis(10)).await;
     let deadline = Instant::now() + TIMEOUT;
     loop {
-        app.advance(Duration::from_millis(60)).await;
         let typed = lines(&app, editor).await;
         if typed == serde_json::json!(["j"]) {
             break;

@@ -1,16 +1,18 @@
 //! The scroll-slide state machine shared by every animating client: the
-//! in-flight [`ScrollAnim`] snapshot driven by the client's local clock, and the
+//! in-flight [`ScrollAnim`] snapshot driven by the client's own clock, and the
 //! [`arm_scroll`] lifecycle owner. The [`ScrollData`] gesture it animates is
 //! decoded from the redraw in [`crate::View`]; *painting* the interpolated frame
 //! stays per client (the TUI slices an owned band window, the GUI projects a
 //! borrowed `ScrollFrame`).
 
-use std::time::Instant;
+use std::time::Duration;
 
 use crate::{ScrollData, View};
 
 /// An in-flight scroll slide: the gesture's band snapshot (cloned once when the
-/// slide arms) plus the arm instant progress is measured from. The band is
+/// slide arms), plus when it armed and the time it's at, both on the client's clock
+/// (time since an arbitrary start): the client moves it on ([`ScrollAnim::advance_to`])
+/// before each frame, so everything in one frame is at one progress. The band is
 /// **screen-row based**: the slide advances a screen-row offset (`from_row` →
 /// `to_row`) into `lines`/the parallel overlay arrays, so interleaved
 /// `virt_lines` slide with the text instead of snapping.
@@ -18,30 +20,42 @@ pub struct ScrollAnim {
     /// The gesture snapshot the slide plays — band rows, every overlay layer,
     /// and the style palette captured with them (see [`ScrollData`]).
     pub data: ScrollData,
-    pub start: Instant,
+    start: Duration,
+    now: Duration,
 }
 
 impl ScrollAnim {
-    pub fn new(s: &ScrollData) -> Self {
+    /// The slide of `s`, armed at `now`.
+    pub fn new(s: &ScrollData, now: Duration) -> Self {
         ScrollAnim {
             data: s.clone(),
-            start: Instant::now(),
+            start: now,
+            now,
         }
+    }
+
+    /// Move the slide on to `now`.
+    pub fn advance_to(&mut self, now: Duration) {
+        self.now = now;
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.now.saturating_sub(self.start)
     }
 
     /// Whether the slide has played out (time to settle on the destination view).
     pub fn done(&self) -> bool {
-        self.start.elapsed() >= self.data.duration
+        self.elapsed() >= self.data.duration
     }
 
-    /// Eased progress in `[0, 1]` at the current instant (ease-out cubic — the
+    /// Eased progress in `[0, 1]` at the time it's at (ease-out cubic — the
     /// shared feel across clients). [`arm_scroll`] never arms a zero-duration
     /// slide; the guard keeps progress from going NaN/inf if that ever changes.
     pub fn progress(&self) -> f32 {
         let raw = if self.data.duration.is_zero() {
             1.0
         } else {
-            (self.start.elapsed().as_secs_f32() / self.data.duration.as_secs_f32()).clamp(0.0, 1.0)
+            (self.elapsed().as_secs_f32() / self.data.duration.as_secs_f32()).clamp(0.0, 1.0)
         };
         1.0 - (1.0 - raw).powi(3)
     }
@@ -53,7 +67,7 @@ pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
 }
 
 /// Decide the scroll slide to run after a `redraw`, given any slide already in
-/// flight (`current`). The single owner of the slide's lifecycle, called by each
+/// flight (`current`) and the time `now` on the client's clock. The single owner of the slide's lifecycle, called by each
 /// client's event loop (and the TUI's test driver) so they can't diverge.
 ///
 /// - A redraw carrying a scroll gesture (re)arms a fresh slide.
@@ -62,7 +76,7 @@ pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
 ///   scrolled to — is left to play out: clearing it there would snap the view.
 /// - Any other scroll-less redraw is a real change (a keypress, edit, or cursor
 ///   move) and interrupts the slide.
-pub fn arm_scroll(view: &View, current: Option<ScrollAnim>) -> Option<ScrollAnim> {
+pub fn arm_scroll(view: &View, current: Option<ScrollAnim>, now: Duration) -> Option<ScrollAnim> {
     // The scroll gesture, like the cursor, belongs to the focused window.
     if let Some(s) = view.focused().and_then(|w| w.scroll.as_ref()) {
         // A zero-duration gesture has no slide to play, and arming one would
@@ -72,9 +86,11 @@ pub fn arm_scroll(view: &View, current: Option<ScrollAnim>) -> Option<ScrollAnim
         if s.duration.is_zero() {
             return None;
         }
-        return Some(ScrollAnim::new(s));
+        return Some(ScrollAnim::new(s, now));
     }
-    current.filter(|a| repaints_destination(view, a))
+    let mut current = current.filter(|a| repaints_destination(view, a))?;
+    current.advance_to(now);
+    Some(current)
 }
 
 /// Whether `view` merely repaints the destination viewport `anim` is sliding

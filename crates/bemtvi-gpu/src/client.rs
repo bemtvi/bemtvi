@@ -8,15 +8,17 @@
 //! - **Wake** (the waker given to [`Client::new`], called from the IO thread): call
 //!   [`Client::pump`] on the UI thread.
 //! - **Timers:** sleep until [`Client::next_deadline`], then call [`Client::tick`]. The
-//!   deadline moves after any call into the client, so re-read it after each.
+//!   times are the host's: the client reads the [`Clock`] it was made with, never the
+//!   system's, so sleep on that same clock. The deadline moves after any call into the client, so re-read it after each.
 //! - **Paint** on [`Effect::Redraw`]: call [`Client::paint`], and again every few
 //!   milliseconds while it returns `true` (a scroll slide is running).
 //! - After every call, drain [`Client::take_effects`] and carry them out.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use bemtvi_rpc::Rpc;
@@ -55,6 +57,11 @@ const SKIPPED_FRAME_RETRY_MAX: Duration = Duration::from_millis(500);
 fn in_scroll_zone((col, row): (u16, u16), (cols, rows): (u16, u16)) -> bool {
     row == 0 || row + 2 >= rows || col == 0 || col + 1 >= cols
 }
+
+/// The host's clock, on the UI thread: the time since an arbitrary start, never going
+/// back. The one its timers sleep on, so a deadline the client gives is met by the sleep
+/// that waits for it, under a test's hand-moved clock as in real time.
+pub type Clock = Rc<dyn Fn() -> Duration>;
 
 /// How the client starts, besides its session.
 #[derive(Clone, Debug)]
@@ -327,7 +334,7 @@ pub struct Client {
     text_hint: bool,
     /// When the modeless caret's blink last restarted ([`caret_blink`]): the caret
     /// moved, or a frame turned it on.
-    blink_since: Instant,
+    blink_since: Duration,
     /// Whether the editor has the keyboard focus ([`Client::set_focus`]). True until a
     /// host says otherwise: a client alone in a window has it.
     focused: bool,
@@ -338,16 +345,16 @@ pub struct Client {
     /// What the blink restarts on: whether the caret is up, and its place.
     blink_key: (bool, u16, u16),
     /// When the caret next flips, while there is one.
-    blink_next: Instant,
+    blink_next: Duration,
     /// The last frame was skipped by the surface: when it's painted again, and the
     /// wait after that if it's skipped again.
-    repaint: Option<(Instant, Duration)>,
+    repaint: Option<(Duration, Duration)>,
     /// While the left button is held with the pointer in the top/bottom edge band,
     /// the cell to re-issue the drag at so the buffer keeps auto-scrolling without
     /// further pointer motion. `None` when not at an edge or the button is up.
     autoscroll: Option<(u16, u16)>,
     /// When the auto-scroll drag is re-sent next, while `autoscroll` is set.
-    autoscroll_next: Instant,
+    autoscroll_next: Duration,
     /// Fractional wheel remainder per axis `(horizontal, vertical)`, so a
     /// pixel-precise trackpad still scrolls one whole line at a time (see
     /// [`mouse::drain_notches`]).
@@ -355,10 +362,10 @@ pub struct Client {
     /// Last `(cols, windows_rows)` reported to the server, to suppress
     /// no-op resize notifications.
     reported: (u16, u16),
-    /// When set, fire one `bemtvi_input_flush` once this instant passes with no
+    /// When set, fire one `bemtvi_input_flush` once this time passes with no
     /// further input — the GUI's `timeoutlen` timer. Armed by each keystroke and
     /// re-armed by the next, so it measures idle-since-last-key.
-    flush_deadline: Option<Instant>,
+    flush_deadline: Option<Duration>,
     /// The last IME cursor rect `(x, y, w, h)` in pixels, so a frame that didn't move
     /// the caret leaves it alone.
     ime_area: Option<(f32, f32, f32, f32)>,
@@ -411,16 +418,20 @@ pub struct Client {
     /// The way back to this thread for work done off it here (the font check), as the
     /// IO thread's events come.
     proxy: Proxy,
+    /// What every time above is read from.
+    clock: Clock,
 }
 
 impl Client {
-    /// The client for `session`: starts its IO thread and connects to it. `wake` is
+    /// The client for `session`: starts its IO thread and connects to it. `clock` is the
+    /// one the host's timers run on. `wake` is
     /// called from the IO thread whenever it queued something for [`Client::pump`].
     /// Returns the client and its IO thread, which the host stops (or joins) when it's
     /// done with the editor.
     pub fn new(
         session: Session,
         options: ClientOptions,
+        clock: Clock,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> (Client, IoThread) {
         let (tx, events) = tokio::sync::mpsc::unbounded_channel();
@@ -445,7 +456,7 @@ impl Client {
         let rpc = rpc_rx
             .recv()
             .expect("bemtvi-gpu: the client IO thread ended before it connected");
-        let now = Instant::now();
+        let now = clock();
         let client = Client {
             link: ClientHandle(Arc::new(Mutex::new(Link {
                 rpc: rpc.clone(),
@@ -499,8 +510,14 @@ impl Client {
             fetch_tx,
             decode_tx,
             proxy,
+            clock,
         };
         (client, IoThread { shutdown, thread })
+    }
+
+    /// The time on the host's clock.
+    fn now(&self) -> Duration {
+        (self.clock)()
     }
 
     /// A handle on the editor for any thread.
@@ -696,7 +713,7 @@ impl Client {
             self.rpc
                 .notify("btv_ui_focus", vec![Value::Boolean(focused)]);
         }
-        self.blink_since = Instant::now();
+        self.blink_since = self.now();
         self.blink_next = self.blink_since + CARET_BLINK;
         self.request_redraw();
     }
@@ -707,8 +724,9 @@ impl Client {
     }
 
     /// When the client next needs [`Client::tick`]: the `timeoutlen` flush, a drag's
-    /// auto-scroll repeat, the caret's next blink. `None` when nothing is due.
-    pub fn next_deadline(&self) -> Option<Instant> {
+    /// auto-scroll repeat, the caret's next blink. On the client's [`Clock`]; `None` when
+    /// nothing is due.
+    pub fn next_deadline(&self) -> Option<Duration> {
         let blink = self.caret_blinks().then_some(self.blink_next);
         let autoscroll = self.autoscroll.map(|_| self.autoscroll_next);
         let repaint = self.repaint.map(|(at, _)| at);
@@ -718,8 +736,9 @@ impl Client {
             .min()
     }
 
-    /// Do what came due by `now`.
-    pub fn tick(&mut self, now: Instant) {
+    /// Do what came due by now, on the client's [`Clock`].
+    pub fn tick(&mut self) {
+        let now = self.now();
         // Idle `timeoutlen` reached: nudge the server to resolve any withheld mapped
         // prefix (harmless when nothing is pending), and disarm.
         if self.flush_deadline.is_some_and(|d| now >= d) {
@@ -744,7 +763,7 @@ impl Client {
         }
         // The caret flips: repaint, and wait for the next flip.
         if self.caret_blinks() && now >= self.blink_next {
-            let left = caret_blink(now.saturating_duration_since(self.blink_since)).1;
+            let left = caret_blink(now.saturating_sub(self.blink_since)).1;
             self.blink_next = now + left;
             self.request_redraw();
         }
@@ -754,16 +773,20 @@ impl Client {
     /// milliseconds). A finished slide settles first, so the final frame is the live
     /// (destination) view rather than a clamped band.
     pub fn paint(&mut self) -> bool {
+        let now = self.now();
+        if let Some(scroll) = self.scroll.as_mut() {
+            scroll.advance_to(now);
+        }
         if self.scroll.as_ref().is_some_and(ScrollAnim::done) {
             self.scroll = None;
         }
         let frame = self.scroll.as_ref().map(ScrollFrame::of);
-        let hidden =
-            self.view.caret && (!self.focused || caret_blink(self.blink_since.elapsed()).0);
+        let hidden = self.view.caret
+            && (!self.focused || caret_blink(now.saturating_sub(self.blink_since)).0);
         if let Some(r) = self.renderer.as_mut() {
             r.set_caret_hidden(hidden);
             r.set_focused(self.focused);
-            match r.render(&self.view, frame.as_ref()) {
+            match r.render(&self.view, frame.as_ref(), now) {
                 Ok(true) => self.repaint = None,
                 // Skipped: painted again soon, then less often while it keeps
                 // being skipped (a hidden window).
@@ -771,7 +794,7 @@ impl Client {
                     let wait = self.repaint.map_or(SKIPPED_FRAME_RETRY, |(_, wait)| {
                         (wait * 2).min(SKIPPED_FRAME_RETRY_MAX)
                     });
-                    self.repaint = Some((Instant::now() + wait, wait));
+                    self.repaint = Some((now + wait, wait));
                 }
                 Err(e) => eprintln!("bemtvi-gpu: render error: {e}"),
             }
@@ -802,7 +825,7 @@ impl Client {
         };
         if key != self.blink_key {
             self.blink_key = key;
-            self.blink_since = Instant::now();
+            self.blink_since = self.now();
             self.blink_next = self.blink_since + CARET_BLINK;
         }
     }
@@ -833,7 +856,7 @@ impl Client {
                     self.apply_opacity();
                 }
                 // (Re)arm or clear the scroll slide from this frame's gesture.
-                self.scroll = arm_scroll(&self.view, self.scroll.take());
+                self.scroll = arm_scroll(&self.view, self.scroll.take(), self.now());
                 self.request_redraw();
             }
             // A remote preview's bytes arrived (or the read failed): hand them to the
@@ -843,8 +866,9 @@ impl Client {
                 version,
                 result,
             } => {
+                let now = self.now();
                 if let Some(r) = self.renderer.as_mut() {
-                    r.deliver_image(path, version, result);
+                    r.deliver_image(path, version, result, now);
                     self.request_redraw();
                 }
             }
@@ -856,8 +880,9 @@ impl Client {
                 version,
                 decoded,
             } => {
+                let now = self.now();
                 if let Some(r) = self.renderer.as_mut() {
-                    r.deliver_image_decode(path, version, decoded);
+                    r.deliver_image_decode(path, version, decoded, now);
                     self.request_redraw();
                 }
             }
@@ -1358,15 +1383,13 @@ impl Client {
     /// Arm the `timeoutlen` idle flush from the relayed `'timeout'`/`'timeoutlen'`:
     /// schedule a flush `timeoutlen` ms out, or disarm entirely under `notimeout`
     /// (the which-key "wait forever" behavior). Called after every keystroke / paste,
-    /// so it always measures idle-since-the-last-key with the current config. A
-    /// `timeoutlen` past what an `Instant` holds (macOS's tops out at ~584 years) is
-    /// never reached, like `notimeout`, rather than overflowing.
+    /// so it always measures idle-since-the-last-key with the current config. The
+    /// longest `timeoutlen` is never reached, like `notimeout`, rather than overflowing.
     fn arm_flush_deadline(&mut self) {
-        self.flush_deadline = self
-            .view
-            .timeout
-            .then(|| Instant::now().checked_add(Duration::from_millis(self.view.timeoutlen)))
-            .flatten();
+        self.flush_deadline = self.view.timeout.then(|| {
+            self.now()
+                .saturating_add(Duration::from_millis(self.view.timeoutlen))
+        });
     }
 
     /// Fire one `btv_input_mouse(button, action, modifier, grid=0, row, col)` —
@@ -1415,7 +1438,7 @@ impl Client {
         }
         // Already repeating: the next repeat picks the new cell up.
         if self.autoscroll.replace(cell).is_none() {
-            self.autoscroll_next = Instant::now() + AUTOSCROLL_INTERVAL;
+            self.autoscroll_next = self.now() + AUTOSCROLL_INTERVAL;
         }
     }
 

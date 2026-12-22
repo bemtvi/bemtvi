@@ -180,6 +180,9 @@ impl Editor {
         // The IO thread's wake, from any thread, for the UI-thread pump.
         let wake = Arc::new(tokio::sync::Notify::new());
         let waker = wake.clone();
+        // The UI's own clock, which the editor's timers sleep on: real time in an app, the
+        // test's in a test.
+        let clock = ui.clone();
         let (client, io) = Client::new(
             session,
             ClientOptions {
@@ -189,6 +192,7 @@ impl Editor {
                 native_dialogs,
                 option_chords: cfg!(target_os = "macos"),
             },
+            Rc::new(move || clock.now()),
             Arc::new(move || waker.notify_one()),
         );
         let client_handle = client.handle();

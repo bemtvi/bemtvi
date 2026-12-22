@@ -6,12 +6,14 @@
 //! where no test could reach them (the headless mitsuami surface never attaches a grid,
 //! so it never gets a frame).
 
+use std::cell::Cell;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bemtvi_gpu::{
-    spawn_session_with, Answer, Client, ClientOptions, Config, Effect, InputEvent, IoThread,
+    spawn_session_with, Answer, Client, ClientOptions, Clock, Config, Effect, InputEvent, IoThread,
     KeyCode, Launch, Modifiers, Shada, WindowMaximize, WindowPosition, WindowSizing,
 };
 use bemtvi_server::ConfigSource;
@@ -27,9 +29,10 @@ const NONE: Modifiers = Modifiers {
 };
 
 /// A client on a fresh session (no config, no shada) editing `file`, attached headless
-/// at 80×24, with what it has asked for so far.
+/// at 80×24, with what it has asked for so far. Its clock moves only when a test moves it.
 struct Fixture {
     client: Client,
+    time: Rc<Cell<Duration>>,
     io: Option<IoThread>,
     effects: Vec<Effect>,
 }
@@ -40,6 +43,14 @@ impl Drop for Fixture {
             io.join();
         }
     }
+}
+
+/// A clock that stands still until its cell is set, and the cell. It starts well past
+/// zero, as a host's may.
+fn stopped_clock() -> (Rc<Cell<Duration>>, Clock) {
+    let time = Rc::new(Cell::new(Duration::from_secs(100)));
+    let read = time.clone();
+    (time, Rc::new(move || read.get()))
 }
 
 fn start(file: Option<&Path>, launch: Launch) -> Fixture {
@@ -67,10 +78,12 @@ fn start_with(
     )
     .expect("start a session");
     let session = bemtvi_gpu::Session { remote, ..session };
-    let (mut client, io) = Client::new(session, options, Arc::new(|| {}));
+    let (time, clock) = stopped_clock();
+    let (mut client, io) = Client::new(session, options, clock, Arc::new(|| {}));
     client.attach_headless(80, 24);
     Fixture {
         client,
+        time,
         io: Some(io),
         effects: Vec::new(),
     }
@@ -81,8 +94,13 @@ impl Fixture {
     /// collect what the client asked for.
     fn turn(&mut self) {
         self.client.pump();
-        self.client.tick(Instant::now());
+        self.client.tick();
         self.effects.extend(self.client.take_effects());
+    }
+
+    /// Move the client's clock on.
+    fn advance(&self, by: Duration) {
+        self.time.set(self.time.get() + by);
     }
 
     async fn until(&mut self, what: &str, done: impl Fn(&mut Fixture) -> bool) {
@@ -331,7 +349,7 @@ async fn the_caret_blink_is_a_deadline_that_moves_on() {
     f.lua("btv.cmd('set modeless')").await;
     f.until("the modeless caret", |f| f.client.view().caret)
         .await;
-    let now = Instant::now();
+    let now = f.time.get();
     let due = f
         .client
         .next_deadline()
@@ -341,15 +359,21 @@ async fn the_caret_blink_is_a_deadline_that_moves_on() {
         "due within a half: {due:?} vs {now:?}"
     );
     f.client.take_effects();
-    f.client.tick(due);
+    f.client.tick();
+    assert!(
+        !f.client.take_effects().contains(&Effect::Redraw),
+        "no flip before it's due"
+    );
+    f.time.set(due);
+    f.client.tick();
     assert!(
         f.client.take_effects().contains(&Effect::Redraw),
         "the flip repaints"
     );
     let next = f.client.next_deadline().expect("still blinking");
     assert!(next > due, "the deadline moved on: {next:?} vs {due:?}");
-    // Ticking again at the same instant does nothing more: the deadline is ahead.
-    f.client.tick(due);
+    // Ticking again at the same time does nothing more: the deadline is ahead.
+    f.client.tick();
     assert!(!f.client.take_effects().contains(&Effect::Redraw));
 }
 
@@ -364,10 +388,20 @@ async fn the_timeoutlen_flush_comes_from_tick() {
     // A frame after the option, so the client knows the new `'timeoutlen'`.
     f.idle(Duration::from_millis(100)).await;
     f.type_text("ij");
-    assert!(
-        f.client.next_deadline().is_some(),
-        "a key arms the flush deadline"
+    assert_eq!(
+        f.client.next_deadline(),
+        Some(f.time.get() + Duration::from_millis(50)),
+        "a key arms the flush deadline, on the client's clock"
     );
+    // Real time passing isn't the clock's: the j is held until the clock gets there.
+    f.advance(Duration::from_millis(49));
+    f.idle(Duration::from_millis(150)).await;
+    assert_eq!(
+        f.lua("return btv.buf.lines(0, 0, -1)[1]").await,
+        Value::from(""),
+        "the j is held until 'timeoutlen'"
+    );
+    f.advance(Duration::from_millis(1));
     let deadline = Instant::now() + TIMEOUT;
     while f.lua("return btv.buf.lines(0, 0, -1)[1]").await != Value::from("j") {
         assert!(Instant::now() < deadline, "the held-back j went in");
@@ -839,9 +873,11 @@ async fn a_focus_change_before_the_attach_fires_once() {
     };
     let session =
         spawn_session_with(None, None, ConfigSource::Local, launch).expect("start a session");
-    let (client, io) = Client::new(session, ClientOptions::default(), Arc::new(|| {}));
+    let (time, clock) = stopped_clock();
+    let (client, io) = Client::new(session, ClientOptions::default(), clock, Arc::new(|| {}));
     let mut f = Fixture {
         client,
+        time,
         io: Some(io),
         effects: Vec::new(),
     };

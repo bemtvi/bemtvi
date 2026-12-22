@@ -26,6 +26,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::time::Duration;
 
 use bemtvi_view::{
     doc_box, elide_middle, fit_gutter_text, fit_row, gutter_cell, pmenu_row, pmenu_start,
@@ -220,7 +221,7 @@ pub struct ScrollFrame<'a> {
 }
 
 impl<'a> ScrollFrame<'a> {
-    /// Project the interpolated frame at the current instant out of an in-flight
+    /// Project the interpolated frame at the slide's own time out of an in-flight
     /// [`ScrollAnim`](bemtvi_view::ScrollAnim). The GUI keeps the offsets fractional (no
     /// rounding) for sub-pixel smoothness; the eased progress comes from the shared
     /// [`ScrollAnim::progress`](bemtvi_view::ScrollAnim::progress), so the feel matches
@@ -864,8 +865,9 @@ impl Renderer {
         path: String,
         version: (u64, u64),
         result: Result<Vec<u8>, String>,
+        now: Duration,
     ) {
-        self.image_store.deliver(path, version, result);
+        self.image_store.deliver(path, version, result, now);
     }
 
     /// Hand an off-thread decode's outcome (routed from the IO thread via
@@ -876,9 +878,10 @@ impl Renderer {
         path: String,
         version: (u64, u64),
         decoded: Option<image::DynamicImage>,
+        now: Duration,
     ) {
         self.image_store
-            .deliver_decode(&self.device, &self.queue, path, version, decoded);
+            .deliver_decode(&self.device, &self.queue, path, version, decoded, now);
     }
 
     /// Drop all cached image state (GPU textures + fetched remote bytes) — used on a
@@ -892,8 +895,14 @@ impl Renderer {
     /// the frame was presented: a transient `Lost`/`Outdated` reconfigures and
     /// skips it, as does a surface with no drawable to give (`Timeout`/`Occluded`:
     /// a window not on screen yet, or hidden), and the caller paints it again
-    /// later. `Err` only on an unrecoverable surface error.
-    pub fn render(&mut self, view: &View, scroll: Option<&ScrollFrame>) -> anyhow::Result<bool> {
+    /// later. `Err` only on an unrecoverable surface error. `now` is the time on the
+    /// client's clock, for an image's retry.
+    pub fn render(
+        &mut self,
+        view: &View,
+        scroll: Option<&ScrollFrame>,
+        now: Duration,
+    ) -> anyhow::Result<bool> {
         // wgpu 29 replaced the `Result<SurfaceTexture, SurfaceError>` this used to
         // return with the `CurrentSurfaceTexture` enum. `Suboptimal` still hands back
         // a usable frame (draw it, don't drop it); `Lost`/`Outdated` reconfigure and
@@ -962,7 +971,7 @@ impl Renderer {
             .iter()
             .filter_map(|w| w.image.as_ref())
             .collect();
-        self.image_store.ensure(&live);
+        self.image_store.ensure(&live, now);
         self.build_frame(
             view,
             scroll,

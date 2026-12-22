@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bemtvi_gpu::{report_session_error, Answer, Client, CursorShape, Effect};
 use mitsuami_model::raw_window_handle::HasWindowHandle;
@@ -12,6 +12,7 @@ use mitsuami_model::services::{clipboard_text, open_file, save_file, OpenFile, S
 use mitsuami_model::task::{sleep, spawn_local};
 use mitsuami_model::{
     node_ref, Cursor, ElementBuilder, NodeRef, Rect, SurfaceHandle, SurfaceSize, SystemCursor, Ui,
+    WeakUi,
 };
 use mitsuami_reactive::{on_cleanup, signal, Signal};
 use mitsuami_widgets::GpuSurface;
@@ -270,7 +271,7 @@ impl App {
         let tasks = [
             ui.spawn_local(Self::pump_loop(Rc::downgrade(&this), wake)),
             ui.spawn_local(Self::paint_loop(Rc::downgrade(&this))),
-            ui.spawn_local(Self::timer_loop(Rc::downgrade(&this))),
+            ui.spawn_local(Self::timer_loop(Rc::downgrade(&this), ui.downgrade())),
         ];
         on_cleanup(move || tasks.iter().for_each(|task| task.cancel()));
 
@@ -371,8 +372,9 @@ impl App {
 
     /// Sleeps until the client's next deadline (the `timeoutlen` flush, a drag's
     /// auto-scroll, the caret's blink) and ticks it; any call into the client may move
-    /// the deadline, so a nudge restarts the wait.
-    async fn timer_loop(this: Weak<RefCell<Self>>) {
+    /// the deadline, so a nudge restarts the wait. The deadline is on `ui`'s clock, the
+    /// one the client was made with (see [`editor::Editor`]).
+    async fn timer_loop(this: Weak<RefCell<Self>>, ui: WeakUi) {
         let Some(nudge) = this.upgrade().map(|app| app.borrow().timer.clone()) else {
             return;
         };
@@ -385,9 +387,11 @@ impl App {
             };
             match deadline {
                 Some(deadline) => {
-                    let wait = deadline.saturating_duration_since(Instant::now());
+                    let Some(due) = ui.upgrade().map(|ui| ui.sleep_until(deadline)) else {
+                        return;
+                    };
                     tokio::select! {
-                        _ = sleep(wait) => {}
+                        _ = due => {}
                         _ = nudge.notified() => continue,
                     }
                 }
@@ -397,7 +401,7 @@ impl App {
                 }
             }
             let Some(app) = this.upgrade() else { return };
-            Self::drive(&app, |c| c.tick(Instant::now()));
+            Self::drive(&app, Client::tick);
         }
     }
 

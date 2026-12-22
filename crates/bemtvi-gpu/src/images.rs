@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bemtvi_view::images::{DecodeReq, ImageFetch, RemoteImages};
 use bemtvi_view::ImageData;
@@ -45,7 +45,8 @@ pub(crate) struct ImageDraw {
 struct CacheEntry {
     version: (u64, u64),
     tex: Option<Tex>,
-    retry_after: Option<Instant>,
+    /// On the client's clock ([`crate::Clock`]), like every `now` here.
+    retry_after: Option<Duration>,
 }
 
 /// How long after a failed decode to retry it (see `CacheEntry::retry_after`).
@@ -235,7 +236,7 @@ impl ImageStore {
     /// paint the `[image: …]` placeholder for a broken file immediately (a
     /// one-frame lag could otherwise never repaint, redraws being event-driven).
     /// The decode itself runs off the UI thread (see [`ImageStore::deliver_decode`]).
-    pub(crate) fn ensure(&mut self, live: &[&ImageData]) {
+    pub(crate) fn ensure(&mut self, live: &[&ImageData], now: Duration) {
         // Drop cache entries no shown image references, so a closed preview (or a
         // buffer that switched away from an image) frees its GPU texture and its
         // fetched remote bytes.
@@ -251,7 +252,7 @@ impl ImageStore {
             // A remote preview's bytes live on the daemon; make sure a fetch is in
             // flight (or already resolved) for this version before deciding to decode.
             if im.remote {
-                if let Some(req) = self.remote.ensure_fetch(path, version) {
+                if let Some(req) = self.remote.ensure_fetch(path, version, now) {
                     let _ = self.fetch_tx.send(req);
                 }
             }
@@ -260,9 +261,7 @@ impl ImageStore {
             // fixed), or a failed decode's retry cooldown has elapsed (a
             // transient read failure self-heals on a later repaint).
             let needs_decode = match self.cache.get(path) {
-                Some(e) => {
-                    e.version != version || e.retry_after.is_some_and(|t| t <= Instant::now())
-                }
+                Some(e) => e.version != version || e.retry_after.is_some_and(|t| t <= now),
                 None => true,
             };
             if needs_decode {
@@ -310,6 +309,7 @@ impl ImageStore {
         path: String,
         version: (u64, u64),
         decoded: Option<DynamicImage>,
+        now: Duration,
     ) {
         if self.pending.get(&path) == Some(&version) {
             self.pending.remove(&path);
@@ -327,7 +327,7 @@ impl ImageStore {
                 CacheEntry {
                     version,
                     tex,
-                    retry_after: failed.then(|| Instant::now() + RETRY_AFTER),
+                    retry_after: failed.then(|| now + RETRY_AFTER),
                 },
             );
         }
@@ -342,8 +342,9 @@ impl ImageStore {
         path: String,
         version: (u64, u64),
         result: Result<Vec<u8>, String>,
+        now: Duration,
     ) {
-        self.remote.deliver(path, version, result);
+        self.remote.deliver(path, version, result, now);
     }
 
     /// Drop all cached image state — GPU textures and fetched remote bytes. Called on

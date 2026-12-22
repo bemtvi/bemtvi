@@ -34,7 +34,7 @@ fn gesture() -> ScrollData {
 #[test]
 fn band_frame_carries_inline_diagnostics() {
     let data = gesture();
-    let anim = ScrollAnim::new(&data);
+    let anim = ScrollAnim::new(&data, Duration::ZERO);
     let frame = ScrollFrame::of(&anim);
     assert_eq!(
         frame.diagnostics_virt,
@@ -46,6 +46,25 @@ fn band_frame_carries_inline_diagnostics() {
     assert_eq!(frame.diagnostics_signs, &data.diagnostics_signs[..]);
     // …and so does the gutter text column, so a diff's numbers slide with their lines.
     assert_eq!(frame.gutter_text, &data.gutter_text[..]);
+}
+
+/// A slide goes by the clock it's given and nothing else: it's at its start until moved
+/// on, part way at a time within its duration, and done at the end of it.
+#[test]
+fn a_slide_runs_on_the_clock_it_is_given() {
+    let data = gesture();
+    let armed = Duration::from_secs(7);
+    let mut anim = ScrollAnim::new(&data, armed);
+    std::thread::sleep(data.duration);
+    assert!(!anim.done(), "real time doesn't move it");
+    assert_eq!(ScrollFrame::of(&anim).row_off, 0.0);
+    anim.advance_to(armed + data.duration / 2);
+    assert!(!anim.done());
+    let half = ScrollFrame::of(&anim).row_off;
+    assert!(half > 0.0 && half < 2.0, "part way: {half}");
+    anim.advance_to(armed + data.duration);
+    assert!(anim.done());
+    assert_eq!(ScrollFrame::of(&anim).row_off, 2.0);
 }
 
 /// Inline `code` keeps its background mid-slide. The band row's highlight spans
@@ -84,7 +103,8 @@ fn band_row_paints_a_span_background_at_its_sub_pixel_offset() {
 #[test]
 fn band_frame_has_no_cursor_line_for_a_cursor_off_the_band() {
     let data = gesture();
-    let frame_of = |data: &ScrollData| ScrollFrame::of(&ScrollAnim::new(data)).cursor_line;
+    let frame_of =
+        |data: &ScrollData| ScrollFrame::of(&ScrollAnim::new(data, Duration::ZERO)).cursor_line;
     // At progress 0 the cursor sits on band row 0, line 1.
     assert_eq!(
         frame_of(&data),

@@ -38,7 +38,7 @@ pub use bemtvi_core::dialog::{
     dialog_action, open_dialog_verb, open_path_command, save_dialog_needed, DialogAction,
 };
 pub use client::{
-    Answer, Client, ClientHandle, ClientOptions, CursorShape, Effect, IoThread, PointRect,
+    Answer, Client, ClientHandle, ClientOptions, Clock, CursorShape, Effect, IoThread, PointRect,
     RequestId,
 };
 pub use config::{

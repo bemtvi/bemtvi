@@ -39,6 +39,8 @@ pub(crate) struct ImageStore {
     /// Out-of-band byte fetches for remote (daemon-session) previews (shared with
     /// the GUI; see [`RemoteImages`]).
     remote: RemoteImages,
+    /// The clock the retries run on.
+    started: Instant,
     /// The sink the event loop drains to issue `bemtvi_image_read` requests; a reply
     /// comes back via [`ImageStore::deliver`].
     fetch_tx: UnboundedSender<ImageFetch>,
@@ -71,7 +73,8 @@ struct CacheEntry {
     /// moment later; without the retry, the failure would be cached forever — the
     /// version never moves again once the write completes. `None` once the entry
     /// decodes (or never failed).
-    retry_after: Option<Instant>,
+    /// On the store's clock (`ImageStore::started`).
+    retry_after: Option<Duration>,
 }
 
 /// How long after a failed decode to retry it (see [`CacheEntry::retry_after`]).
@@ -103,6 +106,7 @@ impl ImageStore {
             picker: detect_picker(caps),
             cache: HashMap::new(),
             remote: RemoteImages::new(),
+            started: Instant::now(),
             fetch_tx,
             decode_tx,
             pending: HashMap::new(),
@@ -136,7 +140,10 @@ impl ImageStore {
         // A remote preview's bytes live on the daemon; make sure a fetch is in flight
         // (or already resolved) for this version before deciding what to decode.
         if image.remote {
-            if let Some(req) = self.remote.ensure_fetch(path, version) {
+            if let Some(req) = self
+                .remote
+                .ensure_fetch(path, version, self.started.elapsed())
+            {
                 let _ = self.fetch_tx.send(req);
             }
         }
@@ -149,7 +156,9 @@ impl ImageStore {
         // reload doesn't flash the placeholder; a local preview reads the shared
         // disk.
         let need_decode = match self.cache.get(path) {
-            Some(e) => e.version != version || e.retry_after.is_some_and(|t| t <= Instant::now()),
+            Some(e) => {
+                e.version != version || e.retry_after.is_some_and(|t| t <= self.started.elapsed())
+            }
             None => true,
         };
         if need_decode {
@@ -229,7 +238,7 @@ impl ImageStore {
                 // than re-decoding every frame.
                 Some(e) => {
                     e.version = version;
-                    e.retry_after = Some(Instant::now() + RETRY_AFTER);
+                    e.retry_after = Some(self.started.elapsed() + RETRY_AFTER);
                 }
                 None => {
                     self.cache.insert(
@@ -237,7 +246,7 @@ impl ImageStore {
                         CacheEntry {
                             version,
                             decoded: None,
-                            retry_after: Some(Instant::now() + RETRY_AFTER),
+                            retry_after: Some(self.started.elapsed() + RETRY_AFTER),
                         },
                     );
                 }
@@ -263,7 +272,8 @@ impl ImageStore {
         version: (u64, u64),
         result: Result<Vec<u8>, String>,
     ) {
-        self.remote.deliver(path, version, result);
+        self.remote
+            .deliver(path, version, result, self.started.elapsed());
     }
 
     /// Receive a local decode's outcome (routed from the event loop): cache it, or

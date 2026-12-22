@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::io::Cursor;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageReader};
@@ -80,8 +80,8 @@ enum RemoteState {
     /// placeholder and retry once the cooldown has elapsed (see
     /// [`ensure_fetch`](RemoteImages::ensure_fetch)).
     Failed {
-        /// The earliest instant a fresh fetch may be re-issued.
-        retry_after: Instant,
+        /// The earliest a fresh fetch may be re-issued, on the client's clock.
+        retry_after: Duration,
     },
 }
 
@@ -109,9 +109,15 @@ impl RemoteImages {
     /// transient failure (the read racing an in-progress external write) would
     /// otherwise paint the error placeholder forever, since the version never
     /// moves again once the write completes. The reply returns via
-    /// [`deliver`](Self::deliver).
+    /// [`deliver`](Self::deliver). `now` is the time on the client's clock, from an
+    /// arbitrary start; `deliver` takes it from the same one.
     #[must_use = "send the returned ImageFetch over the client's transport, or the fetch never happens"]
-    pub fn ensure_fetch(&mut self, path: &str, version: (u64, u64)) -> Option<ImageFetch> {
+    pub fn ensure_fetch(
+        &mut self,
+        path: &str,
+        version: (u64, u64),
+        now: Duration,
+    ) -> Option<ImageFetch> {
         match self.slots.get(path) {
             // Already in flight at this version, or its bytes are cached: nothing to do.
             Some(RemoteSlot {
@@ -127,7 +133,7 @@ impl RemoteImages {
             Some(RemoteSlot {
                 version: v,
                 state: RemoteState::Failed { retry_after },
-            }) if *v == version && *retry_after > Instant::now() => return None,
+            }) if *v == version && *retry_after > now => return None,
             _ => {}
         }
         self.slots.insert(
@@ -169,7 +175,13 @@ impl RemoteImages {
     /// next paint decodes / falls back. A reply for a version no longer
     /// requested is dropped (a newer fetch superseded it). The caller repaints
     /// afterward.
-    pub fn deliver(&mut self, path: String, version: (u64, u64), result: Result<Vec<u8>, String>) {
+    pub fn deliver(
+        &mut self,
+        path: String,
+        version: (u64, u64),
+        result: Result<Vec<u8>, String>,
+        now: Duration,
+    ) {
         if self.slots.get(&path).map(|s| s.version) != Some(version) {
             return; // a newer fetch (or a closed preview) superseded this reply
         }
@@ -179,7 +191,7 @@ impl RemoteImages {
             // racing an external write), and a version-bump-free file would
             // otherwise never be re-requested (see [`ensure_fetch`]).
             Err(_) => RemoteState::Failed {
-                retry_after: Instant::now() + RETRY_AFTER,
+                retry_after: now + RETRY_AFTER,
             },
         };
         self.slots.insert(path, RemoteSlot { version, state });

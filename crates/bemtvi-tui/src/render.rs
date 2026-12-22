@@ -257,7 +257,8 @@ pub fn cursor_style(view: &View) -> SetCursorStyle {
 /// scroll [`ScrollAnim`] — driven by `redraw` notifications exactly as the live
 /// event loop drives them (via [`arm_scroll`]). Lets tests exercise the
 /// scroll-animation lifecycle (which the event loop owns) without a real
-/// terminal or RPC connection. Not part of the client's runtime API.
+/// terminal or RPC connection. Its clock stands still, so a slide is painted at its
+/// first frame however long the test takes. Not part of the client's runtime API.
 #[doc(hidden)]
 #[derive(Default)]
 pub struct ScrollHarness {
@@ -275,7 +276,7 @@ impl ScrollHarness {
     /// animation the same way the live event loop does.
     pub fn on_redraw(&mut self, params: &[Value]) {
         self.view.update(params);
-        self.anim = arm_scroll(&self.view, self.anim.take());
+        self.anim = arm_scroll(&self.view, self.anim.take(), std::time::Duration::ZERO);
     }
 
     /// Whether a scroll animation is currently in flight.

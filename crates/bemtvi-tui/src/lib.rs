@@ -686,6 +686,8 @@ where
 
     let mut view = View::default();
     let mut anim: Option<ScrollAnim> = None;
+    // The clock the slide runs on.
+    let started = std::time::Instant::now();
     let mut term_events = EventStream::new();
     // The cursor shape last sent to the terminal, so we re-emit the escape only
     // when the mode actually changes the shape rather than on every redraw.
@@ -828,7 +830,7 @@ where
                 Some(Incoming::Notification { method, params }) => match method.as_str() {
                     "redraw" => {
                         view.update(&params);
-                        anim = arm_scroll(&view, anim.take());
+                        anim = arm_scroll(&view, anim.take(), started.elapsed());
                         draw_frame(terminal, &view, anim.as_ref(), &mut image_store)?;
                         // Match the cursor shape to the mode (a thin bar in insert
                         // mode). Emitted only on change so it doesn't flicker.
@@ -890,6 +892,9 @@ where
             // Animation frame tick (~60fps). Disabled when nothing is animating,
             // so the future is never even created in the idle case.
             _ = sleep(Duration::from_millis(16)), if anim.is_some() => {
+                if let Some(anim) = anim.as_mut() {
+                    anim.advance_to(started.elapsed());
+                }
                 if anim.as_ref().is_some_and(ScrollAnim::done) {
                     anim = None; // settle: render the destination view below
                 }

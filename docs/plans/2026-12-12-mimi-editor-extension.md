@@ -332,11 +332,11 @@ Unix-only, so 14 is the count elsewhere. Windows' one failure before that was th
 own file name, which Windows refuses (`|`): it opens `a b%#.txt` there now. X11 remains
 untried.
 
-**Open: the client's clock (2026-12-19).** `bemtvi-gpu`'s client times its deadlines
-(the `'timeoutlen'` flush, the caret's blink, a drag's auto-scroll) with the real clock
-(`Instant`), while the view's timer task sleeps on the instance's clock: the calls'
-side reads `mimiGetInstanceTime`, which mitsuami-test drives by hand (`TestApp::advance`).
-In a real run the two agree; under the test clock a deadline is only met when both move,
-as `a_held_key_is_flushed_after_timeoutlen` does by hand. Giving the toolkit-free client
-its time from its host would make test runs and real runs agree. It's bemtvi's to do,
-not mitsuami's, and not scheduled.
+**The client's clock (done 2026-12-22).** `bemtvi-gpu`'s client takes its time from its
+host: `Client::new` is given a `Clock`, and everything it times reads that one (the
+`'timeoutlen'` flush, the caret's blink, a drag's auto-scroll, a skipped frame's repaint,
+the scroll slide, an image's retry). The mitsuami view gives it the UI's own
+(`Ui::now`), which its timer task sleeps on: real time in an app, `mimiGetInstanceTime`
+on the calls' side, and the hand-moved clock under mitsuami-test. Before, the client read
+the system's clock, so a test had to sleep in real time and `advance` to meet a deadline;
+now `advance` alone does. The TUI has its own loop and keeps real time.

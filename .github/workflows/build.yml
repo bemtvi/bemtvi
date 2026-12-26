@@ -112,7 +112,7 @@ jobs:
             libgl1-mesa-dev libegl1-mesa-dev
 
       # Zig is the cross-linker cargo-zigbuild drives to pin an ancient glibc
-      # floor (see the Linux build step). Every Linux build — TUI and GUI — goes
+      # floor (see the Linux build steps). Every Linux build — TUI and GUI — goes
       # through it so the dynamically-linked binaries run on very old distros.
       # Held on 0.13.0 on purpose for that glibc floor: dependency sweeps leave it
       # alone (it is not the `:TSInstall` Zig, which bemtvi-ts pins separately).
@@ -142,19 +142,41 @@ jobs:
         shell: bash
         run: cargo build --locked --release -p "$CRATE" --target ${{ matrix.target }}
 
-      # Linux (TUI + GUI): link against an ancient glibc (2.17 — the
-      # manylinux2014 baseline: CentOS/RHEL 7, ~2014, and the oldest glibc with
-      # aarch64 support) so the dynamically-linked binary runs on systems far
-      # older than the runner's own glibc. cargo-zigbuild consumes the `.2.17`
-      # suffix to retarget the linker only; Cargo still writes to
-      # target/<triple>/release, so every downstream packaging path is unchanged.
-      # The GUI's real floor is higher regardless: it links the runner's GTK 4 /
-      # libadwaita, which themselves need a modern glibc (GTK 4.10+ ships only on
-      # glibc 2.37+ distros), so the pin matters mostly for the TUI.
-      - name: Build with pinned glibc floor (Linux)
-        if: matrix.os == 'linux'
+      # Linux TUI: link against an ancient glibc (2.17 — the manylinux2014
+      # baseline: CentOS/RHEL 7, ~2014, and the oldest glibc with aarch64
+      # support) so the dynamically-linked binary runs on systems far older than
+      # the runner's own glibc. cargo-zigbuild consumes the `.2.17` suffix to
+      # retarget the linker only; Cargo still writes to target/<triple>/release,
+      # so every downstream packaging path is unchanged.
+      - name: Build with pinned glibc floor (Linux, TUI)
+        if: matrix.os == 'linux' && matrix.kind == 'tui'
         shell: bash
         run: cargo zigbuild --locked --release -p "$CRATE" --target ${{ matrix.target }}.2.17
+
+      # Linux GUI: the same, in Debian 13 for its Qt (.github/linux-gui.Dockerfile
+      # says why). The runner's toolchain, Zig and caches are mounted at their own
+      # paths, so nothing after this step can tell where it was built.
+      #
+      # C++ is g++'s, not Zig's: Zig compiles against libc++, and Debian's Qt is
+      # built with libstdc++, so mitsuami's Qt part wouldn't link. It's the only
+      # C++ here, in a library of its own that is loaded only where Qt is.
+      #
+      # The floor is 2.28, as mitsuami calls memfd_create (glibc 2.27). It costs
+      # nothing: GTK 4.10+ ships only on glibc 2.37+ distros.
+      - name: Build with pinned glibc floor (Linux, GUI)
+        if: matrix.os == 'linux' && matrix.kind == 'gui'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build -t bemtvi-linux-gui - < .github/linux-gui.Dockerfile
+          zig_dir="$(dirname "$(readlink -f "$(command -v zig)")")"
+          cxx="CXX_$(tr - _ <<< "${{ matrix.target }}")"
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$HOME:$HOME" -v "$PWD:$PWD" -v "$zig_dir:$zig_dir:ro" -w "$PWD" \
+            -e HOME -e "PATH=$HOME/.cargo/bin:$zig_dir:/usr/local/bin:/usr/bin:/bin" \
+            -e "$cxx=g++" \
+            bemtvi-linux-gui \
+            cargo zigbuild --locked --release -p "$CRATE" --target ${{ matrix.target }}.2.28
 
       # From source, with the `cli` feature its binary needs: install-action has no
       # 0.9.3 build for every runner, and its from-source fallback leaves `cli` off

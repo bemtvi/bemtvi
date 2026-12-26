@@ -16,6 +16,11 @@ jobs:
   test:
     name: fmt, clippy, tests and example specs (Linux)
     runs-on: ubuntu-latest
+    env:
+      # The GUI is built with mitsuami's `gtk-kde`, whose Qt part needs a newer Qt
+      # than the runner has. The tests here are headless and never load it, so it's
+      # left out; build.yml compiles it, in Debian 13.
+      MITSUAMI_SKIP_QT: "1"
     steps:
       - uses: actions/checkout@v7
 

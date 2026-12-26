@@ -50,7 +50,8 @@ prerelease built from `main`). Binaries are published for five targets:
 | Windows | `x86_64` (`.zip`)               | `x86_64` (`.zip`)                |
 
 The GUI uses each platform's own toolkit through [mitsuami](https://mitsuami.roboport.com.br):
-on Linux it needs GTK 4.10+ and libadwaita 1.4+, and on Windows the
+on Linux it needs GTK 4.10+ and libadwaita 1.4+ (in a KDE session it runs on Kirigami
+instead, where Qt 6.8+ and Kirigami 6.13+ are installed), and on Windows the
 [Windows App Runtime](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads) 2.4+.
 
 Then run it on a file (the argument is optional):

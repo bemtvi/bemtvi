@@ -1693,8 +1693,8 @@ mod engine {
         if addr[idx] != 0 {
             return Err(format!("E372: Too many %%{} in format string", cv as char));
         }
-        let dxopq = matches!(prefix, b'D' | b'X' | b'O' | b'P' | b'Q');
-        let opq = matches!(prefix, b'O' | b'P' | b'Q');
+        let dxopq = matches!(prefix, b'D' | b'X' | b'O'..=b'Q');
+        let opq = matches!(prefix, b'O'..=b'Q');
         if (idx != 0 && idx < I_R && dxopq) || (idx == I_R && !opq) {
             return Err(format!(
                 "E373: Unexpected %%{} in format string",
@@ -1943,7 +1943,7 @@ mod engine {
             } else if matches!(prefix, b'C' | b'Z') {
                 self.parse_multiline_pfx(prefix, fields);
                 return LineStatus::Ignore;
-            } else if matches!(prefix, b'O' | b'P' | b'Q') {
+            } else if matches!(prefix, b'O'..=b'Q') {
                 if let Some(rest) = self.parse_file_pfx(prefix, fields, line) {
                     return LineStatus::Rescan(rest);
                 }
@@ -1961,7 +1961,7 @@ mod engine {
         /// Run one pattern against `line`, filling `fields` (vim's
         /// `qf_parse_get_fields` + `qf_parse_match`). Returns whether it matched.
         fn parse_get_fields(&self, line: &str, fmt: &EfmPattern, fields: &mut Fields) -> bool {
-            if self.multiscan && !matches!(fmt.prefix, b'O' | b'P' | b'Q') {
+            if self.multiscan && !matches!(fmt.prefix, b'O'..=b'Q') {
                 return false;
             }
             fields.reset(self.multiscan);

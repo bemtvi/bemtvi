@@ -48,7 +48,8 @@ jobs:
           # musl, so the GUI ships dynamically linked (needs GTK 4.10+ and
           # libadwaita 1.4+, on X11 or Wayland, at runtime). macOS: signed +
           # notarized + stapled .app inside a .dmg. Windows: bare .exe in a zip
-          # (needs the Windows App Runtime 2.4+, for mitsuami's WinUI 3 backend).
+          # (needs Windows 11 24H2+ and the Windows App Runtime 2.4+, for
+          # mitsuami's WinUI 3 backend in an app that isn't an MSIX package).
           - { target: x86_64-unknown-linux-gnu,   runner: ubuntu-latest,    os: linux,   kind: gui, suffix: x86_64-linux,        ext: tar.gz }
           - { target: aarch64-unknown-linux-gnu,  runner: ubuntu-24.04-arm,  os: linux,   kind: gui, suffix: aarch64-linux,       ext: tar.gz }
           - { target: x86_64-apple-darwin,        runner: macos-26-intel,    os: macos,   kind: gui, suffix: x86_64-macos,        ext: dmg }

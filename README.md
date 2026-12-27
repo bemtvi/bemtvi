@@ -53,6 +53,8 @@ The GUI uses each platform's own toolkit through [mitsuami](https://mitsuami.rob
 on Linux it needs GTK 4.10+ and libadwaita 1.4+ (in a KDE session it runs on Kirigami
 instead, where Qt 6.8+ and Kirigami 6.13+ are installed), and on Windows it needs Windows 11
 24H2 or newer and the [Windows App Runtime](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads) 2.4+.
+Without those it opens with the classic Windows controls, where typing text doesn't work
+yet: use the terminal editor there.
 
 Then run it on a file (the argument is optional):
 

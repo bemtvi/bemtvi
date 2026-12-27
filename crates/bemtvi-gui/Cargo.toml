@@ -31,8 +31,7 @@ bemtvi-mitsuami.workspace = true
 # (`gtk-kde`): it links GTK, runs on Kirigami in a KDE session where Qt and Kirigami are
 # installed (loading them as it starts), and on GTK elsewhere. So are both Windows ones
 # (`win32-fallback`): WinUI where it can run (Windows 11 24H2 with the Windows App
-# Runtime), the classic Win32 controls elsewhere. mitsuami's Win32 surface doesn't
-# report typed text yet, so there only named keys and chords reach the editor.
+# Runtime), the classic Win32 controls elsewhere.
 mitsuami = { workspace = true, features = ["gtk-kde", "win32-fallback"] }
 # The process signals the binary answers (`bemtvi_view::signals`).
 bemtvi-view.workspace = true

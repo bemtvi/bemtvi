@@ -333,9 +333,10 @@ own file name, which Windows refuses (`|`): it opens `a b%#.txt` there now. X11 
 untried.
 
 **Since then (2026-12-28).** `ffi` has 20 tests (19 on Windows). They pass headless and
-natively on GTK, Kirigami, AppKit and WinUI. `bemtvi-gui` builds both Linux toolkits
+natively on GTK, Kirigami, AppKit, WinUI and Win32 (this last with `MITSUAMI_BACKEND=win32`
+and `--features mitsuami/win32-fallback,mitsuami-test/win32-fallback`). `bemtvi-gui` builds both Linux toolkits
 (`gtk-kde`) and both Windows ones (`win32-fallback`), and has been typed in by hand on
-WinUI and on Win32. The plug-in itself hasn't been run on Win32, nor drawn on X11.
+WinUI and on Win32. The plug-in hasn't been drawn on X11.
 
 **The client's clock (done 2026-12-22).** `bemtvi-gpu`'s client takes its time from its
 host: `Client::new` is given a `Clock`, and everything it times reads that one (the

@@ -1795,6 +1795,7 @@ fonts-contents	fonts.txt	/*fonts-contents*
 fonts-in-the-browser	fonts.txt	/*fonts-in-the-browser*
 fonts-limits	fonts.txt	/*fonts-limits*
 fonts.txt	fonts.txt	/*fonts.txt*
+from-c-and-other-languages	embedding.txt	/*from-c-and-other-languages*
 from-inside-the-editor	remote.txt	/*from-inside-the-editor*
 from-the-picker	quickfix-dock-lists.txt	/*from-the-picker*
 from-the-picker-lsp-and-diagnostics	lists.txt	/*from-the-picker-lsp-and-diagnostics*

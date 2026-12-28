@@ -92,6 +92,7 @@ subsystems:
 | `bemtvi-view`    | (UI layer)                                           | Frontend-neutral decode/input layer (`View`, `Style`, `Key`, `notation`, paste encoding) shared by the native clients. |
 | `bemtvi-gpu`     | (a GUI frontend)                                     | The native GUI **client** with no toolkit: the wgpu + glyphon renderer, the editor sessions, the RPC IO thread, and the `Client` a host drives through effects and deadlines; the GUI sibling of `bemtvi-tui`, consuming the same `View`. |
 | `bemtvi-mitsuami`| —                                                    | The client as a **mitsuami view** an app embeds (`Editor`, `EditorHandle`, `SessionOptions`): mitsuami's input in, the client's effects carried out on mitsuami. |
+| `bemtvi-mitsuami-ffi`| —                                                | `bemtvi-mitsuami`'s view as **`MIMI_BTV_editor`**, a plug-in (`libmimi_btv`) that a library with mitsuami's C API loads as the app runs, for apps in C, C++ and other languages. It has no mitsuami core of its own: the view is built on a `Ui` over the C API's calls. |
 | `bemtvi-gui`     | —                                                    | The GUI **binary**: a mitsuami window whose whole content is `bemtvi-mitsuami`'s view, plus the CLI, process signals and packaging. |
 | `bemtvi-edithost`| —                                                    | The fully client-side **WebAssembly** build of the whole editor (core + Lua + server tick) in a Web Worker; excluded from the Cargo workspace. See [*The web build*](#the-web-build--a-fully-client-side-webassembly-editor). |
 | `bemtvi-width`   | —                                                    | `unicode-segmentation` + `unicode-width` as a bare ~70 KB wasm module, so the web client's DOM renderer measures grapheme clusters with the **same crates and pinned versions** the server's `unicode::virtcol` does. That renderer runs on the main thread while the edit-host runs in a Worker, so it cannot call the editor; before this it mirrored the width tables in JS, which could drift on a dependency bump. Loaded by `web/width.js`, built by `bemtvi-edithost/build.sh`. |
@@ -114,7 +115,7 @@ The diagram shows the principal spine; the same one-way graph also carries the
 edges it elides — `bemtvi` and `bemtvi-server` both onto `bemtvi-lsp`, `bemtvi-lua`
 onto `bemtvi-ts` (the treesitter query/control bridge), `bemtvi-gpu` onto
 `bemtvi-server` + `bemtvi-view` (and `bemtvi-mitsuami` onto `bemtvi-gpu`, `bemtvi-gui`
-onto both), and `bemtvi-lua` onto `bemtvi-regex` (with
+onto both, `bemtvi-mitsuami-ffi` onto `bemtvi-mitsuami`), and `bemtvi-lua` onto `bemtvi-regex` (with
 `bemtvi-core`'s optional `vim-regex` feature — enabled by `bemtvi-server` —
 putting the same engine behind `:set regexsyntax=vim`).
 
@@ -1084,7 +1085,8 @@ for. The
 `bemtvi-gui` *binary* embeds a server on its own thread exactly like the default
 `bemtvi` binary, joined by the same in-process duplex RPC; the only difference from
 the TUI is the client. [mitsuami](https://mitsuami.roboport.com.br) shows the window
-with each platform's own toolkit (AppKit, WinUI 3, GTK 4 or Kirigami), its whole content
+with each platform's own toolkit (AppKit; WinUI 3, or the Win32 controls where it can't
+run; GTK 4, or Kirigami in a KDE session), its whole content
 a `GpuSurface` that wgpu presents to; the surface reports keys (where they are, what they
 typed through the platform's text input — layouts, dead keys, AltGr, input methods), the
 pointer, and takes the cursor and the IME caret. Input methods are on unless the relayed

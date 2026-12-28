@@ -12,13 +12,18 @@ Contents                                                  *embedding-contents*
 5. Talking to the app                                     |talking-to-the-app|
 6. Its lifetime                                                 |its-lifetime|
 7. Keys and focus                                             |keys-and-focus|
-8. Versions                                                         |versions|
+8. From C and other languages                     |from-c-and-other-languages|
+9. Versions                                                         |versions|
 
 A mitsuami <https://mitsuami.roboport.com.br> app can put a bemtvi editor
 anywhere in its own layout: a pane beside a sidebar, a tab, a dialog. It's the
 whole editor, with its config, its plugins and LSP. The app drives it through
 a handle, and hears from it through events. ‹bemtvi-gui› is itself one of these
 editors, filling a window.
+
+This page is about apps in Rust. An app in C, C++ or another language takes
+the same editor as a plug-in: see From C and other languages
+|from-c-and-other-languages|.
 
 >sh
     cargo run -p bemtvi-mitsuami --example embed
@@ -32,15 +37,21 @@ its editor's config.
 ==============================================================================
 1. Depending on it                                           *depending-on-it*
 
-The crates aren't on crates.io yet: an app takes ‹bemtvi-mitsuami› from git, and
-the mitsuami from crates.io at a version compatible with bemtvi's (the
-editor's view is a mitsuami view, so both must resolve to one mitsuami):
+The crates aren't on crates.io yet, and neither is the mitsuami they're built
+on, a pre-release of 3.0. An app takes both from git, mitsuami from the branch
+bemtvi does (the editor's view is a mitsuami view, so both must resolve to one
+mitsuami):
 
 >toml
     [dependencies]
     bemtvi-mitsuami = { git = "https://github.com/bemtvi/bemtvi" }
-    mitsuami = "2.0.0"
+    mitsuami = { git = "https://github.com/Roboport-Tecnologia/mitsuami", branch = "c-api" }
 <
+
+The app chooses its toolkits with mitsuami's features, and the editor runs on
+whichever it gets. ‹bemtvi-gui› turns on ‹gtk-kde› (Kirigami in a KDE session, GTK
+elsewhere) and ‹win32-fallback› (WinUI where it can run, the classic Windows
+controls elsewhere).
 
 ‹bemtvi-mitsuami› is a thin layer: the editor's client itself, with no toolkit,
 is ‹bemtvi-gpu› (renderer, sessions, the ‹Client› a host drives through effects
@@ -247,11 +258,68 @@ popup windows, as GTK's popovers and Kirigami's windowed lists are.
 
 
 ==============================================================================
-8. Versions                                                         *versions*
+8. From C and other languages                     *from-c-and-other-languages*
+
+‹MIMI_BTV_editor› is the same editor as an extension to mitsuami's C API, for an
+app in C, C++, or any language with bindings to that API. It's a plug-in, a
+library of its own that the app's mitsuami library loads as the app runs, so
+the app doesn't link it:
+
+>sh
+    cargo build --release -p bemtvi-mitsuami-ffi
+<
+
+builds ‹libmimi_btv.so› (‹libmimi_btv.dylib› on macOS, ‹mimi_btv.dll› on Windows).
+Put it in ‹mitsuami/extensions› beside the mitsuami library, or in a folder
+named in ‹MIMI_EXTENSION_PATH›. Its C header and registry fragment are in
+‹crates/bemtvi-mitsuami-ffi›, under ‹include/› and ‹registry/›.
+
+The app names the extension as it makes its instance, then makes editors as it
+makes any node. With mitsuami's C helpers:
+
+>c
+    const char* extensions[] = {MIMI_BTV_EDITOR_EXTENSION_NAME};
+    /* ... in MimiInstanceCreateInfo: .enabledExtensionCount = 1,
+       .enabledExtensionNames = extensions */
+
+    MimiNode editor = mimiEditorBTV(column, .file = "notes.md",
+                                    .hostName = "myapp", .grow = 1);
+<
+
+- «Left out, it reads no config and keeps no shada.» ‹configDir› and
+    ‹shadaNamespace› give it the app's own, and two flags the user's.
+- «The app drives it» with ‹mimiRunEditorCommandBTV›, ‹mimiOpenEditorFileBTV›,
+    ‹mimiExecuteEditorLuaBTV› (its answer comes as an event, in JSON),
+    ‹mimiRequestEditorQuitBTV› (‹:qa›) and ‹mimiQuitEditorBTV› (‹:qall!›).
+- «It hears from it» through two events: the editor exited, or its Lua sent a
+    message with ‹btv.host.send›, whose payload crosses as JSON.
+- «‹MIMI_EDITOR_CREATE_VIEWS_ONLY_BIT_BTV›» is the single-file preset with a
+    ‹file›, and the views-only one without. ‹disabledCommandNames› and
+    ‹enabledCommandNames› adjust the commands. The other ways of taking things
+    away are only in the Rust API.
+
+To end one cleanly, quit it and destroy its node when it says it exited:
+destroying the node alone stops the editor without its exit sequence.
+
+>sh
+    crates/bemtvi-mitsuami-ffi-example/run.sh c [file]     # or cpp, or raw
+<
+
+builds and runs a small app around an editor on Linux or macOS, in C with the
+helpers, in C++, or on the bare C API.
+
+
+==============================================================================
+9. Versions                                                         *versions*
 
 mitsuami's types are part of the API (‹Editor› is a mitsuami ‹View›), so the app
-has to build against the same mitsuami bemtvi does. For now that's a GitHub
-revision, pinned in bemtvi's root ‹Cargo.toml›.
+has to build against the same mitsuami bemtvi does. For now that's the ‹c-api›
+branch on GitHub, at the commit in bemtvi's ‹Cargo.lock›. The branch moves, so
+keep the app's own ‹Cargo.lock› on that commit. When mitsuami 3.0 is on
+crates.io, it will be a normal version there.
+
+The C extension isn't settled either: until mitsuami's C API is, a new version
+may break an app built for an older one.
 
 Generated by panvimdoc <https://github.com/kdheepak/panvimdoc>
 

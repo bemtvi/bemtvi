@@ -20,6 +20,15 @@ release ships both the terminal editor (‹bemtvi›) and the native GUI
 (‹bemtvi-gui›); on Linux the GUI is published as a single-file,
 desktop-integrated ‹.AppImage› (alongside a plain ‹.tar.gz›).
 
+The GUI uses each platform's own toolkit through mitsuami
+<https://mitsuami.roboport.com.br>: on Linux it needs GTK 4.10+ and libadwaita
+1.4+ (in a KDE session it runs on Kirigami instead, where Qt 6.8+ and Kirigami
+6.13+ are installed), and on Windows it uses WinUI on Windows 11 24H2 or newer
+with the Windows App Runtime
+<https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads> 2.4+
+installed, and the classic Windows controls elsewhere. The AppImage brings GTK
+and libadwaita with it.
+
 Then run it on a file (the argument is optional):
 
 >sh
@@ -63,6 +72,17 @@ You need a Rust toolchain <https://rustup.rs>. Then:
     # the native GUI
     cargo run -p bemtvi-gui -- file.txt
 <
+
+On Linux, building the GUI needs the development files of GTK 4.10+,
+libadwaita 1.4+ and Qt 6.5+ (with Qt's private headers). On Debian 13:
+
+>sh
+    sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev \
+      qt6-base-dev qt6-base-private-dev qt6-declarative-dev
+<
+
+Without Qt, set ‹MITSUAMI_SKIP_QT=1› as you build: the GUI then runs on GTK in a
+KDE session too.
 
 
 ==============================================================================

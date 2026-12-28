@@ -113,5 +113,6 @@ An app built with the [mitsuami](https://mitsuami.roboport.com.br) toolkit can p
 a bemtvi editor anywhere in its layout through the `bemtvi-mitsuami` crate. The
 app chooses the editor's config and shada, can take away commands, LSP, pickers
 or other files, and talks to the editor through `btv.host` messages. `bemtvi-gui`
-is itself such an app. See [Embedding bemtvi in an app](embedding.md) and
+is itself such an app. An app in C or another language does it through a plug-in. See
+[Embedding bemtvi in an app](embedding.md) and
 [`btv.host`](../api/btv.host.md).

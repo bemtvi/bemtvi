@@ -332,6 +332,11 @@ Unix-only, so 14 is the count elsewhere. Windows' one failure before that was th
 own file name, which Windows refuses (`|`): it opens `a b%#.txt` there now. X11 remains
 untried.
 
+**Since then (2026-12-28).** `ffi` has 20 tests (19 on Windows). They pass headless and
+natively on GTK, Kirigami, AppKit and WinUI. `bemtvi-gui` builds both Linux toolkits
+(`gtk-kde`) and both Windows ones (`win32-fallback`), and has been typed in by hand on
+WinUI and on Win32. The plug-in itself hasn't been run on Win32, nor drawn on X11.
+
 **The client's clock (done 2026-12-22).** `bemtvi-gpu`'s client takes its time from its
 host: `Client::new` is given a `Clock`, and everything it times reads that one (the
 `'timeoutlen'` flush, the caret's blink, a drag's auto-scroll, a skipped frame's repaint,

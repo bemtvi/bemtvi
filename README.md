@@ -126,6 +126,17 @@ cargo run -p bemtvi -- file.txt
 cargo run -p bemtvi-gui -- file.txt
 ```
 
+On Linux, building the GUI needs the development files of GTK 4.10+, libadwaita 1.4+ and
+Qt 6.5+ (with Qt's private headers). On Debian 13:
+
+```sh
+sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev \
+  qt6-base-dev qt6-base-private-dev qt6-declarative-dev
+```
+
+Without Qt, set `MITSUAMI_SKIP_QT=1` as you build: the GUI then runs on GTK in a KDE
+session too.
+
 ### Web build (`bemtvi-edithost`) — runs entirely in the browser
 
 `bemtvi-edithost` compiles the **whole editor** — `bemtvi-core` + the PUC Lua 5.4
@@ -467,6 +478,7 @@ The short version:
 | `bemtvi-tui`      | The terminal UI client (ratatui + crossterm). Owns no editor state.         |
 | `bemtvi-gpu`      | The native GUI client with no toolkit: wgpu + glyphon renderer, sessions, the RPC IO thread. |
 | `bemtvi-mitsuami` | The GUI client as a mitsuami view an app embeds (`Editor`, `EditorHandle`). |
+| `bemtvi-mitsuami-ffi` | The same editor for apps in C and other languages: `MIMI_BTV_editor`, a plug-in for mitsuami's C API. |
 | `bemtvi-gui`      | The native GUI binary: a mitsuami window around `bemtvi-mitsuami`'s view.  |
 | `bemtvi-edithost` | Fully client-side WebAssembly build of the whole editor (core + Lua + server tick, in a Web Worker; no server). Excluded from the workspace. |
 | `bemtvi-view`     | Frontend-neutral decode/input layer shared by the native clients.           |
